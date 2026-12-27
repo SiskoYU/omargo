@@ -139,6 +139,8 @@ public:
     Curtain(const Curtain &) = delete;
     Curtain &operator=(const Curtain &) = delete;
 
+    bool isDrawn() const { return m_drawn; }
+
     static constexpr char open[] = "if omargo_private then for _, rule in pairs(omargo_private) do rule:set_enabled(false) end end";
 
 private:
@@ -207,22 +209,26 @@ struct Eyes::Camera : QObject {
         }
         QList<Window> now = windows;
         for (int attempt = 0;; ++attempt) {
-            const QList<Window> hidden = privateOnes(now, request.privateApps);
+            const QList<Window> hidden = only ? QList<Window>() : privateOnes(now, request.privateApps);
+            bool covered = true;
             {
-                const Curtain curtain(hyprland, only ? QList<Window>() : hidden);
-                shot.full = only ? capture.window(window.stableId) : capture.monitor(monitor.name);
+                const Curtain curtain(hyprland, hidden);
+                covered = hidden.isEmpty() || curtain.isDrawn();
+                if (covered)
+                    shot.full = only ? capture.window(window.stableId) : capture.monitor(monitor.name);
             }
-            if (shot.full.isNull()) {
+            if (covered && shot.full.isNull()) {
                 shot.error = capture.error();
                 return shot;
             }
             // One that came up or moved in the meantime isn't covered.
             bool known = true;
-            if (only || (samePlaces(hidden, privateOnes(now = hyprland->windows(hyprland->monitors(), &known), request.privateApps)) && known))
+            if (only || (samePlaces(hidden, privateOnes(now = hyprland->windows(hyprland->monitors(), &known), request.privateApps)) && known && covered))
                 break;
             if (attempt == 5) {
                 shot.full = {};
-                shot.error = Eyes::tr("A private window kept moving, so Omargo didn't look.");
+                shot.error = covered ? Eyes::tr("A private window kept moving, so Omargo didn't look.")
+                                     : Eyes::tr("Hyprland wouldn't leave a private window out of the picture, so Omargo didn't look.");
                 return shot;
             }
         }
@@ -247,9 +253,12 @@ struct Eyes::Camera : QObject {
         // Not having looked is no reason to think that all is well.
         inspection->same = false;
         QImage now = hyprland->zoom() == 1 ? capture.monitor(monitor.name).convertToFormat(QImage::Format_RGB32) : QImage();
-        if (now.isNull())
+        // A private window may have come up since the last look.
+        bool known = false;
+        const QList<Window> windows = hyprland->windows(hyprland->monitors(), &known);
+        if (now.isNull() || !known)
             return;
-        uncover(&now, monitor.geometry, cover, seen.windows);
+        uncover(&now, monitor.geometry, cover, windows);
         inspection->crop = now.copy(pixels(around(point, cropSize), monitor.geometry, now.size()));
         // The buttons of a dialog are at the bottom of it.
         QRect dialog = QRect(point - QPoint(dialogSize.width() / 2, dialogSize.height() - 60), dialogSize) & monitor.geometry;

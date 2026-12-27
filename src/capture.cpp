@@ -188,7 +188,8 @@ struct Capture::Private {
         clock.start();
         while (!done && !failed) {
             while (wl_display_prepare_read(display) != 0)
-                wl_display_dispatch_pending(display);
+                if (wl_display_dispatch_pending(display) < 0)
+                    return false;
             wl_display_flush(display);
             pollfd waiting{wl_display_get_fd(display), POLLIN, 0};
             const int left = frameTimeout - int(clock.elapsed());
@@ -244,8 +245,11 @@ struct Capture::Private {
         }
         if (format.second == QImage::Format_Invalid)
             return {};
-        const int stride = shot->size.width() * 4;
-        const size_t length = size_t(stride) * size_t(shot->size.height());
+        // A window that grows meanwhile gets another size in the shot, and this
+        // picture doesn't.
+        const QSize size = shot->size;
+        const int stride = size.width() * 4;
+        const size_t length = size_t(stride) * size_t(size.height());
         const int file = memfd_create("omargo-picture", MFD_CLOEXEC);
         if (file < 0)
             return {};
@@ -255,16 +259,16 @@ struct Capture::Private {
             return {};
         }
         wl_shm_pool *pool = wl_shm_create_pool(shm, file, int32_t(length));
-        wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, shot->size.width(), shot->size.height(), stride, format.first);
+        wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, size.width(), size.height(), stride, format.first);
         auto *frame = ext_image_copy_capture_session_v1_create_frame(session);
         ext_image_copy_capture_frame_v1_add_listener(frame, listener, shot);
         ext_image_copy_capture_frame_v1_attach_buffer(frame, buffer);
-        ext_image_copy_capture_frame_v1_damage_buffer(frame, 0, 0, shot->size.width(), shot->size.height());
+        ext_image_copy_capture_frame_v1_damage_buffer(frame, 0, 0, size.width(), size.height());
         ext_image_copy_capture_frame_v1_capture(frame);
 
         QImage picture;
         if (wait(shot->ready, shot->failed)) {
-            const QImage shared(static_cast<const uchar *>(memory), shot->size.width(), shot->size.height(), stride, format.second);
+            const QImage shared(static_cast<const uchar *>(memory), size.width(), size.height(), stride, format.second);
             picture = shot->transform == WL_OUTPUT_TRANSFORM_NORMAL ? shared.copy() : upright(shared, shot->transform);
         }
         ext_image_copy_capture_frame_v1_destroy(frame);
