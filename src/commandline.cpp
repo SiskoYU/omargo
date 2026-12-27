@@ -40,25 +40,28 @@ struct Line {
 
 bool isBlank(QChar c) { return c == ' ' || c == '\t'; }
 
-// The matching end of a "(" that was just passed, or the end of the text.
-qsizetype closing(const QString &text, qsizetype i) {
-    int depth = 1;
-    for (; i < text.size(); ++i) {
+qsizetype closingQuote(const QString &text, qsizetype i) {
+    const qsizetype end = text.indexOf('\'', i);
+    return end < 0 ? text.size() : end;
+}
+
+// The matching end of a "(", a "{" or a quote that was just passed, or the end
+// of the text.
+qsizetype closing(const QString &text, qsizetype i, QChar end = ')') {
+    for (; i < text.size() && text[i] != end; ++i) {
         const QChar c = text[i];
-        if (c == '\\') {
+        if (c == '\\')
             ++i;
-        } else if (c == '\'' || c == '"') {
-            const qsizetype end = text.indexOf(c, i + 1);
-            if (end < 0)
-                return text.size();
-            i = end;
-        } else if (c == '(') {
-            ++depth;
-        } else if (c == ')' && --depth == 0) {
-            return i;
-        }
+        else if (c == '\'' && end != '"')
+            i = closingQuote(text, i + 1);
+        else if (c == '"')
+            i = closing(text, i + 1, c);
+        else if (c == '$' && i + 1 < text.size() && text[i + 1] == '{')
+            i = closing(text, i + 2, '}');
+        else if (c == '(' && (end != '"' || text[i - 1] == '$'))
+            i = closing(text, i + 1);
     }
-    return text.size();
+    return qMin(i, text.size());
 }
 
 class Lexer {
@@ -109,6 +112,9 @@ private:
     }
 
     void inside(const QString &text) {
+        // Where these end depends on a ")" that closes nothing.
+        static const QRegularExpression unclear("(^|[\\s;|&(])(#|case\\s)");
+        m_line.history |= unclear.match(text).hasMatch();
         m_line.inside << text;
         m_word.expands = true;
         add(expansion);
@@ -122,10 +128,12 @@ private:
             inside(m_text.mid(m_at + 2, end - m_at - 2));
             m_at = end;
         } else if (c == '{') {
-            qsizetype end = m_text.indexOf('}', m_at);
-            if (end < 0)
-                end = m_text.size();
-            variable(m_text.mid(m_at + 2, end - m_at - 2));
+            const qsizetype end = closing(m_text, m_at + 2, '}');
+            const QString name = m_text.mid(m_at + 2, end - m_at - 2);
+            // ${x:-$(…)}
+            if (name.contains('$') || name.contains('`'))
+                m_line.inside << Lexer(name).read().inside;
+            variable(name);
             m_at = end;
         } else if (c == '\'' && !quoted) {
             ansi();
@@ -227,7 +235,12 @@ private:
 
     void step() {
         const QChar c = m_text[m_at];
-        if (c == '\\') {
+        m_comment = c != '\n' && (m_comment || (c == '#' && !m_inWord));
+        if (m_comment && (c == '\\' || c == '\'' || c == '"')) {
+            // Nothing opens in a comment. What it says is looked at all the
+            // same: not every shell has them on a typed line.
+            add(c);
+        } else if (c == '\\') {
             if (m_at + 1 >= m_text.size()) {
                 m_line.open = true;
                 ++m_at;
@@ -240,8 +253,7 @@ private:
             m_line.open = next() == '\n' && m_at + 2 >= m_text.size();
             m_at += 2;
             return;
-        }
-        if (c == '\'') {
+        } else if (c == '\'') {
             m_word.quoted = m_inWord = true;
             for (++m_at; m_at < m_text.size() && m_text[m_at] != '\''; ++m_at)
                 add(m_text[m_at]);
@@ -315,6 +327,7 @@ private:
     Word m_word;
     QString m_redirect;
     bool m_inWord = false;
+    bool m_comment = false;
 };
 
 QString nameOf(const QString &word) { return word.section('/', -1); }

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Templates as T
 
 // The question before a step that is hard to take back. "No" has the keyboard,
 // and nothing answers in the first moments: the user may be halfway a word, or
@@ -31,6 +32,15 @@ ColumnLayout {
 
     spacing: 6
 
+    Keys.onPressed: event => {
+        const by = { [Qt.Key_Up]: -48, [Qt.Key_Down]: 48, [Qt.Key_PageUp]: 40 - reading.height,
+                     [Qt.Key_PageDown]: reading.height - 40 }[event.key];
+        if (by === undefined)
+            return;
+        reading.contentY = Math.max(0, Math.min(reading.contentHeight - reading.height, reading.contentY + by));
+        event.accepted = true;
+    }
+
     function answer(yes: bool) {
         if (armed)
             answered(yes);
@@ -42,6 +52,7 @@ ColumnLayout {
         if (key !== shown) {
             shown = key;
             armed = false;
+            reading.contentY = 0;
             allowed = asked.seconds || 0;
             glide.stop();
             remaining = 1;
@@ -77,14 +88,31 @@ ColumnLayout {
         font.pixelSize: 17
         font.weight: Font.DemiBold
     }
-    Words {
-        objectName: "questionDetail"
+    // All of it can be read, however long: what is out of sight is what
+    // somebody would say yes to by mistake. Half a line at the edge shows that
+    // there is more.
+    Flickable {
+        id: reading
+        objectName: "questionReading"
         Layout.fillWidth: true
-        visible: text !== ""
-        text: question.asked.detail || ""
-        maximumLineCount: 10
-        color: Look.quiet
-        lineHeight: 1.15
+        implicitHeight: Math.min(detail.implicitHeight, 10.5 * detail.implicitHeight / Math.max(1, detail.lineCount))
+        visible: detail.text !== ""
+        contentWidth: width
+        contentHeight: detail.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+        acceptedButtons: Qt.NoButton
+        clip: true
+        T.ScrollBar.vertical: ScrollLine {}
+
+        Words {
+            id: detail
+            objectName: "questionDetail"
+            x: Application.layoutDirection === Qt.RightToLeft ? 12 : 0
+            width: reading.width - 12
+            text: question.asked.detail || ""
+            color: Look.quiet
+            lineHeight: 1.15
+        }
     }
     RowLayout {
         Layout.fillWidth: true

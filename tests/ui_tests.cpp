@@ -379,6 +379,33 @@ private slots:
         QCOMPARE(ui.taken(), QStringList{"confirm yes"});
     }
 
+    void aLongQuestionCanBeReadToItsEnd() {
+        Ui ui;
+        QString command = "echo";
+        for (int i = 0; i < 160; ++i)
+            command += QString(" line-%1").arg(i);
+        ui.set("confirmation", QVariantMap{{"title", "Run this command?"}, {"detail", command}, {"kind", "command"}, {"seconds", 30}});
+        QVERIFY(ui.open("confirming"));
+        QQuickItem *view = ui.find("questionReading");
+        QTRY_VERIFY(view->height() > 100 && view->height() < 260);
+        QVERIFY(view->property("contentHeight").toReal() > view->height() + 50);
+        QTRY_VERIFY(ui.find("no")->hasActiveFocus());
+        for (int i = 0; i < 40; ++i)
+            QTest::keyClick(ui.panel(), Qt::Key_Down);
+        QTRY_VERIFY(qAbs(view->property("contentY").toReal() + view->height() - view->property("contentHeight").toReal()) < 1);
+        QVERIFY(ui.find("no")->hasActiveFocus());
+        // And its buttons are still there, below it.
+        QTRY_VERIFY(ui.find("yes")->mapToScene(QPointF(0, ui.find("yes")->height())).y() <= ui.find("box")->mapToScene(QPointF(0, ui.find("box")->height())).y());
+        QVERIFY(ui.find("yes")->mapToScene(QPointF()).y() >= view->mapToScene(QPointF(0, view->height())).y());
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty()) {
+            QTest::qWait(400);
+            ui.panel()->grabWindow().save(path + "/long-question.png");
+        }
+        // The next one starts at its first line.
+        ui.set("confirmation", QVariantMap{{"title", "Run this command?"}, {"detail", command + " more"}, {"kind", "command"}, {"seconds", 30}});
+        QCOMPARE(view->property("contentY").toReal(), 0.0);
+    }
+
     void theKeyboardComesBackWithAClick() {
         Ui ui;
         ui.set("answer", "A page about birds.");

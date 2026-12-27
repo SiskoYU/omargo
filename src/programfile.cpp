@@ -5,10 +5,10 @@
 namespace {
 
 QString suffixOf(const QString &name) {
-    // A dot or a space at the end is dropped by some programs, and hides the
-    // suffix from a careless look.
+    // A dot or a space at the end is dropped by some programs, a quote or a
+    // comma belongs to the sentence around it.
     QString file = name.section('/', -1).trimmed().toLower();
-    while (file.endsWith('.') || file.endsWith(' '))
+    while (!file.isEmpty() && !file.back().isLetterOrNumber())
         file.chop(1);
     return file.contains('.') ? file.section('.', -1) : QString();
 }

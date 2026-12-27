@@ -521,6 +521,19 @@ QUrl Apps::address(const QString &text) {
     return url.isValid() && (url.scheme() == "mailto" || !url.host().isEmpty()) ? url : QUrl();
 }
 
+QString Apps::path(const QString &target) {
+    QString path = target.trimmed();
+    if (path.startsWith("file:", Qt::CaseInsensitive))
+        path = QUrl(path).toLocalFile();
+    if (path == "~" || path.startsWith("~/"))
+        path = QDir::homePath() + path.mid(1);
+    return path.isEmpty() || path.startsWith('/') ? path : QDir::homePath() + '/' + path;
+}
+
+bool Apps::isPlace(const QString &target) {
+    return isAddress(target) || target == "~" || target.startsWith("~/") || target.startsWith('/') || target.startsWith("file:", Qt::CaseInsensitive);
+}
+
 bool Apps::open(const QString &target, QString *error) {
     const QString opener = QStandardPaths::findExecutable("xdg-open");
     if (opener.isEmpty())
@@ -529,17 +542,11 @@ bool Apps::open(const QString &target, QString *error) {
         return start(scoped({opener, url.toString(QUrl::FullyEncoded)}), url.host().isEmpty() ? url.path() : url.host(), error);
 
     static const QRegularExpression scheme("^[A-Za-z][A-Za-z0-9+.-]*:");
-    QString path = target.trimmed();
-    if (path.startsWith("file:", Qt::CaseInsensitive))
-        path = QUrl(path).toLocalFile();
-    else if (scheme.match(path).hasMatch() && !QFileInfo::exists(path))
-        return fail(error, tr("Omargo only opens web addresses, files and folders."));
+    const QString path = Apps::path(target);
     if (path.isEmpty())
         return fail(error, tr("There is nothing to open."));
-    if (path == "~" || path.startsWith("~/"))
-        path = QDir::homePath() + path.mid(1);
-    if (!path.startsWith('/'))
-        path = QDir::homePath() + '/' + path;
+    if (scheme.match(target.trimmed()).hasMatch() && !target.trimmed().startsWith("file:", Qt::CaseInsensitive) && !QFileInfo::exists(path))
+        return fail(error, tr("Omargo only opens web addresses, files and folders."));
 
     // A link is judged by what it leads to, and by its own name as well.
     const QFileInfo named(path), file(named.canonicalFilePath());

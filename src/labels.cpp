@@ -941,7 +941,9 @@ QList<Word> split(const QString &text) {
             && (letters[i + 1] == 't' || letters[i + 1] == 'T') && !letterAt(i + 2))
             continue;
         finish();
-        if (!apostrophe && !QChar::isSpace(c) && c != '-' && c != '&' && c != '_' && c != '"' && c != '(' && c != 0x201C && c != 0x201D)
+        // "Stop & delete" does two things, "&Send" and "send-button" are one.
+        const bool loose = (c == '&' || c == '-') && i + 1 < letters.size() && QChar::isSpace(letters[i + 1]);
+        if (loose || (!apostrophe && !QChar::isSpace(c) && c != '-' && c != '&' && c != '_' && c != '"' && c != '(' && c != 0x201C && c != 0x201D))
             pause = true;
         if (c == '\n')
             pause = true;
@@ -1110,6 +1112,16 @@ const Index &risks() {
     return index;
 }
 
+const Index &warningWords() {
+    static const Index index = [] {
+        Index all;
+        addAll(all, warnings);
+        all.finish();
+        return all;
+    }();
+    return index;
+}
+
 // One shape for letters that are easily taken for each other.
 QString shape(const QString &word) {
     QString shape = word;
@@ -1128,14 +1140,14 @@ QString shape(const QString &word) {
 // "De1ete" and "DeIete" are read as "delete": a mistake of the reader, or a
 // trick of the page.
 void straighten(QList<Word> &words) {
+    static const QSet<QString> known = risks().vocabulary() + warningWords().vocabulary();
     static const QHash<QString, QString> shapes = [] {
         QHash<QString, QString> all;
-        for (const QString &word : risks().vocabulary())
+        for (const QString &word : known)
             if (word.size() >= 4)
                 all.insert(shape(word), word);
         return all;
     }();
-    static const QSet<QString> known = risks().vocabulary();
     for (Word &word : words) {
         if (word.plain.size() < 4 || known.contains(word.plain))
             continue;
@@ -1168,15 +1180,20 @@ QList<QList<Word>> readings(const QString &original) {
     for (const QString &text : QStringList(texts))
         if (text.contains('_') || text.contains('&'))
             texts << QString(text).remove('_').remove('&');
+    // A stroke may be a line between two buttons as well.
+    if (joined.contains('|'))
+        texts << QString(joined).replace('|', " | ");
     // "sendButton", as an icon without a label is often called.
-    QString camel;
-    for (qsizetype i = 0; i < joined.size(); ++i) {
-        if (i && joined[i].isUpper() && joined[i - 1].isLower())
-            camel += ' ';
-        camel += joined[i];
+    for (const QString &text : QStringList(texts)) {
+        QString camel;
+        for (qsizetype i = 0; i < text.size(); ++i) {
+            if (i && text[i].isUpper() && text[i - 1].isLower())
+                camel += ' ';
+            camel += text[i];
+        }
+        if (camel != text)
+            texts << camel;
     }
-    if (camel != joined)
-        texts << camel;
 
     QList<QList<Word>> all;
     const auto add = [&all](const QString &text) {
@@ -1241,13 +1258,13 @@ bool counts(const QList<Word> &words, qsizetype start, qsizetype length, Labels:
 }
 
 bool isTurnedAround(const QList<Word> &words, qsizetype start, qsizetype length, Labels::Origin origin) {
-    static const Index before = indexOf(negations), after = indexOf(lateNegations);
+    static const Index before = indexOf(negations), after = indexOf(lateNegations), both = indexOf("and|en|und|et|y|e");
     for (qsizetype from = qMax<qsizetype>(0, start - 3); from < start; ++from) {
         const Phrase *no = before.at(words, from, false);
         if (!no || start - from - no->words.size() > 1)
             continue;
         const bool pause = std::any_of(words.begin() + from + 1, words.begin() + start + 1, [](const Word &word) { return word.pause; });
-        if (pause)
+        if (pause || (start - from - no->words.size() == 1 && both.isWhole({words[start - 1]})))
             continue;
         // On the screen, "Cancel Send" are two buttons next to each other;
         // "Don't send" is always one.
@@ -1422,28 +1439,26 @@ Labels::Topic Labels::topic(const QString &label, Origin origin) {
 }
 
 Labels::Topic Labels::warning(const QString &text) {
-    static const Index index = [] {
-        Index all;
-        addAll(all, warnings);
-        all.finish();
-        return all;
-    }();
-    if (const Topic named = topic(text, Picture); named != None)
-        return named;
+    // "Confirm" and "This cannot be undone" make the worst of the two.
+    Topic worst = topic(text, Picture);
+    const auto also = [&worst](int named) {
+        if (named != None && (worst == None || named < worst))
+            worst = Topic(named);
+    };
     // "Are you sure you want to delete this file?" has it in the middle of a
     // sentence, where it means nothing on a page but everything in a question.
-    if (const Topic named = topic(text, Button); named != None)
-        return named;
+    also(topic(text, Button));
+    const Index &index = warningWords();
     for (const QList<Word> &words : readings(text.left(4000))) {
         for (qsizetype i = 0; i < words.size(); ++i)
             if (const Phrase *phrase = index.at(words, i, false))
-                return Topic(phrase->topic);
+                also(phrase->topic);
         const QString joined = Index::joinedWords(words);
         for (const Phrase &phrase : index.inside())
             if (joined.contains(phrase.words.first()))
-                return Topic(phrase.topic);
+                also(phrase.topic);
     }
-    return None;
+    return worst;
 }
 
 bool Labels::isYes(const QString &label) {

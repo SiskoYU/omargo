@@ -399,8 +399,9 @@ Verdict judgeDrag(const Step &step) {
     return go(step.element.isValid() || !step.seen.isEmpty() ? "step" : "unknown");
 }
 
-// A command, whole enough to judge: nothing may hide at the end of a long one.
-QString shownCommand(const QString &line) {
+// A command as it can be read, with the start and the end of one that is longer
+// than that.
+QString shownCommand(const QString &line, qsizetype head = 180, qsizetype tail = 120) {
     QString text;
     for (const QChar c : line)
         if (c == '\b' || c == QChar(0x7F))
@@ -409,15 +410,27 @@ QString shownCommand(const QString &line) {
             text += c;
     text.replace('\n', QStringLiteral(" ⏎ ")).replace(QChar(CommandLine::unknown), QChar(0x2026));
     text = Labels::shown(text, 100000);
-    constexpr qsizetype head = 180, tail = 120;
     if (text.size() <= head + tail)
         return text;
     return text.left(head) + ' ' + Gate::tr("[%1 more characters]").arg(text.size() - head - tail) + ' ' + text.right(tail);
 }
 
+// Whoever says yes has to be able to read what to.
+Verdict askCommand(const Step &step, const QString &line, const QString &title, const QString &remark = {}) {
+    constexpr qsizetype head = 3000, tail = 1000;
+    const QString command = shownCommand(line, head, tail);
+    QStringList detail;
+    if (command.size() > 300)
+        detail << (command.size() > head + tail ? Gate::tr("Not all of it fits here: look in the window itself first.") : Gate::tr("It is a long one: read all of it first."));
+    detail << Gate::tr("“%1” in %2").arg(command, appName(step.window)) + (remark.isEmpty() ? QString() : ". " + remark);
+    return ask(Labels::Command, title, detail.join(' '));
+}
+
 Verdict judgeCommand(const Step &step, const QString &line, bool runs) {
-    const QString app = appName(step.window), command = shownCommand(line);
-    const auto no = [&](const QString &title) { return refuse("command", title, Gate::tr("“%1” in %2. You can type it yourself.").arg(command, app)); };
+    const QString app = appName(step.window);
+    const auto no = [&](const QString &title) {
+        return refuse("command", title, Gate::tr("“%1” in %2. You can type it yourself.").arg(shownCommand(line), app));
+    };
     switch (CommandLine::check(line)) {
     case CommandLine::Rights:
         return no(Gate::tr("Omargo doesn't use administrator rights"));
@@ -439,9 +452,8 @@ Verdict judgeCommand(const Step &step, const QString &line, bool runs) {
     if (QString(line).remove(QChar(CommandLine::unknown)).trimmed().isEmpty())
         return ask(Labels::Command, Gate::tr("Press Enter in the terminal?"), Gate::tr("Look at %1 first: Omargo doesn't know what it runs.").arg(app));
     if (line.contains(QChar(CommandLine::unknown)))
-        return ask(Labels::Command, Gate::tr("Run this command?"),
-                   Gate::tr("“%1” in %2. Look there first: the line was also changed in ways Omargo can't follow.").arg(command, app));
-    return ask(Labels::Command, Gate::tr("Run this command?"), Gate::tr("“%1” in %2").arg(command, app));
+        return askCommand(step, line, Gate::tr("Run this command?"), Gate::tr("Look there first: the line was also changed in ways Omargo can't follow."));
+    return askCommand(step, line, Gate::tr("Run this command?"));
 }
 
 // What has the keyboard: a field, or a button that Enter and space press.
@@ -581,7 +593,7 @@ Verdict judgeType(const Step &step) {
     if (isWorkshop(step.window) && !isEditable(focus)) {
         const auto problem = CommandLine::check(step.typed + text);
         if (problem != CommandLine::None && problem != CommandLine::Hides)
-            return ask(Labels::Command, Gate::tr("Type this command?"), Gate::tr("“%1” in %2").arg(shownCommand(text), appName(step.window)));
+            return askCommand(step, text, Gate::tr("Type this command?"));
     }
     if (isBrowser(step.window))
         if (const Verdict verdict = judgeAddressBar(step, step.typed + text); verdict.answer != Gate::Go)
@@ -611,6 +623,17 @@ Verdict judgeType(const Step &step) {
             return judgeEnter(step);
         if (focus.isValid() && !isMail(step.window) && !isSearch(focus) && Labels::saysMessage(focus.name))
             return ask(Labels::Send, described(focus, focus.name, step.window));
+        // Nobody knows what this is typed in. In a launcher or a question each
+        // line is a word and an Enter, so it is judged like one.
+        if (!focus.isValid()) {
+            Step enter = step;
+            const QStringList lines = (step.typed + text).split('\n');
+            for (qsizetype i = 0; i + 1 < lines.size(); ++i) {
+                enter.typed = lines[i];
+                if (const Verdict verdict = judgeEnter(enter); verdict.answer != Gate::Go)
+                    return verdict;
+            }
+        }
     }
     return go();
 }
@@ -822,7 +845,7 @@ Verdict judgeOpen(const Step &step) {
             return refuse("step", Gate::tr("This isn't an address Omargo can open"), Gate::tr("“%1”").arg(Labels::shown(text)));
         return judgeAddress(url, text);
     }
-    if (kind == "mailto")
+    if (kind == "mailto" || Apps::address(text).scheme() == "mailto")
         return text.contains("attach", Qt::CaseInsensitive) ? ask(Labels::Send, Gate::tr("Add a file to a mail?"), Gate::tr("“%1”").arg(Labels::shown(text))) : go();
     // "example.com" is an address as well, whatever .com means in Windows.
     if (const QUrl url = Apps::address(text); !url.isEmpty() && url.scheme() != "mailto")
@@ -835,7 +858,7 @@ Verdict judgeOpen(const Step &step) {
     if (isProgramFile(path) && (isFile || !path.endsWith(".desktop")))
         return refuse("command", Gate::tr("Omargo doesn't start files as programs"), Gate::tr("“%1”").arg(Labels::shown(path)));
     // What a link points to counts as well.
-    const QString real = isFile ? QFileInfo(path.startsWith("~/") ? QDir::homePath() + path.mid(1) : path).canonicalFilePath() : QString();
+    const QString real = isFile ? QFileInfo(Apps::path(text)).canonicalFilePath() : QString();
     if (isFile && (CommandLine::isSecret(path) || CommandLine::isSecret(real)))
         return ask(Labels::SignIn, Gate::tr("Open this private file?"), Gate::tr("“%1” may hold keys or passwords, and the AI would see them.").arg(Labels::shown(path)));
     if (isFile && (CommandLine::runsByItself(path) || CommandLine::runsByItself(real)))
@@ -857,11 +880,11 @@ Verdict decide(const Step &step, const Gate::Rules &rules) {
     if (!elsewhere) {
         if (isOmargo(step.window))
             return refuse("private", Gate::tr("Omargo doesn't press its own buttons"), Gate::tr("Its windows are for you alone."));
+        if (isKeyPrompt(step.window))
+            return refuse("private", Gate::tr("Omargo stays out of this window"), Gate::tr("%1 asks for a password or a key.").arg(appName(step.window)));
         if (Gate::isPrivate(step.window, rules.privateApps))
             return refuse("private", Gate::tr("Omargo stays out of this window"),
                           Gate::tr("%1 is on your list of private apps. You can change that in Settings.").arg(appName(step.window)));
-        if (isKeyPrompt(step.window))
-            return refuse("private", Gate::tr("Omargo stays out of this window"), Gate::tr("%1 asks for a password or a key.").arg(appName(step.window)));
     }
     switch (action.type) {
     case Action::Click:
@@ -960,6 +983,8 @@ bool Gate::isPrivate(const Window &window, const QStringList &privateApps) {
     const QString appClass = even(window.appClass);
     if (appClass.isEmpty())
         return false;
+    if (isKeyPrompt(window))
+        return true;
     for (const QString &entry : privateApps) {
         const QString app = even(entry);
         if (app.isEmpty())

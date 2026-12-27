@@ -42,6 +42,11 @@ public:
     enum Tool { LockScreen, TakeScreenshot };
     virtual bool use(Tool tool, QString *error = nullptr);
     static bool isAddress(const QString &target) { return !address(target).isEmpty(); }
+    // Where a file or folder is, however it was written: with file: or ~ in
+    // front, or from the home folder.
+    static QString path(const QString &target);
+    // Written as an address, a file or a folder, rather than as an app's name.
+    static bool isPlace(const QString &target);
     // The full address for "example.com" or "somebody@example.com", or an empty
     // one for anything else. The Gate judges what this says, so that it never
     // looks at something other than what open() opens.
