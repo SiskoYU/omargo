@@ -1,0 +1,55 @@
+#pragma once
+
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QObject>
+#include <QStringList>
+#include <functional>
+#include <optional>
+
+class QLocalSocket;
+class QTextStream;
+
+// The command line, and what it talks to: the one Omargo that is running,
+// over a socket in XDG_RUNTIME_DIR that only this user can open.
+class Cli : public QObject {
+    Q_OBJECT
+
+public:
+    // Commands open something, ask something or stop something. There is
+    // deliberately none that answers a confirmation: any program of this user
+    // can send commands, and none of them may approve a risky step. Only the
+    // person at the keyboard can.
+    struct Command {
+        QString name; // open, toggle, talk, talk-end, ask, stop, settings, status or quit.
+        QString text; // What to ask. It counts as a request typed by the user, no more.
+        bool json = false;
+    };
+
+    explicit Cli(const QString &socket = {}, QObject *parent = nullptr);
+
+    // Everything that needs no window, or that a running Omargo does: returns
+    // the exit code. Nothing means: go on and start. Takes the arguments as
+    // main() gets them, the program's name first, and is made to be called
+    // before there is an application. --version needs setApplicationVersion().
+    static std::optional<int> run(const QStringList &arguments, QTextStream &out, QTextStream &err);
+    // Whether to start without opening the panel, as at login.
+    static bool startsHidden(const QStringList &arguments);
+
+    // Becomes the one that is running; fails when another one is.
+    bool listen(QString *error = nullptr);
+    // What `omargo status` tells.
+    void setStatus(std::function<QJsonObject()> status) { m_status = std::move(status); }
+
+signals:
+    // Every command but status, which is answered here.
+    void received(const Cli::Command &command);
+
+private:
+    void welcome(QLocalSocket *client);
+    void answer(QLocalSocket *client);
+
+    QString m_socket;
+    QLocalServer m_server;
+    std::function<QJsonObject()> m_status;
+};

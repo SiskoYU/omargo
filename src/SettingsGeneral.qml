@@ -1,0 +1,129 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Templates as T
+
+SettingsPage {
+    title: qsTr("General")
+
+    PanelNotice {
+        objectName: "setAside"
+        Layout.fillWidth: true
+        visible: settings.setAside !== ""
+        sign: "warning"
+        title: qsTr("Omargo started with new settings")
+        detail: qsTr("There was a mistake in the settings file, so Omargo couldn't read it. The list of private apps is the standard one again. Your own file is still there: %1").arg(settings.setAside)
+    }
+    PanelNotice {
+        objectName: "repair"
+        Layout.fillWidth: true
+        visible: assistant.needsRepair
+        sign: "warning"
+        title: qsTr("Omargo can't read the buttons in your apps")
+        detail: qsTr("Your desktop's accessibility service isn't answering, so Omargo works from the picture alone. That is slower and less precise. Once it is restarted, apps that are open now may have to be opened again.")
+        action: qsTr("Restart the service")
+        onChosen: assistant.repair()
+    }
+    SettingRow {
+        title: qsTr("Shortcut")
+        about: qsTr("Opens Omargo from anywhere. Hold it down to talk.")
+        ShortcutField { Layout.fillWidth: true }
+    }
+    SettingRow {
+        title: qsTr("What it sees")
+        about: qsTr("Omargo looks only while it works on a request.")
+        Choice {
+            objectName: "view"
+            Layout.fillWidth: true
+            label: qsTr("What it sees")
+            options: [{ value: "screen", text: qsTr("The whole screen") }, { value: "window", text: qsTr("Only the window in front") }]
+            value: settings.view
+            onPicked: value => settings.view = value
+        }
+    }
+    SettingRow {
+        title: qsTr("When it asks you first")
+        about: settings.confirm === "always" ? qsTr("Before every click, key and word.")
+                                             : qsTr("Before it sends, deletes, buys or installs something, and other steps that are hard to take back.")
+        Choice {
+            objectName: "confirm"
+            Layout.fillWidth: true
+            label: qsTr("When it asks you first")
+            options: [{ value: "risky", text: qsTr("Only for risky steps") }, { value: "always", text: qsTr("For every step") }]
+            value: settings.confirm
+            onPicked: value => settings.confirm = value
+        }
+    }
+    SettingRow {
+        title: qsTr("How fast it moves")
+        Choice {
+            objectName: "speed"
+            Layout.fillWidth: true
+            label: qsTr("How fast it moves")
+            options: [{ value: "calm", text: qsTr("Calm") }, { value: "balanced", text: qsTr("Balanced") }, { value: "fast", text: qsTr("Fast") }]
+            value: settings.speed
+            onPicked: value => settings.speed = value
+        }
+    }
+    SettingRow {
+        title: qsTr("The language you talk in")
+        about: qsTr("Speech becomes text on this PC, with Voxtype. It does that better when it doesn't have to guess the language.")
+        visible: voice.available
+        Picker {
+            objectName: "speechLanguage"
+            Layout.fillWidth: true
+            choices: [{ id: "", name: qsTr("As set in Voxtype") }].concat(voice.languages())
+            value: settings.speechLanguage
+            Accessible.name: qsTr("The language you talk in") + ", " + text
+            onPicked: id => settings.speechLanguage = id
+        }
+    }
+    SettingRow {
+        title: qsTr("Start when you log in")
+        about: qsTr("So that the shortcut works right away.")
+        end: OnOff {
+            objectName: "startAtLogin"
+            text: qsTr("Start when you log in")
+            checked: settings.startAtLogin
+            onToggled: settings.startAtLogin = checked
+        }
+    }
+    SettingRow {
+        title: qsTr("Your instructions")
+        about: qsTr("What Omargo should keep in mind with every request, such as which browser you use or how you like your answers.")
+
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: Math.max(88, words.contentHeight + 20)
+            color: Look.surface
+            radius: Look.smallRadius
+            border.width: words.activeFocus ? 2 : 1
+            border.color: words.activeFocus ? Look.accentText : Look.edge
+
+            T.TextArea {
+                id: words
+                objectName: "instructions"
+                anchors.fill: parent
+                padding: 10
+                wrapMode: TextEdit.Wrap
+                horizontalAlignment: TextEdit.AlignLeft
+                textFormat: TextEdit.PlainText
+                selectByMouse: true
+                color: Look.text
+                selectionColor: Look.selected
+                selectedTextColor: Look.readable(theme.foreground, Look.selected)
+                font.pixelSize: Look.body
+                Accessible.name: qsTr("Your instructions")
+                cursorDelegate: Rectangle {
+                    width: 2
+                    color: Look.accentText
+                    visible: words.activeFocus
+                }
+                Component.onCompleted: text = settings.instructions
+                onTextChanged: if (activeFocus) settings.instructions = text
+                KeyNavigation.priority: KeyNavigation.BeforeItem
+                Keys.onTabPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+                Keys.onBacktabPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
+            }
+        }
+    }
+}

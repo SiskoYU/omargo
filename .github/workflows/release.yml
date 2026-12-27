@@ -1,0 +1,56 @@
+name: Release
+
+# A tag such as v0.2.0 becomes a release, with an Arch package to install.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    name: Package and publish
+    needs: test
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      OMARGO_URL: ${{ github.server_url }}/${{ github.repository }}
+    steps:
+      - name: Install git for the checkout
+        run: pacman -Syu --noconfirm --needed git github-cli base-devel
+
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag is the version in the sources
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -q "project(omargo VERSION $version " CMakeLists.txt
+          grep -q "^pkgver=$version$" packaging/PKGBUILD
+
+      - name: Build the package
+        # From the checkout, since GitHub's own archive of a tag may take a moment to exist.
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          source packaging/PKGBUILD
+          pacman -S --noconfirm --needed "${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}"
+          useradd -m builder
+          git config --global --add safe.directory "$PWD"
+          git archive --prefix="omargo-$version/" -o "packaging/omargo-$version.tar.gz" HEAD
+          chown -R builder .
+          su builder -c "cd packaging && OMARGO_URL='$OMARGO_URL' makepkg --nodeps --noconfirm"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          (cd packaging && sha256sum "omargo-$version.tar.gz" ./*.pkg.tar.zst > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Omargo $version" --generate-notes \
+            "packaging/omargo-$version.tar.gz" packaging/*.pkg.tar.zst packaging/SHA256SUMS

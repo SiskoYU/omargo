@@ -1,0 +1,44 @@
+<RCC>
+    <qresource prefix="/">
+        <file>qmldir</file>
+        <file>ArrowLine.qml</file>
+        <file>Choice.qml</file>
+        <file>Companion.qml</file>
+        <file>FocusRing.qml</file>
+        <file>Icon.qml</file>
+        <file>IconButton.qml</file>
+        <file>ItemList.qml</file>
+        <file>KeyCaps.qml</file>
+        <file>Look.qml</file>
+        <file>Main.qml</file>
+        <file>MarkItem.qml</file>
+        <file>Markdown.js</file>
+        <file>Marks.js</file>
+        <file>OnOff.qml</file>
+        <file>Overlay.qml</file>
+        <file>Panel.qml</file>
+        <file>PanelAnswer.qml</file>
+        <file>PanelEntry.qml</file>
+        <file>PanelHead.qml</file>
+        <file>PanelNotice.qml</file>
+        <file>PanelQuestion.qml</file>
+        <file>Picker.qml</file>
+        <file>ProviderCard.qml</file>
+        <file>PushButton.qml</file>
+        <file>ScrollLine.qml</file>
+        <file>SettingRow.qml</file>
+        <file>SettingsAi.qml</file>
+        <file>SettingsGeneral.qml</file>
+        <file>SettingsHistory.qml</file>
+        <file>SettingsPage.qml</file>
+        <file>SettingsPrivacy.qml</file>
+        <file>SettingsWindow.qml</file>
+        <file>ShortcutField.qml</file>
+        <file>TextBox.qml</file>
+        <file>Thread.qml</file>
+        <file>VoiceWave.qml</file>
+        <file>Words.qml</file>
+        <file>plurals.json</file>
+        <file alias="omargo.svg">../share/omargo.svg</file>
+    </qresource>
+</RCC>

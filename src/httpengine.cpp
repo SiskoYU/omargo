@@ -1,0 +1,620 @@
+#include "httpengine.h"
+
+#include <QDateTime>
+#include <QHostAddress>
+#include <QJsonDocument>
+#include <QNetworkProxy>
+#include <QNetworkReply>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QSslConfiguration>
+
+namespace {
+
+// An error is a few lines. More is a page of HTML, or somebody being funny.
+constexpr qsizetype longestError = 64 * 1024;
+// Longer than this and it's kinder to say so than to wait in silence.
+constexpr int longestWait = 5000;
+constexpr int shortWait = 600;
+// After its last event a reply has a moment to end by itself, so that its
+// connection can be used again.
+constexpr int parting = 200;
+
+int statusOf(const QNetworkReply *reply) {
+    return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+}
+
+bool isLoopback(const QUrl &url) {
+    return url.host() == "localhost" || QHostAddress(url.host()).isLoopback();
+}
+
+// Providers name the same troubles in an event as they do with a status.
+int statusFor(const QString &kind) {
+    static const QHash<QString, int> statuses{
+        {"invalid_request_error", 400}, {"authentication_error", 401}, {"billing_error", 402},
+        {"insufficient_quota", 402}, {"permission_error", 403}, {"not_found_error", 404},
+        {"model_not_found", 404}, {"request_too_large", 413}, {"rate_limit_error", 429},
+        {"rate_limit_exceeded", 429}, {"slow_down", 429}, {"api_error", 500}, {"server_error", 500},
+        {"service_unavailable_error", 503}, {"server_is_overloaded", 503}, {"timeout_error", 504},
+        {"overloaded_error", 529},
+    };
+    return statuses.value(kind);
+}
+
+} // namespace
+
+HttpEngine::HttpEngine(const QUrl &address, QObject *parent) : Engine(parent), m_address(address) {
+    if (isLoopback(address))
+        m_network.setProxy(QNetworkProxy::NoProxy);
+    m_silence.setSingleShot(true);
+    connect(&m_silence, &QTimer::timeout, this, [this] {
+        if (m_complete)
+            return conclude();
+        fail({Problem::Unreachable, tr("%1 stopped answering. Try again in a moment.").arg(service())});
+    });
+    m_next.setSingleShot(true);
+    connect(&m_next, &QTimer::timeout, this, &HttpEngine::proceed);
+}
+
+HttpEngine::~HttpEngine() {
+    letGo(true);
+}
+
+void HttpEngine::setUp(const QString &instructions, const QJsonArray &tools) {
+    if (instructions == m_instructions && tools == m_tools)
+        return;
+    m_instructions = instructions;
+    m_tools = tools;
+    reset();
+}
+
+bool HttpEngine::knowsTool(const QString &name) const {
+    for (const QJsonValue &tool : m_tools)
+        if (tool["name"].toString() == name)
+            return true;
+    return false;
+}
+
+QUrl HttpEngine::under(const QString &path) const {
+    QUrl url = m_address;
+    QString base = url.path();
+    while (base.endsWith('/'))
+        base.chop(1);
+    url.setPath(base + path);
+    return url;
+}
+
+// A connection or a model stays ready for a while, so this only does something
+// when that may be over. An idle connection is closed after a minute or two; a
+// local model is kept for half an hour.
+void HttpEngine::warmUp() {
+    const int fresh = local() ? 5 * 60 * 1000 : 60 * 1000;
+    if (m_busy || (m_warm.isValid() && m_warm.elapsed() < fresh))
+        return;
+    m_warm.start();
+    heat();
+}
+
+void HttpEngine::heat() {
+    const QUrl url = endpoint();
+    if (url.scheme() != "https") {
+        m_network.connectToHost(url.host(), url.port(80));
+        return;
+    }
+    // Without this the connection settles on HTTP/1.1, and the request opens another.
+    QSslConfiguration tls = QSslConfiguration::defaultConfiguration();
+    tls.setAllowedNextProtocols({QSslConfiguration::ALPNProtocolHTTP2, QSslConfiguration::NextProtocolHttp1_1});
+    m_network.connectToHostEncrypted(url.host(), url.port(443), tls);
+}
+
+void HttpEngine::postQuietly(const QUrl &url, const QJsonObject &body, const QString &secret) {
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+    dress(&request, secret);
+    QNetworkReply *reply = m_network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        if (reply->error() != QNetworkReply::NoError)
+            m_warm.invalidate();
+        reply->deleteLater();
+    });
+}
+
+void HttpEngine::send(const Message &message) {
+    interrupt();
+    Entry entry;
+    entry.fromUser = true;
+    entry.message = message;
+    if (!m_steered.isEmpty())
+        entry.message.text = (m_steered << message.text).join("\n\n");
+    m_steered.clear();
+    m_turnStart = m_history.size();
+    m_history.append(entry);
+    m_shown.clear();
+    m_stumbled = false;
+    m_busy = true;
+    request();
+}
+
+void HttpEngine::steer(const QString &text) {
+    if (!text.trimmed().isEmpty())
+        m_steered.append(text);
+}
+
+void HttpEngine::answerTool(const QString &callId, const Message &result, bool ok) {
+    if (!m_acting)
+        return;
+    // Only the call the app is working on. An answer to anything else is one
+    // that comes after the turn it was for.
+    for (Call &call : m_history.last().calls) {
+        if (call.answered)
+            continue;
+        if (call.id != callId)
+            return;
+        call.answered = true;
+        call.ok = ok;
+        call.result = result;
+        m_next.start(0);
+        return;
+    }
+}
+
+void HttpEngine::interrupt() {
+    if (!m_busy)
+        return;
+    if (m_acting) {
+        for (Call &call : m_history.last().calls) {
+            if (call.answered)
+                continue;
+            call.answered = true;
+            call.ok = false;
+            call.result = {"The user stopped this before it was done.", {}};
+        }
+    } else if (!m_answer.message.text.trimmed().isEmpty()) {
+        // Only its words: a call it was still writing never ran, and what else
+        // belongs to half an answer is of no use to the provider.
+        Entry partial;
+        partial.message.text = m_answer.message.text;
+        m_history.append(partial);
+    }
+    // Without this the next request reads as an addition, and the model picks
+    // up what the user just stopped.
+    Entry stopped;
+    stopped.fromUser = true;
+    stopped.message.text = "(The user stopped you here. Do not go on with that unless they ask for it.)";
+    m_history.append(stopped);
+
+    if (m_reply)
+        m_warm.invalidate();
+    letGo(true);
+    m_steered.clear();
+    m_busy = m_acting = false;
+}
+
+void HttpEngine::reset() {
+    letGo(true);
+    m_busy = m_acting = false;
+    m_history.clear();
+    m_steered.clear();
+    m_shown.clear();
+    m_turnStart = 0;
+}
+
+// Pictures are by far the largest part of a request, and an old one shows a
+// screen that is no longer there.
+void HttpEngine::trimPictures() {
+    int left = keptPictures();
+    const auto trim = [&left](QList<Picture> *pictures) {
+        for (auto picture = pictures->rbegin(); picture != pictures->rend(); ++picture) {
+            if (left > 0 && !isLeftOut(*picture))
+                --left;
+            else
+                picture->data.clear();
+        }
+    };
+    for (auto entry = m_history.rbegin(); entry != m_history.rend(); ++entry) {
+        for (auto call = entry->calls.rbegin(); call != entry->calls.rend(); ++call)
+            trim(&call->result.pictures);
+        trim(&entry->message.pictures);
+    }
+}
+
+void HttpEngine::request() {
+    if (!m_steered.isEmpty() && !m_history.last().fromUser) {
+        m_history.last().note = "The user says, while you work: " + m_steered.join("\n\n");
+        m_steered.clear();
+    }
+    trimPictures();
+    m_acting = false;
+    m_retried = false;
+    m_answer = {};
+    m_next.start(0);
+}
+
+void HttpEngine::proceed() {
+    if (!m_acting)
+        return ask();
+    // One at a time: the desktop is different after each, and the app may have
+    // to ask the user about any of them.
+    for (const Call &call : std::as_const(m_history.last().calls)) {
+        if (call.answered)
+            continue;
+        const Call wanted = call;
+        emit toolCall(wanted.id, wanted.name, wanted.arguments);
+        return;
+    }
+    request();
+}
+
+void HttpEngine::ask() {
+    m_answer = {};
+    m_begun = m_complete = false;
+    m_shownBefore = m_shown.size();
+    m_errorBody.clear();
+    m_stream = EventStream(format());
+    begin();
+    m_silence.start(m_patience);
+    const int attempt = ++m_attempt;
+    const QPointer<HttpEngine> self = this;
+    authorize([self, attempt](const QString &secret, const QString &error) {
+        if (!self || self->m_attempt != attempt)
+            return;
+        if (!error.isEmpty())
+            return self->fail({Problem::SignIn, error});
+        if (secret.isEmpty() && self->needsKey())
+            return self->fail({Problem::NotSetUp, tr("There's no key for %1 yet. Add one in Settings.").arg(self->service())});
+        ++self->m_attempt;
+        self->post(secret);
+    });
+}
+
+void HttpEngine::post(const QString &secret) {
+    m_secret = secret;
+    QNetworkRequest request(endpoint());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    // Compressed, an answer would arrive in lumps instead of as it is written.
+    request.setRawHeader("Accept-Encoding", "identity");
+    // Following one to another host would hand over the key.
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
+    dress(&request, secret);
+    m_silence.start(m_patience);
+    m_reply = m_network.post(request, QJsonDocument(body()).toJson(QJsonDocument::Compact));
+    connect(m_reply, &QNetworkReply::uploadProgress, this, [this] {
+        if (!m_complete)
+            m_silence.start(m_patience);
+    });
+    connect(m_reply, &QNetworkReply::readyRead, this, &HttpEngine::receive);
+    connect(m_reply, &QNetworkReply::finished, this, &HttpEngine::ended);
+}
+
+void HttpEngine::receive() {
+    QNetworkReply *reply = m_reply;
+    const QByteArray bytes = reply->readAll();
+    if (bytes.isEmpty() || m_complete)
+        return;
+    m_silence.start(m_patience);
+    const QByteArray type = reply->header(QNetworkRequest::ContentTypeHeader).toByteArray();
+    if (statusOf(reply) != 200 || type.startsWith("application/json") || type.startsWith("text/html")) {
+        m_errorBody += bytes.left(longestError - m_errorBody.size());
+        return;
+    }
+    for (const EventStream::Event &event : m_stream.feed(bytes)) {
+        read(event);
+        if (m_reply != reply || m_complete)
+            return;
+    }
+}
+
+void HttpEngine::ended() {
+    QNetworkReply *reply = m_reply;
+    receive();
+    if (m_reply != reply)
+        return;
+    const bool fine = statusOf(reply) == 200 && reply->error() == QNetworkReply::NoError;
+    if (!m_complete && fine && m_errorBody.isEmpty()) {
+        for (const EventStream::Event &event : m_stream.finish()) {
+            read(event);
+            if (m_reply != reply)
+                return;
+            if (m_complete)
+                break;
+        }
+        if (!m_complete)
+            closed();
+        if (m_reply != reply)
+            return;
+    }
+    if (m_complete)
+        return conclude();
+    if (statusOf(reply) >= 400 || !m_errorBody.isEmpty()) {
+        const QJsonDocument body = QJsonDocument::fromJson(m_errorBody);
+        // Fine, says the server, and sends something for a browser: the
+        // address is that of something else.
+        const int status = body.isNull() && statusOf(reply) == 200 ? 404 : statusOf(reply);
+        return handle(explain(errorIn(status, body.isArray() ? body.array().first() : body.object())));
+    }
+    handle(networkTrouble());
+}
+
+void HttpEngine::show(const QString &text) {
+    QString piece = text;
+    if (m_answer.message.text.isEmpty()) {
+        qsizetype blank = 0;
+        while (blank < piece.size() && piece.at(blank).isSpace())
+            ++blank;
+        piece.remove(0, blank);
+    }
+    if (piece.isEmpty())
+        return;
+    m_begun = true;
+    // What it said before a step and what it says after are separate remarks.
+    const QString gap = m_answer.message.text.isEmpty() && !m_shown.isEmpty() ? "\n\n" : "";
+    m_answer.message.text += piece;
+    m_shown += gap + piece;
+    emit textDelta(gap + piece);
+}
+
+void HttpEngine::retract() {
+    m_answer.message.text.clear();
+    m_shown.truncate(m_shownBefore);
+}
+
+void HttpEngine::complete() {
+    m_complete = true;
+    m_silence.start(parting);
+}
+
+void HttpEngine::conclude() {
+    letGo(false);
+    m_warm.start();
+    if (m_answer.calls.isEmpty()) {
+        // Nothing at all is not something every provider takes back.
+        if (m_answer.message.text.trimmed().isEmpty() && m_answer.raw.isEmpty())
+            m_answer.message.text = "(No answer.)";
+        m_history.append(m_answer);
+        if (m_steered.isEmpty())
+            return finish();
+        // The user added something while this was being written, so it isn't
+        // the last word yet.
+        Entry more;
+        more.fromUser = true;
+        more.message.text = m_steered.join("\n\n");
+        m_steered.clear();
+        m_history.append(more);
+        return request();
+    }
+
+    bool broken = false;
+    for (Call &call : m_answer.calls) {
+        if (!call.broken)
+            continue;
+        broken = call.answered = true;
+        call.ok = false;
+        call.result = {"The arguments were not a complete JSON object, so nothing was done. Call the tool again with "
+                       "valid JSON.", {}};
+    }
+    if (broken && m_stumbled)
+        return fail({Problem::Failed, tr("%1 keeps getting its own steps wrong. Try again, or pick another model in "
+                                         "Settings.").arg(model())});
+    m_stumbled = broken;
+    m_history.append(m_answer);
+    m_acting = true;
+    proceed();
+}
+
+void HttpEngine::finish() {
+    m_busy = m_acting = false;
+    emit turnFinished(m_shown);
+}
+
+void HttpEngine::refuse(const QString &words) {
+    // Sent along again, what was refused is refused again.
+    m_history.resize(m_turnStart);
+    QString message = tr("%1 declined this request.").arg(service());
+    const QString said = quoted(words);
+    if (!said.isEmpty())
+        message += " " + said;
+    fail({Problem::Refused, message});
+}
+
+void HttpEngine::stumble(const ServerError &error) {
+    handle(explain(error));
+}
+
+void HttpEngine::handle(const Trouble &trouble) {
+    const int asked = retryAfter();
+    if (trouble.passing && !m_begun && !m_retried && asked <= longestWait) {
+        letGo(true);
+        m_retried = true;
+        m_next.start(asked < 0 ? shortWait : asked);
+        return;
+    }
+    fail(trouble);
+}
+
+void HttpEngine::fail(const Trouble &trouble) {
+    letGo(true);
+    m_warm.invalidate();
+    // Nothing came of it, so trying again shouldn't ask twice. What was done
+    // in the steps before stays: the desktop has changed.
+    if (m_history.size() == m_turnStart + 1)
+        m_history.resize(m_turnStart);
+    m_busy = m_acting = false;
+    emit failed(trouble.problem, scrubbed(trouble.message));
+}
+
+void HttpEngine::letGo(bool abort) {
+    ++m_attempt;
+    m_silence.stop();
+    m_next.stop();
+    QNetworkReply *reply = std::exchange(m_reply, nullptr);
+    if (!reply)
+        return;
+    reply->disconnect(this);
+    if (abort || reply->isFinished()) {
+        reply->abort();
+        reply->deleteLater();
+        return;
+    }
+    // Everything is in, only the end of the reply isn't. Cutting it off would
+    // cost the connection.
+    connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+    QTimer::singleShot(longestWait, reply, &QNetworkReply::abort);
+}
+
+int HttpEngine::retryAfter() const {
+    if (!m_reply)
+        return -1;
+    const QByteArray value = m_reply->rawHeader("Retry-After").trimmed();
+    if (value.isEmpty())
+        return -1;
+    bool isNumber = false;
+    double wait = value.toDouble(&isNumber) * 1000;
+    if (!isNumber) {
+        const QDateTime when = QDateTime::fromString(QString::fromLatin1(value), Qt::RFC2822Date);
+        if (!when.isValid())
+            return -1;
+        wait = QDateTime::currentDateTimeUtc().msecsTo(when);
+    }
+    // Any longer than a day is all the same.
+    return int(qBound(0.0, wait, 86400000.0));
+}
+
+HttpEngine::Trouble HttpEngine::networkTrouble() const {
+    const int status = statusOf(m_reply);
+    if ((status >= 300 && status < 400) || m_reply->error() == QNetworkReply::InsecureRedirectError)
+        return {Problem::Failed, tr("%1 wants to send you on to another address, and Omargo doesn't take your key there. "
+                                    "Check the address in Settings.").arg(service())};
+    switch (m_reply->error()) {
+    case QNetworkReply::ConnectionRefusedError:
+    case QNetworkReply::HostNotFoundError:
+    case QNetworkReply::TimeoutError:
+        if (local())
+            return {Problem::Unreachable, tr("%1 isn't running. Start it and try again.").arg(service())};
+        return {Problem::Unreachable, tr("Can't reach %1. Check your internet connection and try again.").arg(service())};
+    case QNetworkReply::SslHandshakeFailedError:
+        return {Problem::Unreachable, tr("Can't make a secure connection to %1. Check the date and time of this PC, and "
+                                         "the address in Settings.").arg(service())};
+    default:
+        return {Problem::Unreachable, tr("The connection to %1 was lost. Try again.").arg(service()), true};
+    }
+}
+
+bool HttpEngine::ServerError::mentions(std::initializer_list<const char *> words) const {
+    for (const char *word : words)
+        if (message.contains(QLatin1String(word), Qt::CaseInsensitive) || code.contains(QLatin1String(word)))
+            return true;
+    return false;
+}
+
+// {"error": {"message", "type", "code"}}, {"error": "words"}, {"detail": "words"}
+// or an event that is the error itself.
+HttpEngine::ServerError HttpEngine::errorIn(int status, const QJsonValue &body) {
+    const QJsonValue nested = body["error"];
+    const QJsonValue details = nested.isObject() ? nested : body;
+    ServerError error;
+    error.status = status;
+    error.message = nested.isString() ? nested.toString()
+                                      : details["message"].toString(body["detail"].toString());
+    error.type = details["type"].toString();
+    error.code = details["code"].toString(details["details"]["error_code"].toString());
+    const int number = details["code"].toInt();
+    if (number >= 400 && number < 600)
+        error.status = number;
+    if (error.status < 400)
+        error.status = statusFor(error.code) ? statusFor(error.code) : statusFor(error.type);
+    return error;
+}
+
+HttpEngine::Trouble HttpEngine::explain(const ServerError &error) const {
+    const QString name = service();
+    if (error.mentions({"does not support tools", "support tool use", "tool use is not supported",
+                        "tools are not supported"}))
+        return {Problem::Unsupported, tr("%1 can't use tools, and without them it can't point or click. Pick another "
+                                         "model in Settings.").arg(model())};
+    if (error.mentions({"does not support image", "support image input", "image input is not supported", "mmproj",
+                        "does not support vision", "not a multimodal model", "missing data required for image input",
+                        "image_url is only supported", "invalid content type. image_url"}))
+        return {Problem::Unsupported, tr("%1 can't look at pictures, so it can't see your screen. Pick another model in "
+                                         "Settings.").arg(model())};
+    if (error.mentions({"country, region, or territory", "location is not supported",
+                        "unsupported_country_region_territory"}))
+        return {Problem::Refused, tr("%1 isn't available in your country or region. Pick another AI in Settings.").arg(name)};
+    if (error.mentions({"content_policy_violation", "content_filter", "invalid_prompt", "was flagged",
+                        "requires moderation"}))
+        return {Problem::Refused, tr("%1 declined this request.").arg(name)};
+    if (error.mentions({"context_length_exceeded", "context length", "context size", "context window",
+                        "prompt is too long", "too many tokens"})
+        || error.status == 413)
+        return {Problem::Failed, tr("This conversation has become too long for %1. Start over and ask again.").arg(model())};
+    if (error.status == 402 || error.type == "insufficient_quota"
+        || error.mentions({"insufficient_quota", "credit_balance_exhausted", "credit balance", "insufficient credits",
+                           "spend_limit"}))
+        return {Problem::Limit, tr("Your credit with %1 is used up. Add some on their website, or pick another AI in "
+                                   "Settings.").arg(name)};
+    if (error.status == 401 || error.mentions({"api key not valid", "invalid api key"}))
+        return {Problem::SignIn, tr("%1 doesn't accept your key. Check it in Settings.").arg(name)};
+    if (error.status == 403)
+        return {Problem::SignIn, tr("%1 doesn't let your key do this. Check the key and the model in Settings.").arg(name)};
+    if (error.status == 404) {
+        if (error.mentions({"model", "no endpoints found"}))
+            return {Problem::NotSetUp, tr("The model %1 isn't available. Pick another one in Settings.").arg(model())};
+        return {Problem::NotSetUp, tr("There's no AI at the address of %1. Check it in Settings.").arg(name)};
+    }
+    if (error.status == 429)
+        return {Problem::Limit, tr("%1 gets too many requests right now. Wait a moment and try again.").arg(name), true};
+
+    const bool passing = error.status >= 500 || error.status == 408;
+    const QString said = quoted(error.message);
+    // Somebody else's server is down; one on this PC says what is wrong with it.
+    if ((passing && !local()) || said.isEmpty())
+        return {Problem::Failed, tr("Something went wrong at %1. Try again in a moment.").arg(name), passing};
+    return {Problem::Failed, tr("%1 couldn't do this: %2").arg(name, said), passing};
+}
+
+// The provider's own words, when they are short enough to help.
+QString HttpEngine::quoted(const QString &message) const {
+    const QString words = scrubbed(message).simplified();
+    static const QRegularExpression secrets(
+        "\\b(sk|pk|rk|gsk|key|AIza|eyJ)[-_A-Za-z0-9.*]{8,}|\\bBearer\\s+\\S+|[-_A-Za-z0-9*]{32,}");
+    return words.size() > 200 ? QString() : QString(words).replace(secrets, "…");
+}
+
+QString HttpEngine::scrubbed(QString text) const {
+    return m_secret.isEmpty() ? text : text.replace(m_secret, "…");
+}
+
+bool HttpEngine::parseArguments(const QString &text, QJsonObject *arguments) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty() || trimmed == "null")
+        return true;
+    // In a list, since a document can't be a bare string, and some models put
+    // the object in one.
+    const QJsonArray values = QJsonDocument::fromJson("[" + trimmed.toUtf8() + "]").array();
+    if (values.size() != 1)
+        return false;
+    const QJsonValue value = values.first();
+    if (value.isObject())
+        *arguments = value.toObject();
+    else if (value.isString())
+        return !value.toString().trimmed().startsWith('"') && parseArguments(value.toString(), arguments);
+    return value.isObject();
+}
+
+QString HttpEngine::dataUri(const Picture &picture) {
+    return "data:" + picture.mimeType + ";base64," + QString::fromLatin1(picture.data.toBase64());
+}
+
+QString HttpEngine::resultText(const Call &call) {
+    QString text = call.result.text.trimmed().isEmpty() ? QString(call.ok ? "Done." : "It didn't work.") : call.result.text;
+    if (!call.ok)
+        text.prepend("Error: ");
+    return text + pictureNote(call.result.pictures);
+}
+
+QString HttpEngine::pictureNote(const QList<Picture> &pictures) {
+    for (const Picture &picture : pictures)
+        if (isLeftOut(picture))
+            return "\n(The picture that was here is out of date and left out.)";
+    return {};
+}

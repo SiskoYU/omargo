@@ -1,0 +1,87 @@
+cmake_minimum_required(VERSION 3.21)
+project(omargo VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Network Qml Quick QuickControls2 DBus Test)
+find_package(LayerShellQt REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(WAYLAND_PROTOCOLS_PACKAGE REQUIRED wayland-protocols)
+pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+
+# The protocols that move the pointer and press keys, which wayland-protocols
+# doesn't carry, and the ones that take pictures of a monitor or a window, which
+# it does. wayland-scanner turns each description into the C it takes to speak it.
+pkg_get_variable(WAYLAND_PROTOCOLS wayland-protocols pkgdatadir)
+set(protocol_sources)
+foreach(description
+    ${CMAKE_SOURCE_DIR}/protocols/wlr-virtual-pointer-unstable-v1.xml
+    ${CMAKE_SOURCE_DIR}/protocols/virtual-keyboard-unstable-v1.xml
+    ${WAYLAND_PROTOCOLS}/staging/ext-image-capture-source/ext-image-capture-source-v1.xml
+    ${WAYLAND_PROTOCOLS}/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml
+    ${WAYLAND_PROTOCOLS}/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml)
+  get_filename_component(protocol ${description} NAME_WE)
+  set(header ${CMAKE_BINARY_DIR}/${protocol}-client-protocol.h)
+  set(code ${CMAKE_BINARY_DIR}/${protocol}-protocol.c)
+  add_custom_command(OUTPUT ${header} ${code} DEPENDS ${description}
+    COMMAND ${WAYLAND_SCANNER} client-header ${description} ${header}
+    COMMAND ${WAYLAND_SCANNER} private-code ${description} ${code})
+  list(APPEND protocol_sources ${header} ${code})
+endforeach()
+
+# Everything but main.cpp, shared by the app and the tests, so each source
+# compiles once and a new file in src/ needs no line here.
+file(GLOB omargo_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
+list(REMOVE_ITEM omargo_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
+add_library(omargo_core STATIC ${omargo_sources} ${protocol_sources})
+target_include_directories(omargo_core PUBLIC src PRIVATE ${CMAKE_BINARY_DIR})
+target_link_libraries(omargo_core PUBLIC
+  Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus
+  LayerShellQt::Interface PkgConfig::WAYLAND PkgConfig::XKBCOMMON)
+target_compile_definitions(omargo_core PUBLIC OMARGO_VERSION="${PROJECT_VERSION}")
+target_compile_options(omargo_core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
+
+add_executable(omargo src/main.cpp src/resources.qrc)
+target_link_libraries(omargo PRIVATE omargo_core)
+
+# One program for each tests/*_tests.cpp, so a new one needs no line here. Some
+# load the real QML, so they all carry the resources.
+enable_testing()
+file(GLOB test_sources CONFIGURE_DEPENDS tests/*_tests.cpp)
+foreach(source ${test_sources})
+  get_filename_component(name ${source} NAME_WE)
+  add_executable(${name} ${source} src/resources.qrc)
+  target_link_libraries(${name} PRIVATE omargo_core Qt6::Test)
+  target_compile_definitions(${name} PRIVATE SOURCE_DIRECTORY="${CMAKE_SOURCE_DIR}")
+  add_test(NAME ${name} COMMAND ${name})
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 120)
+endforeach()
+
+# Tools for trying the desktop side by hand in a nested compositor; not built
+# or run by default, since they press real keys.
+option(OMARGO_LIVE_TOOLS "Build the tools in tests/live" OFF)
+if(OMARGO_LIVE_TOOLS)
+  file(GLOB live_sources CONFIGURE_DEPENDS tests/live/*.cpp)
+  foreach(source ${live_sources})
+    get_filename_component(name ${source} NAME_WE)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE omargo_core)
+  endforeach()
+endif()
+
+# `cmake --install build --prefix ~/.local` puts the app in the launcher
+# before it is packaged; a package installs the same files under /usr.
+include(GNUInstallDirs)
+install(TARGETS omargo RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES share/omargo.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES share/omargo.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omargo)
+install(FILES protocols/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omargo RENAME LICENSE.protocols)

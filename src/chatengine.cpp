@@ -1,0 +1,450 @@
+#include "chatengine.h"
+
+#include <QJsonDocument>
+#include <QRegularExpression>
+
+namespace {
+
+// Room for the instructions, the tools, a picture and a good number of steps.
+// More would take memory that the model itself needs.
+constexpr int contextTokens = 16384;
+
+const QString thinkStart = QStringLiteral("<think>"), thinkEnd = QStringLiteral("</think>");
+const QString callStart = QStringLiteral("<tool_call>");
+
+} // namespace
+
+ChatEngine::ChatEngine(const Options &options, QObject *parent)
+    : HttpEngine(options.address, parent), m_options(options), m_native(options.provider == "ollama") {
+    // Loading a model from disk can take a minute and more.
+    if (options.local)
+        setPatience(120000);
+}
+
+QString ChatEngine::service() const {
+    static const QHash<QString, QString> names{
+        {"ollama", "Ollama"}, {"llamacpp", "llama.cpp"}, {"lmstudio", "LM Studio"},
+        {"openrouter", "OpenRouter"}, {"mistral", "Mistral"}, {"gemini", "Gemini"},
+    };
+    return names.value(m_options.provider, m_options.address.host());
+}
+
+QUrl ChatEngine::endpoint() const {
+    if (!m_native)
+        return under("/chat/completions");
+    QUrl url = under({});
+    QString path = url.path();
+    if (path.endsWith("/v1"))
+        path.chop(3);
+    url.setPath(path + "/api/chat");
+    return url;
+}
+
+void ChatEngine::dress(QNetworkRequest *request, const QString &secret) const {
+    if (!secret.isEmpty())
+        request->setRawHeader("Authorization", "Bearer " + secret.toUtf8());
+}
+
+void ChatEngine::heat() {
+    if (!m_options.local)
+        return HttpEngine::heat();
+    if (m_native) {
+        // The same context size as the real request, or Ollama loads it all over again.
+        postQuietly(endpoint(), {{"model", m_options.model}, {"messages", QJsonArray()}, {"keep_alive", "30m"},
+                                 {"options", QJsonObject{{"num_ctx", contextTokens}}}}, m_options.key);
+        return;
+    }
+    // One word of an answer loads the model, and has it read the instructions
+    // and tools, which it then remembers for the real request.
+    QJsonArray messages;
+    if (!instructions().isEmpty())
+        messages.append(QJsonObject{{"role", "system"}, {"content", instructions()}});
+    messages.append(QJsonObject{{"role", "user"}, {"content", "Hi"}});
+    QJsonObject body{{"model", m_options.model}, {"messages", messages}, {"max_tokens", 1}};
+    if (!tools().isEmpty())
+        body["tools"] = toolList();
+    postQuietly(endpoint(), body, m_options.key);
+}
+
+QJsonArray ChatEngine::toolList() const {
+    QJsonArray list;
+    for (const QJsonValue &tool : tools())
+        list.append(QJsonObject{{"type", "function"}, {"function", tool}});
+    return list;
+}
+
+QJsonObject ChatEngine::body() const {
+    QJsonObject body{{"model", m_options.model}, {"messages", messages()}, {"stream", true}};
+    if (!tools().isEmpty())
+        body["tools"] = toolList();
+    if (m_native) {
+        body["keep_alive"] = "30m";
+        body["options"] = QJsonObject{{"num_ctx", contextTokens}};
+    }
+    // Every Gemini model takes this one, and without it some think for half a minute.
+    if (m_options.provider == "gemini")
+        body["reasoning_effort"] = "low";
+    return body;
+}
+
+QJsonArray ChatEngine::messages() const {
+    // Mistral's models refuse a user's message right after a tool's.
+    static const QRegularExpression strict("(mi|minis|magis|devs|pix|voxs)tral", QRegularExpression::CaseInsensitiveOption);
+    const bool takesTurns = m_options.provider == "mistral" || strict.match(m_options.model).hasMatch();
+
+    QJsonArray list;
+    if (!instructions().isEmpty())
+        list.append(QJsonObject{{"role", "system"}, {"content", instructions()}});
+
+    // What the user said since the last answer, as one message: many chat
+    // templates break on two in a row.
+    QStringList words;
+    QList<Picture> pictures;
+    const auto flush = [&] {
+        if (words.isEmpty() && pictures.isEmpty())
+            return;
+        if (takesTurns && list.last()["role"].toString() == "tool")
+            list.append(QJsonObject{{"role", "assistant"}, {"content", "OK."}});
+        list.append(userMessage(words.join("\n\n"), pictures));
+        words.clear();
+        pictures.clear();
+    };
+
+    for (const Entry &entry : history()) {
+        if (entry.fromUser) {
+            if (!entry.message.text.isEmpty())
+                words.append(entry.message.text);
+            pictures += entry.message.pictures;
+            continue;
+        }
+        flush();
+        list.append(answerMessage(entry));
+
+        QList<Picture> shown;
+        for (const Call &call : entry.calls) {
+            QJsonObject message{{"role", "tool"}, {"tool_call_id", call.id}, {"content", resultText(call)}};
+            message[m_native ? "tool_name" : "name"] = call.name;
+            QJsonArray images;
+            for (const Picture &picture : call.result.pictures) {
+                if (isLeftOut(picture))
+                    continue;
+                if (m_native)
+                    images.append(QString::fromLatin1(picture.data.toBase64()));
+                else
+                    shown.append(picture);
+            }
+            if (!images.isEmpty())
+                message["images"] = images;
+            list.append(message);
+        }
+        if (!entry.note.isEmpty())
+            words.append(entry.note);
+        // A tool's message holds only text here, so its picture comes after
+        // all of them, as if the user showed it.
+        if (!shown.isEmpty())
+            words.append("The screen now:");
+        pictures += shown;
+    }
+    flush();
+    return list;
+}
+
+QJsonObject ChatEngine::userMessage(const QString &words, const QList<Picture> &pictures) const {
+    const QString text = words + pictureNote(pictures);
+    QJsonArray images;
+    for (const Picture &picture : pictures) {
+        if (isLeftOut(picture))
+            continue;
+        if (m_native)
+            images.append(QString::fromLatin1(picture.data.toBase64()));
+        else
+            images.append(QJsonObject{{"type", "image_url"}, {"image_url", QJsonObject{{"url", dataUri(picture)}}}});
+    }
+    QJsonObject message{{"role", "user"}, {"content", text}};
+    if (images.isEmpty())
+        return message;
+    if (m_native) {
+        message["images"] = images;
+        return message;
+    }
+    if (!text.isEmpty())
+        images.prepend(QJsonObject{{"type", "text"}, {"text", text}});
+    message["content"] = images;
+    return message;
+}
+
+QJsonObject ChatEngine::answerMessage(const Entry &entry) const {
+    QJsonObject message = entry.extra;
+    message["role"] = "assistant";
+    if (!entry.message.text.isEmpty() || entry.calls.isEmpty())
+        message["content"] = entry.message.text;
+    if (entry.calls.isEmpty())
+        return message;
+    QJsonArray calls;
+    for (const Call &call : entry.calls) {
+        QJsonObject function{{"name", call.name}};
+        if (m_native)
+            function["arguments"] = call.arguments;
+        else
+            function["arguments"] = QString::fromUtf8(QJsonDocument(call.arguments).toJson(QJsonDocument::Compact));
+        QJsonObject item = call.extra;
+        item["id"] = call.id;
+        item["type"] = "function";
+        item["function"] = function;
+        calls.append(item);
+    }
+    message["tool_calls"] = calls;
+    return message;
+}
+
+void ChatEngine::begin() {
+    m_pieces.clear();
+    m_thoughts.clear();
+    m_tail.clear();
+    m_held.clear();
+    m_ended = m_thinking = false;
+    m_holding = !tools().isEmpty();
+}
+
+void ChatEngine::read(const EventStream::Event &event) {
+    if (event.data.trimmed() == "[DONE]")
+        return wrapUp();
+    const QJsonObject chunk = QJsonDocument::fromJson(event.data).object();
+    if (!chunk["error"].isUndefined() && !chunk["error"].isNull())
+        return stumble(errorIn(0, chunk));
+
+    const QJsonValue choice = chunk["choices"][0];
+    const QJsonObject message = (m_native ? chunk["message"] : choice["delta"]).toObject();
+    const QString reason = (m_native ? chunk["done_reason"] : choice["finish_reason"]).toString();
+    for (const QJsonValue &piece : message["tool_calls"].toArray())
+        addPiece(piece.toObject());
+    m_thoughts += message[thoughtsField()].toString();
+    addReasoning(message["reasoning_details"].toArray());
+
+    if (reason == "content_filter")
+        return refuse();
+    if (!reason.isEmpty())
+        m_ended = true;
+
+    QString text = message["content"].toString();
+    // Mistral's thinking models send a list, with their thoughts apart.
+    for (const QJsonValue &part : message["content"].toArray())
+        if (part["type"].toString() == "text")
+            text += part["text"].toString();
+    // Nothing of this object may be used after the app has had the text, unless
+    // the answer still goes on.
+    if (m_native && chunk["done"].toBool()) {
+        m_tail += text;
+        return wrapUp();
+    }
+    write(text);
+}
+
+void ChatEngine::closed() {
+    if (m_ended)
+        wrapUp();
+}
+
+void ChatEngine::addPiece(const QJsonObject &piece) {
+    const QJsonObject function = piece["function"].toObject();
+    const QString id = piece["id"].toString(), name = function["name"].toString();
+    const QJsonValue arguments = function["arguments"];
+    const QJsonValue number = piece.contains("index") ? piece["index"] : function["index"];
+    const int index = number.isDouble() ? number.toInt() : -1;
+
+    // Which call it belongs to: by index, or by id, or else the last one. A
+    // name with another id is another call, whatever its index says, and one
+    // with its arguments as an object is complete as it is.
+    Piece *known = nullptr;
+    for (Piece &candidate : m_pieces)
+        if (index >= 0 ? candidate.index == index : !id.isEmpty() && candidate.id == id)
+            known = &candidate;
+    if (!known && index < 0 && id.isEmpty() && name.isEmpty() && !m_pieces.isEmpty())
+        known = &m_pieces.last();
+    if (known && !name.isEmpty()
+        && (known->whole || arguments.isObject() || (!id.isEmpty() && !known->id.isEmpty() && id != known->id)))
+        known = nullptr;
+    if (!known) {
+        m_pieces.append(Piece());
+        known = &m_pieces.last();
+        known->index = index;
+    }
+
+    begun();
+    if (!id.isEmpty())
+        known->id = id;
+    if (!name.isEmpty())
+        known->name = name;
+    if (arguments.isObject()) {
+        known->arguments = QString::fromUtf8(QJsonDocument(arguments.toObject()).toJson(QJsonDocument::Compact));
+        known->whole = true;
+    } else {
+        known->arguments += arguments.toString();
+    }
+    // Gemini signs its calls and refuses them back without the signature.
+    for (auto field = piece.begin(); field != piece.end(); ++field)
+        if (field.key() != "index" && field.key() != "id" && field.key() != "type" && field.key() != "function")
+            known->extra[field.key()] = field.value();
+}
+
+// OpenRouter passes on a model's own thinking in pieces, and that model may
+// only go on with it when it comes back whole.
+void ChatEngine::addReasoning(const QJsonArray &details) {
+    if (details.isEmpty())
+        return;
+    QJsonArray whole = answer().extra["reasoning_details"].toArray();
+    for (const QJsonValue &detail : details) {
+        QJsonObject piece = detail.toObject();
+        const QJsonObject last = whole.isEmpty() ? QJsonObject() : whole.last().toObject();
+        if (whole.isEmpty() || last["type"] != piece["type"] || last["index"] != piece["index"]) {
+            whole.append(piece);
+            continue;
+        }
+        QJsonObject joined = last;
+        for (auto field = piece.begin(); field != piece.end(); ++field) {
+            const QString key = field.key();
+            if (key == "text" || key == "summary" || key == "data")
+                joined[key] = last[key].toString() + field.value().toString();
+            else if (!field.value().isNull())
+                joined[key] = field.value();
+        }
+        whole.replace(whole.size() - 1, joined);
+    }
+    answer().extra["reasoning_details"] = whole;
+}
+
+void ChatEngine::write(const QString &text) {
+    if (text.isEmpty())
+        return;
+    const QString words = withoutThoughts(text);
+    if (!m_holding)
+        return show(words);
+    m_held += words;
+    if (!mayBeCall(m_held)) {
+        m_holding = false;
+        show(std::exchange(m_held, {}));
+    }
+}
+
+// Takes out what is between <think> and </think>, also when a tag comes in pieces.
+QString ChatEngine::withoutThoughts(const QString &text) {
+    m_tail += text;
+    QString words;
+    for (;;) {
+        const qsizetype start = m_thinking ? -1 : m_tail.indexOf(thinkStart), end = m_tail.indexOf(thinkEnd);
+        if (start >= 0 && (end < 0 || start < end)) {
+            words += m_tail.left(start);
+            m_tail.remove(0, start + thinkStart.size());
+            m_thinking = true;
+        } else if (end >= 0) {
+            // An end without a start: the template began the thinking, so all
+            // before this was a thought.
+            if (!m_thinking) {
+                words.clear();
+                m_held.clear();
+                retract();
+            }
+            m_tail.remove(0, end + thinkEnd.size());
+            m_thinking = false;
+        } else {
+            break;
+        }
+    }
+    qsizetype keep = qMin(m_tail.size(), thinkEnd.size() - 1);
+    while (keep > 0 && !thinkStart.startsWith(m_tail.right(keep)) && !thinkEnd.startsWith(m_tail.right(keep)))
+        --keep;
+    if (!m_thinking)
+        words += m_tail.chopped(keep);
+    m_tail = m_tail.right(keep);
+    return words;
+}
+
+bool ChatEngine::mayBeCall(const QString &text) const {
+    const QString start = text.trimmed();
+    const auto matches = [&start](const QString &sign) { return start.startsWith(sign) || sign.startsWith(start); };
+    return matches(callStart) || matches("{") || matches("```");
+}
+
+// Small models often write a call as text instead of making it. That counts
+// when it is all they wrote, and names a tool that exists.
+QList<HttpEngine::Call> ChatEngine::callsIn(const QString &text) const {
+    static const QRegularExpression tagged("^\\s*<tool_call>(.*?)(</tool_call>|$)",
+                                           QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression fenced("^\\s*```\\w*\\s(.*)```\\s*$", QRegularExpression::DotMatchesEverythingOption);
+    QStringList candidates;
+    QString rest = text;
+    for (auto match = tagged.match(rest); match.hasMatch(); match = tagged.match(rest)) {
+        candidates.append(match.captured(1));
+        rest.remove(0, match.capturedEnd());
+    }
+    if (candidates.isEmpty()) {
+        const auto fence = fenced.match(text);
+        candidates.append(fence.hasMatch() ? fence.captured(1) : text);
+        rest.clear();
+    }
+    if (!rest.trimmed().isEmpty())
+        return {};
+
+    QList<Call> calls;
+    for (const QString &candidate : std::as_const(candidates)) {
+        QJsonObject written = QJsonDocument::fromJson(candidate.trimmed().toUtf8()).object();
+        if (written["function"].isObject())
+            written = written["function"].toObject();
+        const QJsonValue arguments = written.contains("arguments") ? written["arguments"] : written["parameters"];
+        Call call;
+        call.name = written["name"].toString();
+        if (!knowsTool(call.name) || arguments.isUndefined())
+            return {};
+        if (arguments.isObject())
+            call.arguments = arguments.toObject();
+        else
+            call.broken = !parseArguments(arguments.toString(), &call.arguments);
+        calls.append(call);
+    }
+    return calls;
+}
+
+// Some servers leave the id out, or give every call the same one. Mistral
+// takes nine letters and digits and nothing else.
+QString ChatEngine::freshId(const QString &id) {
+    bool taken = id.isEmpty();
+    for (const Entry &entry : history())
+        for (const Call &call : entry.calls)
+            taken = taken || call.id == id;
+    for (const Call &call : std::as_const(answer().calls))
+        taken = taken || call.id == id;
+    return taken ? QString("call%1").arg(++m_ids, 5, 10, QChar('0')) : id;
+}
+
+void ChatEngine::wrapUp() {
+    const QString last = withoutThoughts({});
+    m_held += last;
+    if (!m_thinking)
+        m_held += m_tail;
+    m_tail.clear();
+
+    for (const Piece &piece : std::as_const(m_pieces)) {
+        if (piece.name.isEmpty())
+            continue;
+        Call call;
+        call.name = piece.name;
+        call.extra = piece.extra;
+        call.id = freshId(piece.id);
+        call.broken = !parseArguments(piece.arguments, &call.arguments);
+        answer().calls.append(call);
+    }
+    if (answer().calls.isEmpty() && m_holding) {
+        for (Call call : callsIn(m_held)) {
+            call.id = freshId({});
+            answer().calls.append(call);
+        }
+        if (!answer().calls.isEmpty())
+            m_held.clear();
+    }
+    // Not for the user, but a model in the middle of its work goes on from
+    // what it thought, and some servers insist on having it back.
+    if (!m_thoughts.isEmpty() && !answer().calls.isEmpty())
+        answer().extra[thoughtsField()] = m_thoughts;
+    complete();
+    show(m_held);
+}

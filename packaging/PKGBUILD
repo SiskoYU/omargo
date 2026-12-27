@@ -1,0 +1,39 @@
+# The recipe for the omargo package: `makepkg -si` in this folder builds and
+# installs the latest release. CI reads the dependencies from here too, so this
+# is the one list of what Omargo needs.
+pkgname=omargo
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Ask your desktop: an assistant for Hyprland that points things out or does them, with the AI you choose"
+arch=(x86_64 aarch64)
+# Set by whoever publishes it; the release workflow fills it in from the
+# repository. Without it, this is an address that can't exist.
+url="${OMARGO_URL:-https://set-OMARGO_URL-first.invalid/omargo}"
+license=(MIT)
+depends=(qt6-base qt6-declarative qt6-svg qt6-wayland layer-shell-qt wayland libxkbcommon libsecret xdg-utils)
+makedepends=(cmake wayland-protocols)
+checkdepends=(dbus python ttf-dejavu tesseract tesseract-data-eng)
+optdepends=(
+  'hyprland: the desktop it works on'
+  'tesseract: checks what is written on a button before pressing it'
+  'tesseract-data-eng: the same, for English'
+  'voxtype-bin: talk instead of typing'
+  'pipewire-audio: the microphone'
+  'ollama: an AI on your own PC'
+  'openai-codex: a ChatGPT plan through the Codex program'
+)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=(SKIP)
+
+build() {
+  cmake -S "$pkgname-$pkgver" -B build -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  QT_QPA_PLATFORM=offscreen dbus-run-session -- ctest --test-dir build --output-on-failure --no-tests=error
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

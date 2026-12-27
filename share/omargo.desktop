@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Omargo
+GenericName=Desktop Assistant
+Comment=Ask your desktop: it shows you where things are, or does them for you
+Exec=omargo
+Icon=omargo
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=assistant;ai;automation;voice;help;
+Actions=settings;
+
+[Desktop Action settings]
+Name=Settings
+Exec=omargo settings

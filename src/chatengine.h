@@ -1,0 +1,78 @@
+#pragma once
+
+#include "httpengine.h"
+
+// The Chat Completions API, which nearly every local server and many hosted
+// ones speak: llama.cpp, LM Studio, OpenRouter, Mistral, Gemini. Ollama speaks
+// it too, but only its own API takes a context size, and the 4k tokens it has
+// without one on most PCs fill up within a few steps.
+class ChatEngine : public HttpEngine {
+    Q_OBJECT
+
+public:
+    struct Options {
+        QUrl address; // http://localhost:11434/v1
+        QString model;
+        QString key;
+        QString provider; // As in Providers: ollama, llamacpp, lmstudio, openrouter, mistral, gemini, custom.
+        bool local = false;
+    };
+    explicit ChatEngine(const Options &options, QObject *parent = nullptr);
+
+protected:
+    QString service() const override;
+    QString model() const override { return m_options.model; }
+    bool local() const override { return m_options.local; }
+    // Looking at a picture is most of the wait on a PC's own hardware.
+    int keptPictures() const override { return m_options.local ? 1 : 3; }
+    void authorize(std::function<void(const QString &, const QString &)> done) override { done(m_options.key, {}); }
+    // A server of the user's own says so itself when it wants one.
+    bool needsKey() const override { return QStringList{"openrouter", "mistral", "gemini"}.contains(m_options.provider); }
+    QUrl endpoint() const override;
+    void dress(QNetworkRequest *request, const QString &secret) const override;
+    QJsonObject body() const override;
+    EventStream::Format format() const override { return m_native ? EventStream::Lines : EventStream::Events; }
+    void begin() override;
+    void read(const EventStream::Event &event) override;
+    void closed() override;
+    void heat() override;
+
+private:
+    // A tool call as it comes in, whole or in pieces.
+    struct Piece {
+        int index = -1;
+        QString id;
+        QString name;
+        QString arguments;
+        QJsonObject extra;
+        bool whole = false;
+    };
+
+    QString thoughtsField() const { return m_native ? "thinking" : "reasoning_content"; }
+    QJsonArray messages() const;
+    QJsonObject userMessage(const QString &text, const QList<Picture> &pictures) const;
+    QJsonObject answerMessage(const Entry &entry) const;
+    QJsonArray toolList() const;
+    void addPiece(const QJsonObject &piece);
+    void addReasoning(const QJsonArray &details);
+    void write(const QString &text);
+    QString withoutThoughts(const QString &text);
+    bool mayBeCall(const QString &text) const;
+    QList<Call> callsIn(const QString &text) const;
+    QString freshId(const QString &id);
+    void wrapUp();
+
+    Options m_options;
+    bool m_native;
+
+    QList<Piece> m_pieces;
+    QString m_thoughts;
+    bool m_ended = false;
+    bool m_thinking = false;
+    // The end of the text so far, when it may be the start of a tag.
+    QString m_tail;
+    // An answer that may turn out to be a tool call written as text isn't shown yet.
+    QString m_held;
+    bool m_holding = true;
+    int m_ids = 0;
+};
