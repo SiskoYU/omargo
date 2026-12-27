@@ -337,6 +337,7 @@ private slots:
     void readsALongListByItsVisiblePart();
     void screensAContainerWithManyChildren();
     void usesACacheWhenThereIsOne();
+    void asksAnotherProgramAboutItsOwnPart();
     void keepsWhatMattersWithinTheLimit();
     void cleansLabels();
     void anErrorIsNoValue();
@@ -348,6 +349,7 @@ private slots:
     void placesWindows();
     void correctsPagesCountedTwice();
     void addsThePaddingGtk4LeavesOut();
+    void goesByTheToolkitOfTheWindowItself();
     void refreshes();
     void looksAtAPoint();
     void looksAgainWhenTheAnswerWasAGuess();
@@ -693,6 +695,22 @@ void AccessibilityTests::usesACacheWhenThereIsOne() {
     QCOMPARE(m_app->questionsAbout(hidden), 0);
 }
 
+void AccessibilityTests::asksAnotherProgramAboutItsOwnPart() {
+    // Both programs number their objects alike, and only one of them has a cache.
+    FakeApp page(m_address);
+    page.change("/page", [](Object &object) { object = {DocumentWeb, "Shop", QRect(0, 100, 800, 500)}; });
+    page.add("/page", {Button, "Buy", QRect(10, 110, 80, 30)});
+    page.add("/page", {Button, "Pay", QRect(10, 150, 80, 30)});
+    page.add("/page", {Button, "Sell", QRect(10, 190, 80, 30)});
+    const QString place = m_app->add(m_frame, {Panel, {}, QRect(0, 100, 800, 500)});
+    m_app->add(m_frame, {Button, "Back", QRect(10, 10, 80, 30)});
+    m_app->run([&] {
+        m_app->hasCache = true;
+        m_app->embedded[place] = {Pointer{page.unique, QDBusObjectPath("/page")}};
+    });
+    QCOMPARE(names(m_reader->read(m_window).elements), QStringList({"Back", "Buy", "Pay", "Sell"}));
+}
+
 void AccessibilityTests::keepsWhatMattersWithinTheLimit() {
     for (int i = 0; i < 20; ++i)
         m_app->add(m_frame, {Static, QString("Note %1").arg(i + 1), QRect(10, 10 + i * 20, 80, 18)});
@@ -836,19 +854,27 @@ void AccessibilityTests::placesWindows_data() {
     QTest::addColumn<QRect>("frame");
     QTest::addColumn<QRect>("content");
     QTest::addColumn<QRect>("button");
-    QTest::newRow("exactly") << QRect(0, 0, 800, 600) << QRect(0, 0, 800, 600) << QRect(10, 20, 80, 30);
-    QTest::newRow("starting elsewhere") << QRect(5, 7, 800, 600) << QRect(5, 7, 800, 600) << QRect(15, 27, 80, 30);
+    QTest::addColumn<qreal>("scale");
+    QTest::newRow("exactly") << QRect(0, 0, 800, 600) << QRect(0, 0, 800, 600) << QRect(10, 20, 80, 30) << 1.0;
+    QTest::newRow("starting elsewhere") << QRect(5, 7, 800, 600) << QRect(5, 7, 800, 600) << QRect(15, 27, 80, 30) << 2.0;
     // The shadow around a window that draws its own is seldom the same on all sides.
-    QTest::newRow("with a shadow") << QRect(0, 0, 852, 655) << QRect(26, 23, 800, 600) << QRect(36, 43, 80, 30);
-    QTest::newRow("in the monitor's pixels") << QRect(0, 0, 1600, 1200) << QRect(0, 0, 1600, 1100) << QRect(20, 40, 160, 60);
+    QTest::newRow("with a shadow") << QRect(0, 0, 852, 655) << QRect(26, 23, 800, 600) << QRect(36, 43, 80, 30) << 1.5;
+    // And what is in it doesn't always fill it.
+    QTest::newRow("with a wide shadow") << QRect(0, 0, 1000, 750) << QRect(100, 75, 800, 40) << QRect(110, 95, 80, 30) << 1.0;
+    QTest::newRow("in the monitor's pixels") << QRect(0, 0, 1600, 1200) << QRect(0, 0, 1600, 1100) << QRect(20, 40, 160, 60) << 2.0;
+    QTest::newRow("in pixels a little smaller") << QRect(0, 0, 959, 719) << QRect(0, 0, 959, 600) << QRect(12, 24, 96, 36) << 1.2;
+    QTest::newRow("in pixels hardly smaller") << QRect(0, 0, 853, 640) << QRect(0, 0, 853, 600) << QRect(11, 21, 85, 32) << 16 / 15.0;
+    QTest::newRow("in whole pixels on a scale in between") << QRect(0, 0, 1600, 1200) << QRect(0, 0, 1600, 1100) << QRect(20, 40, 160, 60) << 1.5;
     // Too big to fit in its tile: it still starts in the corner.
-    QTest::newRow("cut off") << QRect(0, 0, 1000, 600) << QRect(0, 0, 1000, 600) << QRect(10, 20, 80, 30);
+    QTest::newRow("cut off") << QRect(0, 0, 1000, 600) << QRect(0, 0, 1000, 600) << QRect(10, 20, 80, 30) << 1.0;
 }
 
 void AccessibilityTests::placesWindows() {
     QFETCH(QRect, frame);
     QFETCH(QRect, content);
     QFETCH(QRect, button);
+    QFETCH(qreal, scale);
+    m_window.scale = scale;
     m_app->change(m_frame, [&](Object &object) { object.box = frame; });
     const QString box = m_app->add(m_frame, {Panel, {}, content});
     const QString path = m_app->add(box, {Button, "Water", button});
@@ -909,6 +935,20 @@ void AccessibilityTests::addsThePaddingGtk4LeavesOut() {
     m_app->run([this] { m_app->toolkit = "Qt"; });
     Accessibility other(m_address);
     QCOMPARE(named(other.read(m_window).elements, "New").box, QRect(100, 50, 60, 38));
+}
+
+void AccessibilityTests::goesByTheToolkitOfTheWindowItself() {
+    // The same process is on the bus a second time, with a toolkit that leaves nothing out.
+    FakeApp second(m_address);
+    second.change(root, [](Object &object) { object.name = "Garden"; });
+    second.run([&] { second.toolkit = "Qt"; });
+    m_registry->run([&] { m_registry->embedded[root] = {Pointer{second.unique, QDBusObjectPath(root)}}; });
+    m_app->run([this] { m_app->toolkit = "GTK"; });
+    const QString all = m_app->add(m_frame, {Panel, {}, QRect(0, 0, 800, 600)});
+    const QString bar = m_app->add(all, {Panel, {}, QRect(0, 0, 800, 58)});
+    m_app->add(bar, {Button, "New", QRect(0, 0, 60, 38)});
+    m_app->add(bar, {Button, "Share", QRect(712, 0, 60, 38)});
+    QCOMPARE(named(m_reader->read(m_window).elements, "Share").box, QRect(826, 60, 60, 38));
 }
 
 void AccessibilityTests::refreshes() {

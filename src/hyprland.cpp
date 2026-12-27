@@ -132,10 +132,13 @@ QList<Window> Hyprland::windows(const QList<Monitor> &monitors, bool *known) con
         window.focusOrder = from.value("focusHistoryID").toInt();
         window.focused = window.focusOrder == 0;
         // Hyprland's own "visible" is true for windows in a closed scratchpad too.
-        for (const Monitor &monitor : monitors)
-            if (monitor.id == window.monitor)
-                window.onScreen = from.value("pinned").toBool() || window.workspace == monitor.workspace
-                    || (!monitor.specialWorkspace.isEmpty() && window.workspace == monitor.specialWorkspace);
+        for (const Monitor &monitor : monitors) {
+            if (monitor.id != window.monitor)
+                continue;
+            window.scale = monitor.scale;
+            window.onScreen = from.value("pinned").toBool() || window.workspace == monitor.workspace
+                || (!monitor.specialWorkspace.isEmpty() && window.workspace == monitor.specialWorkspace);
+        }
         found << window;
     }
     std::sort(found.begin(), found.end(), [](const Window &a, const Window &b) { return a.focusOrder < b.focusOrder; });

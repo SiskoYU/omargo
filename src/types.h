@@ -36,6 +36,7 @@ struct Window {
     QRect geometry;
     QString workspace;
     int monitor = -1;
+    qreal scale = 1; // Of that monitor.
     bool focused = false;
     bool floating = false;
     bool fullscreen = false;

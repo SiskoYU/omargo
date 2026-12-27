@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <deque>
 #include <optional>
 #include <tuple>
@@ -658,6 +659,8 @@ bool Accessibility::Private::place(const Window &window, Placement *placement) {
         }
         struct Question {
             Ref ref;
+            // Which of the roots it is under.
+            qsizetype root;
             QDBusPendingCall name, states, box;
         };
         std::vector<QDBusPendingCall> openings, toolkits;
@@ -670,8 +673,10 @@ bool Accessibility::Private::place(const Window &window, Placement *placement) {
         for (qsizetype i = 0; i < roots.size(); ++i)
             for (const Ref &ref : refsIn(answer(openings[i]), roots[i].bus))
                 if (questions.size() < 64)
-                    questions.push_back({ref, property(ref, accessibleInterface, "Name"), call(ref, accessibleInterface, "GetState"),
+                    questions.push_back({ref, i, property(ref, accessibleInterface, "Name"), call(ref, accessibleInterface, "GetState"),
                                          call(ref, componentInterface, "GetExtents", {windowCoordinates})});
+        // One process can be on the bus twice, each time with a toolkit of its own.
+        qsizetype under = -1;
         for (const Question &question : questions) {
             const QString name = clean(propertyIn(answer(question.name)).toString(), longestName);
             const quint64 states = statesIn(answer(question.states));
@@ -686,15 +691,13 @@ bool Accessibility::Private::place(const Window &window, Placement *placement) {
                 likeness += 2;
             if (likeness > best && !box.isEmpty()) {
                 best = likeness;
+                under = question.root;
                 placement->frame = question.ref;
                 placement->box = box;
             }
         }
-        for (const QDBusPendingCall &toolkit : toolkits) {
-            const QString name = propertyIn(answer(toolkit)).toString();
-            if (!name.isEmpty())
-                placement->toolkit = name;
-        }
+        if (under >= 0)
+            placement->toolkit = propertyIn(answer(toolkits[under])).toString();
     }
     if (!best)
         return false;
@@ -725,10 +728,13 @@ void Accessibility::Private::measure(const Window &window, Placement *placement)
         placement->origin = inside.topLeft();
         return;
     }
-    const qreal across = qreal(box.width()) / size.width(), down = qreal(box.height()) / size.height();
-    if (across >= 1.2 && qAbs(across - down) < 0.01) {
-        placement->scale = across;
-        return;
+    // An app that knows no fractions draws at the next whole number.
+    for (const qreal scale : {window.scale, std::ceil(window.scale)}) {
+        // Rounded on both sides, so never exactly that size.
+        if (qAbs(box.width() - size.width() * scale) <= 2 * scale && qAbs(box.height() - size.height() * scale) <= 2 * scale) {
+            placement->scale = scale;
+            return;
+        }
     }
     placement->origin += QPointF(wider / 2.0, taller / 2.0);
 }
@@ -769,6 +775,9 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
     std::vector<Node> nodes;
     std::deque<Asked> asked;
     std::deque<QPair<Node, bool>> todo;
+    // Another program can draw a part of the window, a web page for one, and its
+    // paths may be the same as the app's own.
+    const auto cached = [&](const Ref &ref) { return ref.bus == placement.frame.bus ? cache.constFind(ref.path) : cache.cend(); };
     // What was asked here; the rest waits, so that a slow app is noticed in time.
     int waiting = 0;
     auto send = [&](Asked &&question) {
@@ -795,7 +804,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
             enter(index, rowsOnShow(node));
             return;
         }
-        const auto known = cache.constFind(node.ref.path);
+        const auto known = cached(node.ref);
         if (known != cache.cend() && known->contents.size() == known->children) {
             QList<Ref> children;
             for (const auto &[position, path] : known->contents)
@@ -820,7 +829,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
             std::tie(next.node, next.boxOnly) = todo.front();
             todo.pop_front();
             Node &node = next.node;
-            const auto known = cache.constFind(node.ref.path);
+            const auto known = cached(node.ref);
             if (known != cache.cend()) {
                 node.role = known->role;
                 node.states = known->states;
@@ -872,7 +881,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
             node.box.translate(-node.around.error);
         }
         const bool outside = !node.box.isEmpty() && node.shown().isEmpty();
-        const auto known = cache.constFind(node.ref.path);
+        const auto known = cached(node.ref);
         if (known == cache.cend()) {
             if (current.boxOnly) {
                 if (!outside)
