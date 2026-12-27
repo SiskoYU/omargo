@@ -267,6 +267,19 @@ private slots:
         request.privateApps.clear();
         QVERIFY(lookNow(eyes, request).isValid());
     }
+
+    void aDialogKnowsHowSharpItIs() {
+        FakeCompositor compositor(plain({1800, 900}, Qt::white));
+        FakeHyprland desktop;
+        desktop.answer("j/monitors", R"([{"id":0,"name":"A","width":1800,"height":900,"x":0,"y":0,"scale":1.5,"focused":true}])");
+        Hyprland hyprland(desktop.directory.path());
+        Eyes eyes(&hyprland);
+        const Observation seen = lookNow(eyes, {});
+        QVERIFY(seen.isValid());
+        const QImage dialog = inspectNow(eyes, seen, QPoint(600, 450)).dialog;
+        QCOMPARE(dialog.size(), QSize(1500, 600));
+        QCOMPARE(dialog.deviceIndependentSize(), QSizeF(1000, 400));
+    }
 };
 
 QTEST_MAIN(CaptureTests)

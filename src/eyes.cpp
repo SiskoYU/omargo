@@ -265,6 +265,7 @@ struct Eyes::Camera : QObject {
         if (!window.isEmpty())
             dialog &= window;
         inspection->dialog = now.copy(pixels(dialog, monitor.geometry, now.size()));
+        inspection->dialog.setDevicePixelRatio(monitor.scale);
         const QRect patch = around(point, patchSize) & monitor.geometry & seen.region;
         if (patch.isEmpty()) {
             inspection->same = true;

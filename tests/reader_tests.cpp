@@ -182,6 +182,64 @@ private slots:
             }
     }
 
+    void readsADialogOnEveryScale_data() {
+        QTest::addColumn<qreal>("scale");
+        for (const qreal scale : {1.0, 1.25, 1.5, 2.0})
+            QTest::addRow("%g", scale) << scale;
+    }
+    void readsADialogOnEveryScale() {
+        Reader reader;
+        if (!reader.available())
+            QSKIP("tesseract isn't installed");
+        QFETCH(qreal, scale);
+        for (const Look &look : {looks[0], looks[1]}) {
+            QImage picture((QSizeF(1000, 400) * scale).toSize(), QImage::Format_RGB32);
+            picture.setDevicePixelRatio(scale);
+            picture.fill(QColor(look.page));
+            QPainter painter(&picture);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setFont(font(13));
+            painter.setPen(QColor(look.ink));
+            painter.drawText(QPoint(300, 200), "Delete 14 files for good?");
+            painter.drawText(QPoint(300, 224), "They can not be brought back.");
+            drawButton(painter, QRect(372, 326, 80, 28), "Cancel", look);
+            drawButton(painter, QRect(460, 326, 80, 28), "Yes", looks[3]);
+            painter.end();
+            QString words;
+            // It has a second and a half, which is short on a PC with much to do.
+            for (int time = 0; time < 5 && words.isEmpty(); ++time) {
+                bool answered = false;
+                reader.readDialog(picture, [&](const QString &text) {
+                    words = plain(text);
+                    answered = true;
+                });
+                QTRY_VERIFY(answered);
+            }
+            for (const char *part : {"delete 14 files for good", "they can not be brought back", "cancel", "yes"})
+                QVERIFY2(words.contains(part), qPrintable(words));
+        }
+    }
+
+    void theFarSideChangesNothing() {
+        // Words that run out of the picture, across from a dark bar and across
+        // from nothing. What there is to read is the same.
+        QTemporaryDir dir;
+        Reader reader(pretend(dir, "tesseract", "[ \"$1\" = --list-langs ] && exit\ncksum\n"));
+        const auto letters = [&](const char *bar) {
+            QImage picture(320, 90, QImage::Format_RGB32);
+            picture.fill(QColor("#fafafa"));
+            QPainter painter(&picture);
+            painter.fillRect(0, 0, 60, 90, QColor(bar));
+            for (int x = 290; x < 320; x += 9)
+                painter.fillRect(x, 40, 5, 10, QColor("#202020"));
+            painter.end();
+            return readNow(reader, picture);
+        };
+        const QString words = letters("#202020");
+        QVERIFY(!words.isEmpty());
+        QCOMPARE(words, letters("#fafafa"));
+    }
+
     void findsNothingWhereNothingIs() {
         Reader reader;
         QImage empty(320, 90, QImage::Format_RGB32);
