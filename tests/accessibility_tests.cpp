@@ -315,6 +315,26 @@ public:
 
 const QString root = "/org/a11y/atspi/accessible/root";
 
+// The only systemctl there is to find while this exists, so the real one never
+// gets to restart anything.
+class PretendRestart {
+public:
+    explicit PretendRestart(const QByteArray &script) {
+        qputenv("PATH", m_directory.path().toUtf8());
+        QFile file(m_directory.filePath("systemctl"));
+        if (!file.open(QIODevice::WriteOnly))
+            return;
+        file.write("#!/bin/sh\n" + script + '\n');
+        file.close();
+        file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+    ~PretendRestart() { qputenv("PATH", m_path); }
+
+private:
+    QTemporaryDir m_directory;
+    QByteArray m_path = qgetenv("PATH");
+};
+
 } // namespace
 
 class AccessibilityTests : public QObject {
@@ -358,6 +378,8 @@ private slots:
     void switchesAccessibilityOn();
     void saysWhenTheBusIsBroken_data();
     void saysWhenTheBusIsBroken();
+    void repairs();
+    void forgetsPlacesAfterARepair();
 
 private:
     Element named(const QList<Element> &elements, const QString &name) const {
@@ -1138,6 +1160,48 @@ void AccessibilityTests::saysWhenTheBusIsBroken() {
     QVERIFY(!reader.refresh(element, m_window).isValid());
     QVERIFY(!reader.at(QPoint(110, 60), m_window).isValid());
     QVERIFY2(timer.elapsed() < 150, qPrintable(QString::number(timer.elapsed())));
+}
+
+void AccessibilityTests::repairs() {
+    const PretendRestart systemctl("/bin/sleep 0.2");
+    int answers = 0;
+    QString trouble = "none yet";
+    const auto done = [&](const QString &error) {
+        trouble = error;
+        ++answers;
+    };
+    Accessibility::repair(this, done);
+    // The screen goes on meanwhile.
+    QCOMPARE(answers, 0);
+    QTRY_COMPARE(answers, 1);
+    QCOMPARE(trouble, QString());
+
+    const PretendRestart broken("echo no such unit >&2; exit 5");
+    Accessibility::repair(this, done);
+    QTRY_COMPARE(answers, 2);
+    QVERIFY2(trouble.contains("no such unit"), qPrintable(trouble));
+
+    qputenv("PATH", "/nonexistent");
+    Accessibility::repair(this, done);
+    QTRY_COMPARE(answers, 3);
+    QVERIFY(!trouble.isEmpty() && !trouble.contains("no such unit"));
+}
+
+void AccessibilityTests::forgetsPlacesAfterARepair() {
+    const QString button = m_app->add(m_frame, {Button, "Water", QRect(10, 10, 80, 30)});
+    m_app->run([&] { m_app->hits = {button}; });
+    QCOMPARE(names(m_reader->read(m_window).elements), QStringList({"Water"}));
+    // It falls silent, for which the reader hangs up, and the user has that repaired.
+    m_app->run([&] { m_app->answersLeft = 0; });
+    m_reader->read(m_window, 80);
+    m_app->run([&] { m_app->answersLeft = -1; });
+    const PretendRestart systemctl("exit 0");
+    bool repaired = false;
+    Accessibility::repair(this, [&](const QString &error) { repaired = error.isEmpty(); });
+    QTRY_VERIFY(repaired);
+    // On a new bus the same name is soon another app's, and this window has none there yet.
+    m_registry->change(root, [](Object &object) { object.children.clear(); });
+    QVERIFY(!m_reader->at(QPoint(115, 65), m_window).isValid());
 }
 
 QTEST_GUILESS_MAIN(AccessibilityTests)

@@ -13,6 +13,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QThread>
+#include <QTimer>
 
 #include <algorithm>
 #include <atomic>
@@ -586,7 +587,8 @@ QString Accessibility::Private::askAddress(bool *slow) {
 }
 
 bool Accessibility::Private::connect() {
-    if (seenRepairs != repairs) {
+    const bool repaired = seenRepairs != repairs;
+    if (repaired) {
         seenRepairs = repairs;
         retry = QDeadlineTimer(0);
     } else if (bus.isConnected()) {
@@ -594,8 +596,8 @@ bool Accessibility::Private::connect() {
     } else if (!trouble.isEmpty() && !retry.hasExpired()) {
         return false;
     }
-    // The bus that these were on is gone.
-    if (!connectionName.isEmpty()) {
+    // The bus that these were on is gone, and a new one uses the names again.
+    if (repaired || !connectionName.isEmpty()) {
         placements.clear();
         surroundings.clear();
     }
@@ -1393,16 +1395,44 @@ Element Accessibility::at(const QPoint &point, const Window &window, int budget)
     return element;
 }
 
+namespace {
+
+const QStringList restart{"--user", "restart", "at-spi-dbus-bus.service"};
+
+// What went wrong with it, or an empty text.
+QString outcome(QProcess &systemctl, bool ended) {
+    if (ended && systemctl.exitStatus() == QProcess::NormalExit && systemctl.exitCode() == 0) {
+        ++repairs;
+        return {};
+    }
+    const QString reason = QString::fromLocal8Bit(systemctl.readAllStandardError()).simplified();
+    return reason.isEmpty() ? Accessibility::tr("The part of your desktop that tells buttons and text apart could not be restarted.")
+                            : Accessibility::tr("The part of your desktop that tells buttons and text apart could not be restarted: %1").arg(reason);
+}
+
+} // namespace
+
+void Accessibility::repair(QObject *asker, std::function<void(const QString &)> done) {
+    auto *systemctl = new QProcess(asker);
+    QObject::connect(systemctl, &QProcess::finished, asker, [systemctl, done] {
+        systemctl->deleteLater();
+        done(outcome(*systemctl, true));
+    });
+    QObject::connect(systemctl, &QProcess::errorOccurred, asker, [systemctl, done](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;
+        systemctl->deleteLater();
+        done(outcome(*systemctl, false));
+    });
+    QTimer::singleShot(5000, systemctl, &QProcess::kill);
+    systemctl->start("systemctl", restart);
+}
+
 bool Accessibility::repair(QString *error) {
     QProcess systemctl;
-    systemctl.start("systemctl", {"--user", "restart", "at-spi-dbus-bus.service"});
-    const bool done = systemctl.waitForFinished(5000) && systemctl.exitStatus() == QProcess::NormalExit && systemctl.exitCode() == 0;
-    if (!done && error) {
-        const QString reason = QString::fromLocal8Bit(systemctl.readAllStandardError()).simplified();
-        *error = reason.isEmpty() ? tr("The part of your desktop that tells buttons and text apart could not be restarted.")
-                                  : tr("The part of your desktop that tells buttons and text apart could not be restarted: %1").arg(reason);
-    }
-    if (done)
-        ++repairs;
-    return done;
+    systemctl.start("systemctl", restart);
+    const QString trouble = outcome(systemctl, systemctl.waitForFinished(5000));
+    if (error)
+        *error = trouble;
+    return trouble.isEmpty();
 }
