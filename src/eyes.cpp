@@ -452,7 +452,6 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
         const Accessibility::Result result = m_tree->accessibility.read(window);
         QMetaObject::invokeMethod(this, [seen, finish, result] {
             seen->elements = result.elements;
-            seen->elementsNote = result.note;
             seen->accessibilityBroken = result.broken;
             finish();
         });
