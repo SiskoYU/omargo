@@ -1,13 +1,17 @@
 #include "httpengine.h"
 
 #include <QDateTime>
-#include <QHostAddress>
 #include <QJsonDocument>
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSslConfiguration>
+
+#include <algorithm>
+#include <functional>
+
+#include "jsonrequests.h"
 
 namespace {
 
@@ -22,10 +26,6 @@ constexpr int parting = 200;
 
 int statusOf(const QNetworkReply *reply) {
     return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-}
-
-bool isLoopback(const QUrl &url) {
-    return url.host() == "localhost" || QHostAddress(url.host()).isLoopback();
 }
 
 // Providers name the same troubles in an event as they do with a status.
@@ -44,7 +44,7 @@ int statusFor(const QString &kind) {
 } // namespace
 
 HttpEngine::HttpEngine(const QUrl &address, QObject *parent) : Engine(parent), m_address(address) {
-    if (isLoopback(address))
+    if (JsonRequests::isThisPc(address))
         m_network.setProxy(QNetworkProxy::NoProxy);
     m_silence.setSingleShot(true);
     connect(&m_silence, &QTimer::timeout, this, [this] {
@@ -183,6 +183,17 @@ void HttpEngine::interrupt() {
     stopped.fromUser = true;
     stopped.message.text = "(The user stopped you here. Do not go on with that unless they ask for it.)";
     m_history.append(stopped);
+    // What was on the screen may be why they stopped, and perhaps it hadn't
+    // even left this PC yet. The words are enough to come back to it.
+    const auto leaveOut = [](Message *message) {
+        for (Picture &picture : message->pictures)
+            picture.data.clear();
+    };
+    for (qsizetype i = m_turnStart; i < m_history.size(); ++i) {
+        leaveOut(&m_history[i].message);
+        for (Call &call : m_history[i].calls)
+            leaveOut(&call.result);
+    }
 
     if (m_reply)
         m_warm.invalidate();
@@ -201,22 +212,49 @@ void HttpEngine::reset() {
 }
 
 // Pictures are by far the largest part of a request, and an old one shows a
-// screen that is no longer there.
+// screen that is no longer there. A provider only has to read, and charge in
+// full for, what comes after the first difference with the request before.
+// Leaving out one each time would put that difference near the start of every
+// request, so a few go at once, and the requests in between only grow.
 void HttpEngine::trimPictures() {
-    int left = keptPictures();
-    const auto trim = [&left](QList<Picture> *pictures) {
-        for (auto picture = pictures->rbegin(); picture != pictures->rend(); ++picture) {
-            if (left > 0 && !isLeftOut(*picture))
-                --left;
-            else
-                picture->data.clear();
-        }
-    };
-    for (auto entry = m_history.rbegin(); entry != m_history.rend(); ++entry) {
-        for (auto call = entry->calls.rbegin(); call != entry->calls.rend(); ++call)
-            trim(&call->result.pictures);
-        trim(&entry->message.pictures);
+    QList<Message *> messages;
+    for (Entry &entry : m_history) {
+        messages.append(&entry.message);
+        for (Call &call : entry.calls)
+            messages.append(&call.result);
     }
+    qsizetype held = 0;
+    for (const Message *message : std::as_const(messages))
+        held += std::count_if(message->pictures.cbegin(), message->pictures.cend(), std::not_fn(isLeftOut));
+
+    int left = held > mostPictures() ? keptPictures() : mostPictures();
+    for (auto message = messages.rbegin(); message != messages.rend(); ++message) {
+        bool gone = false;
+        for (auto picture = (*message)->pictures.rbegin(); picture != (*message)->pictures.rend(); ++picture) {
+            if (left > 0 && !isLeftOut(*picture)) {
+                --left;
+                continue;
+            }
+            picture->data.clear();
+            gone = true;
+        }
+        // A model on this PC has little room. Without this, a few long lists
+        // push out what the user asked.
+        if (gone && local())
+            leaveOutList(&(*message)->text);
+    }
+}
+
+// The list Tools::describe() ends a message with, whose numbers mean nothing
+// once there is a newer one. The user's own words come before it, and may say
+// <screen> as well.
+void HttpEngine::leaveOutList(QString *text) {
+    if (!text->endsWith("\n</screen>"))
+        return;
+    const qsizetype start = ("\n" + *text).lastIndexOf("\n<screen>\n");
+    if (start >= 0)
+        text->replace(start, text->size() - start,
+                      "(The list of windows and controls that was here is out of date and left out.)");
 }
 
 void HttpEngine::request() {
@@ -293,7 +331,7 @@ void HttpEngine::receive() {
     if (bytes.isEmpty() || m_complete)
         return;
     m_silence.start(m_patience);
-    const QByteArray type = reply->header(QNetworkRequest::ContentTypeHeader).toByteArray();
+    const QByteArray type = reply->header(QNetworkRequest::ContentTypeHeader).toByteArray().toLower();
     if (statusOf(reply) != 200 || type.startsWith("application/json") || type.startsWith("text/html")) {
         m_errorBody += bytes.left(longestError - m_errorBody.size());
         return;
@@ -439,6 +477,8 @@ void HttpEngine::fail(const Trouble &trouble) {
     // in the steps before stays: the desktop has changed.
     if (m_history.size() == m_turnStart + 1)
         m_history.resize(m_turnStart);
+    // What was added to this request says nothing about the next.
+    m_steered.clear();
     m_busy = m_acting = false;
     emit failed(trouble.problem, scrubbed(trouble.message));
 }

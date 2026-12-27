@@ -278,8 +278,12 @@ void ChatEngine::addPiece(const QJsonObject &piece) {
     if (arguments.isObject()) {
         known->arguments = QString::fromUtf8(QJsonDocument(arguments.toObject()).toJson(QJsonDocument::Compact));
         known->whole = true;
-    } else {
+    } else if (arguments.isString()) {
         known->arguments += arguments.toString();
+    } else if (!arguments.isNull() && !arguments.isUndefined()) {
+        // A list or a number. The model hears that it won't do, rather than
+        // have the tool called without what it meant to say.
+        known->arguments += QString::fromUtf8(QJsonDocument(QJsonArray{arguments}).toJson(QJsonDocument::Compact));
     }
     // Gemini signs its calls and refuses them back without the signature.
     for (auto field = piece.begin(); field != piece.end(); ++field)
@@ -342,6 +346,7 @@ QString ChatEngine::withoutThoughts(const QString &text) {
             if (!m_thinking) {
                 words.clear();
                 m_held.clear();
+                m_holding = !tools().isEmpty();
                 retract();
             }
             m_tail.remove(0, end + thinkEnd.size());
@@ -398,7 +403,8 @@ QList<HttpEngine::Call> ChatEngine::callsIn(const QString &text) const {
         if (arguments.isObject())
             call.arguments = arguments.toObject();
         else
-            call.broken = !parseArguments(arguments.toString(), &call.arguments);
+            call.broken = !(arguments.isString() || arguments.isNull())
+                || !parseArguments(arguments.toString(), &call.arguments);
         calls.append(call);
     }
     return calls;
