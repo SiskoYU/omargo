@@ -37,6 +37,9 @@ public:
     std::atomic<int> shift{0};
     // Too busy to answer where the pointer is.
     std::atomic<bool> silent{false};
+    // An /eval with this in it is refused, this many times.
+    QByteArray refused;
+    int refusals = 0;
 
     FakeHyprland() {
         answers["j/devices"] = R"({"mice":[{"name":"mouse"}],"keyboards":[{"name":"keyboard"}]})";
@@ -71,6 +74,8 @@ public:
                         socket->write(QJsonDocument(QJsonObject{{"x", x.load()}, {"y", y.load()}}).toJson());
                     else if (question == "j/activewindow" && !answers.contains(question))
                         socket->write(QJsonDocument(front()).toJson());
+                    else if (refusals > 0 && question.startsWith("/eval ") && question.contains(refused) && refusals--)
+                        socket->write("error");
                     else
                         socket->write(answers.value(question, "ok"));
                     if (question == "j/cursorpos" && --userMovesAfter == 0)
@@ -149,11 +154,14 @@ public:
 
     // As Hyprland does, a name nobody could have guessed.
     bool named = true, made = false;
+    // The user connects one more keyboard at that very moment.
+    bool another = false;
     bool connected() override { return made; }
     bool ready() override {
         made = true;
+        const QByteArray more = another ? ",{\"name\":\"keychron-k2\"}" : "";
         desktop->answer("j/devices", named ? R"({"mice":[{"name":"mouse"},{"name":"unknown-device-1"}],
-            "keyboards":[{"name":"keyboard"},{"name":"hl-virtual-keyboard-unknown"},{"name":"hl-virtual-keyboard-unknown-1"}]})"
+            "keyboards":[{"name":"keyboard"},{"name":"hl-virtual-keyboard-unknown"},{"name":"hl-virtual-keyboard-unknown-1"})" + more + "]}"
                                            : R"({"mice":[{"name":"mouse"}],"keyboards":[{"name":"keyboard"}]})");
         return true;
     }
@@ -193,5 +201,6 @@ inline Observation twoWindows(const FakeHyprland &desktop) {
     button.name = "Save";
     button.box = QRect(1100, 600, 80, 40);
     seen.elements << button;
+    seen.complete = true;
     return seen;
 }

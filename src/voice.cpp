@@ -216,6 +216,8 @@ void Voice::start() {
     // makes for a jumpy level.
     d->recorder->start(d->recorderProgram, {"--rate", QString::number(rate), "--channels", "1", "--format", "s16",
                                             "--latency", "40ms", "-"});
+    // Counted in time as well: a microphone that was unplugged gives no more sound.
+    QTimer::singleShot(longest / rate * 1000 + 2000, d->recorder, [this] { finish(); });
     emit listeningChanged();
 }
 

@@ -1,5 +1,7 @@
 #include "takeover.h"
 
+#include <QTimer>
+
 #include "hyprland.h"
 
 namespace {
@@ -54,7 +56,7 @@ void Takeover::watch(Watch what) {
         m_hyprland->evaluate(removeAll);
 }
 
-void Takeover::apply() {
+void Takeover::apply(bool again) {
     QStringList own;
     for (const QString &name : m_keyboards + m_pointers)
         own << Hyprland::quoted(name);
@@ -68,15 +70,17 @@ void Takeover::apply() {
            "local bind = hl.bind(key, tell(what), { non_consuming = true, ignore_mods = true, device = others, description = \"Omargo\" }) "
            "if bind then omargo_watch[#omargo_watch + 1] = bind end end "
            "for _, key in ipairs({ \"mouse:272\", \"mouse:273\", \"mouse:274\" }) do watch(key, \"mouse\") end ";
-    if (m_watching == Clicks) {
-        m_hyprland->evaluate(lua);
-        return;
-    }
-    lua += "watch(\"ESCAPE\", \"escape\") "
-           "for _, key in ipairs({ \"mouse_up\", \"mouse_down\" }) do watch(key, \"mouse\") end "
-           // Says that a key went down, not which: that stays in the compositor.
-           // Escape is above, and the volume (121 to 123) isn't about the task.
-           "local modifiers = { [37] = true, [50] = true, [62] = true, [64] = true, [66] = true, [105] = true, [108] = true, [133] = true, [134] = true } "
-           "for code = 10, 135 do if code < 121 or code > 123 then watch(\"code:\" .. code, modifiers[code] and \"modifier\" or \"key\") end end ";
-    m_hyprland->evaluate(lua);
+    if (m_watching == Everything)
+        lua += "watch(\"ESCAPE\", \"escape\") "
+               "for _, key in ipairs({ \"mouse_up\", \"mouse_down\" }) do watch(key, \"mouse\") end "
+               // Says that a key went down, not which: that stays in the compositor.
+               // Escape is above, and the volume (121 to 123) isn't about the task.
+               "local modifiers = { [37] = true, [50] = true, [62] = true, [64] = true, [66] = true, [105] = true, [108] = true, [133] = true, [134] = true } "
+               "for code = 10, 135 do if code < 121 or code > 123 then watch(\"code:\" .. code, modifiers[code] and \"modifier\" or \"key\") end end ";
+    // Too busy for a moment, maybe. Without it Escape stops nothing.
+    if (!m_hyprland->evaluate(lua) && !again)
+        QTimer::singleShot(1000, this, [this] {
+            if (m_watching)
+                apply(true);
+        });
 }

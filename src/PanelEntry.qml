@@ -164,7 +164,11 @@ RowLayout {
         }
 
         onPressed: entry.mode === "listening" ? entry.finished() : begin()
-        onReleased: {
+        onReleased: letGo()
+        // Also with the pointer beside it by then.
+        onCanceled: letGo()
+
+        function letGo() {
             if (since === 0)
                 return;
             if (Date.now() - since > 350)
@@ -175,7 +179,7 @@ RowLayout {
         }
         // From the keyboard there is no holding on to it.
         Keys.onPressed: event => {
-            if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Space)
+            if (event.key !== Qt.Key_Space)
                 return;
             event.accepted = true;
             if (event.isAutoRepeat)
@@ -193,7 +197,10 @@ RowLayout {
         id: gear
         objectName: "gear"
         Layout.alignment: Qt.AlignTop
-        visible: entry.canSetUp && entry.mode === "typing"
+        // Its place stays, or the microphone would move from under the pointer.
+        visible: entry.canSetUp || entry.mode === "listening"
+        enabled: entry.mode === "typing"
+        opacity: enabled ? 1 : 0
         sign: "gear"
         text: qsTr("Settings")
         onClicked: entry.settingsWanted()

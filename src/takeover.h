@@ -36,7 +36,7 @@ signals:
     void modifier();
 
 private:
-    void apply();
+    void apply(bool again = false);
 
     Hyprland *m_hyprland;
     Watch m_watching = Nothing;

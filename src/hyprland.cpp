@@ -157,7 +157,10 @@ std::optional<QPoint> Hyprland::cursor() const {
     return QPoint(from.value("x").toInt(), from.value("y").toInt());
 }
 
-QString Hyprland::front() const { return read("j/activewindow").object().value("address").toString(); }
+QString Hyprland::front() const {
+    const QJsonDocument answer = read("j/activewindow");
+    return answer.isObject() ? answer.object().value("address").toString("") : QString();
+}
 
 double Hyprland::zoom() const { return read("j/getoption cursor:zoom_factor").object().value("float").toDouble(1); }
 

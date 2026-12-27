@@ -41,6 +41,7 @@ struct Hands::Worker : QObject {
     std::unique_ptr<Input> input;
     std::unique_ptr<Hyprland> hyprland;
     QStringList keyboards;
+    std::atomic<bool> known{false};
     QPointF at;
     bool taken = false;
     // Why a step can't go on, when it isn't the user.
@@ -74,12 +75,19 @@ struct Hands::Worker : QObject {
             own.keyboards.removeOne(name);
         for (const QString &name : before.pointers)
             own.pointers.removeOne(name);
-        if (own.keyboards.isEmpty() || own.pointers.isEmpty() || !hyprland->evaluate(Hyprland::ownShortcuts(false, own.keyboards))) {
+        // Two keyboards, one for text and one for shortcuts, and a pointer. With
+        // anything else among them, or nothing known of before, one of them
+        // may be the user's.
+        if (before.keyboards.isEmpty() || own.keyboards.size() != 2 || own.pointers.size() != 1 || !hyprland->evaluate(Hyprland::ownShortcuts(false, own.keyboards))) {
             input.reset();
             return Hands::tr("Hyprland doesn't tell which keyboard is Omargo's, so what it types could set off your own shortcuts.");
         }
         keyboards = own.keyboards;
-        QMetaObject::invokeMethod(hands, [hands = hands, own] { emit hands->devices(own.keyboards, own.pointers); });
+        known = false;
+        QMetaObject::invokeMethod(hands, [this, own] {
+            emit hands->devices(own.keyboards, own.pointers);
+            known = true;
+        });
         return {};
     }
 
@@ -99,8 +107,9 @@ struct Hands::Worker : QObject {
         }
         if (!untouched(bump))
             return false;
+        // Null is no answer; empty is that nothing has it.
         const QString front = window.isEmpty() ? QString() : hyprland->front();
-        if (front.isEmpty() || front == window)
+        if (front.isNull() || front == window)
             return true;
         // Where the pointer goes the keyboard often follows.
         if (untouched())
@@ -180,7 +189,7 @@ struct Hands::Worker : QObject {
             input->button(Input::Left, false);
             return lost;
         case Action::Scroll:
-            for (int i = 0; i < qMin(qAbs(action.amount), 60) && !stop; ++i) {
+            for (int i = 0; i < qMin(qAbs(action.amount), 60) && !stop && untouched(bump); ++i) {
                 const int direction = action.amount > 0 ? 1 : -1;
                 input->scroll(action.horizontal ? direction : 0, action.horizontal ? 0 : direction);
                 pause(9);
@@ -222,6 +231,10 @@ struct Hands::Worker : QObject {
         lost.clear();
         QString error = connect();
         if (error.isEmpty()) {
+            // Until everybody knows whose they are, Omargo's own keys pass for
+            // the user's.
+            for (int i = 0; i < 500 && !known && !stop; ++i)
+                QThread::msleep(1);
             // Without a place to go to, where the pointer is now is where it stays.
             if (!step.hasPosition)
                 at = hyprland->cursor().value_or(at.toPoint());
