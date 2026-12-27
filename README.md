@@ -7,6 +7,7 @@ Ask your desktop. Press a shortcut, type or talk, and Omargo shows you where som
 - **"Where do I turn on dark mode?"** draws a circle around it. Nothing is clicked.
 - **"Turn on dark mode"** does it, and you see every step.
 - **"Open Firefox"**, **"mute"**, **"go to workspace 3"** are done at once, without any AI.
+- **"Press Save"** does too, when the app says what its buttons are and only one is called that.
 - **"Open Firefox and search for tea"** opens Firefox at once, while the AI thinks about the rest.
 - **"Open my notes"** is worked out by the AI once. After that Omargo knows what you mean, and it is instant too.
 - You can add something while it works, take over by moving the mouse, and stop it with Escape.
@@ -75,7 +76,7 @@ An AI that works your mouse reads whatever is on your screen, and somebody may h
 - **It asks first** before it sends, publishes, pays, deletes, installs, signs in, changes security settings, closes a window or runs a command. It looks at what the button itself says, not only at what the AI says about it. No answer within 45 seconds is a no.
 - **It refuses** to type passwords, to run commands as administrator, and to do anything in an app on your private list.
 - **You always win.** Your own mouse, keyboard or Escape interrupts it at once, and it goes on only when you say so.
-- **Private apps**, such as password managers, are blacked out in the picture. The AI is told that there is a private app, and not which.
+- **Private apps**, such as password managers, are blacked out in the picture. The AI is told that there is a private app, and not which. Making an app private starts a new conversation, so older pictures of it aren't sent again.
 - **Two things are kept**, both only on your PC: a log of what you asked, what it answered and what it did, without pictures and without what was typed, and the names it learned. You can read, erase and turn off both in Settings.
 - **The microphone** is open while you hold the key, or from one click on the microphone to the next, and never longer than 2 minutes. Speech becomes text on your own PC.
 
