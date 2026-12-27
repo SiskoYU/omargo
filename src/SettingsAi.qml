@@ -18,7 +18,7 @@ SettingsPage {
 
     Repeater {
         model: [
-            { kind: "local", title: qsTr("On this PC"), about: qsTr("Nothing leaves your PC. It takes a good graphics card.") },
+            { kind: "local", title: qsTr("On this PC"), about: qsTr("Nothing leaves your PC, unless the server is elsewhere. It takes a good graphics card.") },
             { kind: "subscription", title: qsTr("Your subscription"), about: qsTr("Uses the plan you already pay for.") },
             { kind: "key", title: qsTr("Your own key"), about: qsTr("You pay the company for what you use.") }
         ]
