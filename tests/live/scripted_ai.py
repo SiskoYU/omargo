@@ -8,7 +8,8 @@ and goes the same way every time.
 Set it as "your own server" in Omargo: http://127.0.0.1:8765/v1
 
     search for <words>   fills in the first text field and presses Search
-    press <name>         presses the control with that name
+    use <name>           presses the control with that name; Omargo does "press"
+                         by itself when it can
     where is <name>      draws a circle around it
     write a lot          types for a while, to try stopping it
     … and write <words>  types into the first text field
@@ -61,7 +62,7 @@ def reply(messages):
                 {"do": "key", "keys": "Ctrl+A"},
                 {"do": "type", "text": match[1]},
                 {"do": "click", "element": button, "target": "Search"}]}
-    if match := re.match(r"press (.+)", request, re.I):
+    if match := re.match(r"(?:press|use) (.+)", request, re.I):
         if button := control(screen, name=match[1]):
             return "tool", "act", {"steps": [{"do": "click", "element": button, "target": match[1]}]}
     if match := re.match(r"where (?:is|do I|can I) (?:find )?(.+?)\??$", request, re.I):

@@ -123,7 +123,8 @@ show("“go to workspace 1”, no AI", task("go to workspace 1", 10))
 if button:
     show("A question, answered by the AI", task("hello", 10))
     show(f"“where is {button}”, circle drawn", task(f"where is {button}", 10))
-    show(f"“press {button}”, mouse and all", task(f"press {button}", 10))
+    show(f"“use {button}”, mouse and all", task(f"use {button}", 10))
+    show(f"“press {button}”, the same without AI", task(f"press {button}", 10))
     run("toggle")
 if state()["state"] != "hidden":
     run("toggle")
