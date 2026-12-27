@@ -592,6 +592,61 @@ private slots:
         QCOMPARE(Input::parseCombination("Enter"), QStringList({"Return"}));
         QVERIFY(Input::parseCombination("a+b").isEmpty());
     }
+
+    void aWindowHasTheScaleOfItsMonitor() {
+        FakeHyprland desktop;
+        desktop.addWindow(R"({"address":"0x4","stableId":"d","pid":14,"mapped":true,"hidden":false,"at":[2010,10],"size":[400,400],
+            "workspace":{"name":"5"},"monitor":1,"class":"viewer","title":"Photo","fullscreen":0,"focusHistoryID":3})");
+        const QList<Window> windows = Hyprland(desktop.directory.path()).windows();
+        QCOMPARE(windows.first().scale, 1.0);
+        QCOMPARE(windows.last().scale, 2.0);
+    }
+
+    void aSlowAnswerHasHalfASecondInAll() {
+        // Each piece comes in time. The whole of it takes three seconds.
+        QTemporaryDir directory;
+        std::atomic<bool> there{false}, enough{false};
+        const std::unique_ptr<QThread> compositor(QThread::create([&] {
+            QLocalServer server;
+            server.listen(directory.path() + "/.socket.sock");
+            there = true;
+            if (!server.waitForNewConnection(5000))
+                return;
+            QLocalSocket *socket = server.nextPendingConnection();
+            for (int piece = 0; piece < 30 && !enough; ++piece) {
+                socket->write("piece ");
+                socket->waitForBytesWritten();
+                QThread::msleep(100);
+            }
+        }));
+        compositor->start();
+        QTRY_VERIFY(there);
+        QElapsedTimer clock;
+        clock.start();
+        Hyprland(directory.path()).request("j/clients");
+        const qint64 took = clock.elapsed();
+        enough = true;
+        compositor->wait();
+        QVERIFY2(took < 1500, qPrintable(QString::number(took)));
+    }
+
+    void allKeysBoundByPlaceAreKnown() {
+        FakeHyprland desktop;
+        QJsonArray binds;
+        for (int digit = 1; digit <= 9; ++digit)
+            binds << QJsonObject{{"modmask", 64}, {"submap", ""}, {"key", ""}, {"keycode", 9 + digit}, {"description", QString("Workspace %1").arg(digit)}};
+        desktop.answer("j/binds", QJsonDocument(binds).toJson());
+        desktop.answer("j/devices", R"({"keyboards":[{"name":"keyboard","layout":"us","main":true}]})");
+        QTemporaryDir directory;
+        Settings settings(directory.path() + "/settings.json");
+        Hyprland hyprland(desktop.directory.path());
+        Shortcut shortcut(&hyprland, &settings);
+        for (int digit = 1; digit <= 9; ++digit) {
+            QVERIFY(!shortcut.set(QString("super+%1").arg(digit)));
+            QVERIFY2(shortcut.problem().endsWith(QString("Workspace %1").arg(digit)), qPrintable(shortcut.problem()));
+        }
+        QVERIFY(shortcut.set("super+0"));
+    }
 };
 
 QTEST_GUILESS_MAIN(DesktopTests)
