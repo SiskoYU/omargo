@@ -8,7 +8,6 @@
 #include <QtEndian>
 #include <QtMath>
 #include <QtTest>
-#include <csignal>
 
 #include "voice.h"
 
@@ -26,7 +25,16 @@ QByteArray read(const QString &path) {
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
 
-bool alive(const QByteArray &pid) { return pid.toInt() > 0 && ::kill(pid.toInt(), 0) == 0; }
+// Dead is also what has stopped but wasn't cleared away: in a container there
+// may be nobody who does that for a program whose parent is gone.
+bool alive(const QByteArray &pid) {
+    QFile about("/proc/" + pid + "/stat");
+    if (pid.isEmpty() || !about.open(QIODevice::ReadOnly))
+        return false;
+    // "123 (its name) S …", and the name may hold anything.
+    const QByteArray line = about.readAll();
+    return !QByteArray("ZX").contains(line.mid(line.lastIndexOf(')') + 2, 1));
+}
 
 // The hiss of a quiet room, in seconds.
 QList<qint16> hiss(qreal seconds, int amplitude = 20) {

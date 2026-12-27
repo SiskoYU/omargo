@@ -237,7 +237,13 @@ struct Desk {
 class AssistantTests : public QObject {
     Q_OBJECT
 
+    QTemporaryDir m_runtime;
+
 private slots:
+    // Where what was said is kept for a moment. Not everywhere is there one, and
+    // the user's own is none of a test's business.
+    void initTestCase() { qputenv("XDG_RUNTIME_DIR", m_runtime.path().toUtf8()); }
+
     void aQuestionIsAnsweredWithoutTouchingAnything() {
         Desk desk;
         desk.assistant.show();

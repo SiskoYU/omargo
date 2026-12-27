@@ -142,6 +142,11 @@ QImage lettersOf(const QImage &picture) {
     forPatches(grey.size(), true, [&](int at) { return ink[at] >= faint; }, [](int, int) { return true; }, [&](const Patch &patch) {
         if (patch.isNoLetter())
             return;
+        // What shows of the page around the rounded corners of a button that
+        // fills the picture. It looks like an r, or a 4.
+        const QRect &box = patch.box;
+        if ((box.left() == 0 || box.right() == width - 1) && (box.top() == 0 || box.bottom() == height - 1))
+            return;
         int low = 256, high = -1;
         for (const int at : patch.pixels) {
             for (const int next : {at - 1, at + 1, at - width, at + width}) {

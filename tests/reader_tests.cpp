@@ -169,7 +169,12 @@ private slots:
         if (!reader.available())
             QSKIP("tesseract isn't installed");
         // Cut right around the button, and at twice the size on a sharp screen.
-        QCOMPARE(readNow(reader, buttons({"Delete"}, 13, looks[2], {}, {70, 26})), QString("Delete"));
+        for (const QString &label : {QString("Delete"), QString("Place order")})
+            for (const int look : {0, 2, 3}) {
+                const int width = QFontMetrics(font(13)).horizontalAdvance(label) + 28;
+                for (const int spare : {-1, 0, 2})
+                    QCOMPARE(readNow(reader, buttons({label}, 13, looks[look], {}, {width + spare, 26 + qMax(0, spare)})), label);
+            }
         for (const int pixels : {20, 24, 26, 32, 40})
             for (const int look : {0, 2, 5}) {
                 const QString words = readNow(reader, buttons({"Delete all"}, pixels, looks[look], {}, {640, 180}));
