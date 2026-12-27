@@ -157,15 +157,21 @@ private slots:
         QVERIFY(!(directory.permissions() & (QFile::ReadGroup | QFile::ReadOther | QFile::ExeOther)));
     }
 
+    void sendsPicturesToOpenAiAndNowhereElse_data() {
+        QTest::addColumn<QString>("address");
+        QTest::newRow("openai_base_url") << "https://chatgpt.com/backend-api/codex";
+        QTest::newRow("chatgpt_base_url") << "https://chatgpt.com/backend-api/";
+    }
     void sendsPicturesToOpenAiAndNowhereElse() {
+        QFETCH(QString, address);
         // Codex is set up to go through another server. That isn't where
         // Omargo says the screen goes.
-        setMode("gateway");
+        setMode(QTest::currentDataTag());
         Talk talk(program());
         talk.engine.send({"hello", {picture}});
         QTRY_COMPARE(talk.finished.size(), 1);
         QCOMPARE(received("started").size(), 2);
-        QVERIFY(received("started")[1]["arguments"].toArray().contains("openai_base_url=\"https://chatgpt.com/backend-api/codex\""));
+        QVERIFY(received("started")[1]["arguments"].toArray().contains(QString("%1=\"%2\"").arg(QTest::currentDataTag(), address)));
         QCOMPARE(received("thread/start").size(), 1);
         QCOMPARE(received("turn/start").size(), 1);
     }
