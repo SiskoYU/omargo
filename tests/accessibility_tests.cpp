@@ -181,7 +181,9 @@ public:
         if (delay)
             QThread::msleep(delay);
         const QVariant answer = this->answer(message, question);
-        if (answer.isValid())
+        if (refused.contains(question))
+            bus.send(message.createErrorReply(refused[question], "Not today"));
+        else if (answer.isValid())
             bus.send(message.createReply(answer));
         else
             bus.send(message.createErrorReply("org.freedesktop.DBus.Error.UnknownMethod", "No such thing here"));
@@ -196,6 +198,10 @@ public:
     // From here on it says nothing more; -1 is never.
     int answersLeft = -1;
     int delay = 0;
+    // Questions it answers with an error, and which one.
+    QHash<QString, QString> refused;
+    // What another program draws in an object of this one.
+    QHash<QString, QList<Pointer>> embedded;
     // What GetAccessibleAtPoint says, in turn; the last one stays.
     QStringList hits;
 
@@ -248,7 +254,7 @@ private:
             QList<Pointer> children;
             for (const QString &child : std::as_const(object.children))
                 children << Pointer{unique, QDBusObjectPath(child)};
-            return QVariant::fromValue(children);
+            return QVariant::fromValue(children + embedded.value(path));
         }
         if (question == "Get Name")
             return wrapped(object.name);
@@ -271,7 +277,7 @@ private:
             const QString parent = parentOf(it.key());
             items << CacheItem{{unique, QDBusObjectPath(it.key())}, {unique, QDBusObjectPath("/org/a11y/atspi/accessible/root")},
                                {unique, QDBusObjectPath(parent.isEmpty() ? "/org/a11y/atspi/null" : parent)},
-                               parent.isEmpty() ? -1 : int(objects[parent].children.indexOf(it.key())), int(it->children.size()), {},
+                               parent.isEmpty() ? -1 : int(objects[parent].children.indexOf(it.key())), int(it->children.size() + embedded.value(it.key()).size()), {},
                                it->name, uint(it->role), it->description, words(it->states)};
         }
         return QVariant::fromValue(items);
@@ -322,6 +328,9 @@ private slots:
 
     void readsWhatIsOnShow();
     void keepsPasswordsToItself();
+    void knowsAPasswordInEveryLanguage();
+    void readsNoFieldThatWontSayWhatItIs_data();
+    void readsNoFieldThatWontSayWhatItIs();
     void skipsWhatIsHidden();
     void dropsRepeats();
     void namesRowsByTheirContents();
@@ -522,6 +531,41 @@ void AccessibilityTests::keepsPasswordsToItself() {
     QVERIFY(found.password);
     QCOMPARE(found.value, QString());
     QCOMPARE(m_app->asked("GetText", byRole), 0);
+}
+
+void AccessibilityTests::knowsAPasswordInEveryLanguage() {
+    int y = 10;
+    for (const char *label : {"Hasło", "Heslo", "Passord", "Salasana", "Şifre", "비밀번호", "密碼", "كلمة المرور", "סיסמה", "Pincode", "Private key"}) {
+        Object field{Entry, QString::fromUtf8(label), QRect(10, y += 40, 300, 30), usual | editable | focusable};
+        field.text = "opensesame";
+        m_app->add(m_frame, field);
+    }
+    const auto elements = m_reader->read(m_window).elements;
+    QCOMPARE(elements.size(), 11);
+    for (const Element &element : elements)
+        QVERIFY2(element.password && element.value.isEmpty(), qPrintable(element.name));
+    QCOMPARE(m_app->asked("GetText"), 0);
+}
+
+void AccessibilityTests::readsNoFieldThatWontSayWhatItIs_data() {
+    QTest::addColumn<QString>("error");
+    QTest::addColumn<QString>("value");
+    QTest::newRow("won't say") << "org.freedesktop.DBus.Error.AccessDenied" << "";
+    QTest::newRow("goes wrong") << "org.freedesktop.DBus.Error.Failed" << "";
+    // Then none of its fields can say it, and most of them hold no secret.
+    QTest::newRow("has no way to say it") << "org.freedesktop.DBus.Error.UnknownMethod" << "Elm Lane";
+}
+
+void AccessibilityTests::readsNoFieldThatWontSayWhatItIs() {
+    QFETCH(QString, error);
+    QFETCH(QString, value);
+    Object field{Entry, "Gate", QRect(10, 10, 300, 30), usual | editable | focusable};
+    field.text = "Elm Lane";
+    m_app->add(m_frame, field);
+    m_app->run([&] { m_app->refused["GetAttributes"] = error; });
+    const auto elements = m_reader->read(m_window).elements;
+    QCOMPARE(elements.size(), 1);
+    QCOMPARE(elements[0].value, value);
 }
 
 void AccessibilityTests::skipsWhatIsHidden() {

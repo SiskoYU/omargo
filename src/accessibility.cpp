@@ -23,6 +23,8 @@
 
 #include <unistd.h>
 
+#include "labels.h"
+
 namespace {
 
 const QString accessibleInterface = "org.a11y.atspi.Accessible", componentInterface = "org.a11y.atspi.Component",
@@ -1124,9 +1126,12 @@ void Accessibility::Private::describe(const QList<Node *> &nodes) {
             node.name = clean(attributes.value("placeholder-text", attributes.value("placeholder")), longestName);
         if (node.role == ComboBox)
             node.value = clean(attributes.value("valuetext"), longestValue);
-        node.password = node.password || namesPassword(attributes) || namesPassword(node.name);
-        // Without its attributes nobody knows whether this may be read.
-        if (!node.password && node.value.isEmpty() && !ranOut(reply))
+        node.password = node.password || namesPassword(attributes) || namesPassword(node.name)
+            || (Labels::saysPassword(node.name) && !Labels::saysSearch(node.name));
+        // Without its attributes nobody knows whether this may be read, unless
+        // the app has none for anything.
+        const bool told = holds(reply, "a{ss}") || reply.errorName() == "org.freedesktop.DBus.Error.UnknownMethod";
+        if (!node.password && node.value.isEmpty() && told)
             question.text.push_back(call(node.ref, textInterface, "GetText", {0, longestValue + 1}));
     }
     for (const Question &question : questions) {
