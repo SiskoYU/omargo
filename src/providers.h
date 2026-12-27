@@ -25,6 +25,7 @@
 //   address      for a local server or a custom one; editable when addressable
 //   addressable
 //   model        the chosen model's id; models  [{id, name, fits, note}]
+//   byName       this server doesn't list its models: the user types the name of one
 //   link         a page on how to get it or manage it
 //   command      what to run in a terminal to get further, when there is one
 //   account      who is signed in, when that is known

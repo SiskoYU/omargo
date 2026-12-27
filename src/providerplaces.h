@@ -24,6 +24,8 @@ struct ProviderPlaces {
     // Empty means the user's own.
     QString omarchyState;
     QString omarchyKey;
+    // Where the kernel says how much memory each graphics card has, if it does.
+    QString graphicsCards = "/sys/class/drm";
 
     QString openAi = "https://api.openai.com/v1";
     QString anthropic = "https://api.anthropic.com";

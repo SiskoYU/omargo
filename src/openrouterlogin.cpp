@@ -59,8 +59,11 @@ void OpenRouterLogin::cancel() {
 
 void OpenRouterLogin::end(const QString &key, const QString &problem) {
     ++m_attempt;
-    if (m_browser)
+    if (m_browser) {
+        // The browser can come back in the very moment before it is gone.
+        m_browser->disconnect(this);
         m_browser->deleteLater();
+    }
     m_browser = nullptr;
     emit finished(key, problem);
 }
