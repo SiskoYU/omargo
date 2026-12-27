@@ -20,6 +20,8 @@ class Accessibility {
 public:
     struct Result {
         QList<Element> elements;
+        // The app answered in time, and all there is fits in the list.
+        bool complete = false;
         // Why there is nothing, in words a user understands; empty when the
         // window just has no tree.
         QString note;

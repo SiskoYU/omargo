@@ -39,4 +39,7 @@ public:
     static Command ahead(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr);
     // The name in a request that is only to open something: "open the notes".
     static QString named(const QString &request);
+    // What to press in "press Save", "click on the Undo button" and "klik op
+    // Opslaan". Nothing when that is a key, such as Enter.
+    static QString pressed(const QString &request);
 };

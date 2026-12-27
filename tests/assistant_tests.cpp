@@ -100,8 +100,14 @@ public:
     FakeEyes(Hyprland *hyprland, FakeHyprland *desktop) : Eyes(hyprland), desktop(desktop) {}
     FakeHyprland *desktop;
     QList<Element> elements;
-    int looks = 0;
+    int looks = 0, inspected = 0;
+    // How long a picture takes.
+    int takes = 0;
     bool same = true;
+    // Why there is no new picture.
+    QString fails;
+    // For each look its own, the last one for all after it.
+    QList<QList<Element>> inTurn;
     QList<Request> requests;
     QList<QRect> covered;
     // What has the keyboard now, going by the tree.
@@ -118,10 +124,13 @@ public:
         Observation seen = twoWindows(*desktop);
         if (!elements.isEmpty())
             seen.elements = elements;
-        QMetaObject::invokeMethod(this, [seen, done] { done(seen, {}); }, Qt::QueuedConnection);
+        if (!inTurn.isEmpty())
+            seen.elements = inTurn.size() > 1 ? inTurn.takeFirst() : inTurn.first();
+        QTimer::singleShot(takes, this, [seen, done, fails = fails] { done(fails.isEmpty() ? seen : Observation(), fails); });
     }
     void inspect(const Observation &, const QPoint &, const Element &element, const Window &, const QList<QRect> &cover, std::function<void(const Inspection &)> done) override {
         Inspection found;
+        ++inspected;
         covered = cover;
         found.crop = QImage(8, 8, QImage::Format_RGB32);
         // Something that could be letters, for a stand-in that reads.
@@ -626,7 +635,7 @@ private slots:
         Desk desk;
         desk.desktop.addWindow(R"({"address":"0x4","stableId":"d","pid":14,"mapped":true,"hidden":false,"at":[1090,590],"size":[200,200],
             "workspace":{"name":"1"},"monitor":0,"class":"chat","title":"Chat","floating":true,"fullscreen":0,"focusHistoryID":3})");
-        ASKED(desk, "press save");
+        ASKED(desk, "help me with this");
         desk.ai.act(R"([{"do":"click","element":1}])");
         QTRY_COMPARE(desk.ai.answers.size(), 1);
         QVERIFY(!desk.ai.answers[0].ok && !desk.pressed());
@@ -1098,7 +1107,7 @@ private slots:
         desk.eyes.elements = {Desk::button("Next")};
         const QRect panel(900, 520, 500, 160);
         desk.assistant.setPanelBox(panel);
-        ASKED(desk, "press next");
+        ASKED(desk, "help me with this");
         desk.ai.act(R"([{"do":"click","element":1}])");
         QTRY_COMPARE(desk.ai.answers.size(), 1);
         QCOMPARE(desk.eyes.covered, QList<QRect>{panel});
@@ -1227,7 +1236,7 @@ private slots:
 
     void aWindowThatMovedIsLookedAtAgain() {
         Desk desk;
-        ASKED(desk, "press save");
+        ASKED(desk, "help me with this");
         desk.desktop.answers["j/clients"].replace("[1000,510]", "[1010,510]");
         desk.ai.act(R"([{"do":"click","element":1}])");
         QTRY_COMPARE(desk.ai.answers.size(), 1);
@@ -1238,7 +1247,7 @@ private slots:
     void aSpotThatLooksDifferentIsLookedAtAgain() {
         Desk desk;
         desk.eyes.same = false;
-        ASKED(desk, "press it");
+        ASKED(desk, "help me with this");
         desk.ai.act(R"([{"do":"click","x":700,"y":200,"target":"Next"}])");
         QTRY_COMPARE(desk.ai.answers.size(), 1);
         QVERIFY(!desk.ai.answers[0].ok && !desk.pressed());
@@ -1253,7 +1262,7 @@ private slots:
         desk.eyes.elements = {Desk::button("Next")};
         desk.assistant.setPanelBox(QRect(900, 520, 500, 160));
         QSignalSpy through(&desk.assistant, &Assistant::clickThroughChanged);
-        ASKED(desk, "press next");
+        ASKED(desk, "help me with this");
         desk.ai.act(R"([{"do":"click","element":1}])");
         QTRY_COMPARE(desk.ai.answers.size(), 1);
         QVERIFY(desk.pressed());
@@ -1346,6 +1355,475 @@ private slots:
         desk.assistant.press(false);
         QCOMPARE(desk.assistant.state(), QString("hidden"));
         QVERIFY(!desk.assistant.wantsKeyboard());
+    }
+
+    void aPressByNameNeedsNoAi_data() {
+        QTest::addColumn<QStringList>("names");
+        QTest::addColumn<QString>("what");
+        const QStringList few{"Save", "Undo", "Play", "Save as…", "Delete", "Settings", "Enter", "Save and close", "Opslaan"};
+        for (const char *said : {"press Save", "Click on the Undo button.", "could you click save, please?", "klik op Opslaan", "druk even op opslaan",
+                                 "click save as", "Click on “Save and close”.", "press the Settings button", "click Enter"})
+            QTest::newRow(said) << few << "pressed";
+        for (const char *said : {"press Enter", "press Delete", "press ctrl+s", "press Save and then close the window", "click Send", "don't press Save",
+                                 "press Save twice", "double click Save", "how do I press Save?", "press a", "where is Undo"})
+            QTest::newRow(said) << few << "left to the AI";
+        QTest::newRow("click Delete") << few << "asked";
+        QTest::newRow("click on reply") << QStringList{"Reply", "Forward", "Reply"} << "left to the AI";
+    }
+    void aPressByNameNeedsNoAi() {
+        QFETCH(QStringList, names);
+        QFETCH(QString, what);
+        Desk desk;
+        for (const QString &name : names) {
+            Element element = Desk::button(name);
+            element.id = int(desk.eyes.elements.size()) + 1;
+            element.box.translate(0, 50 * int(desk.eyes.elements.size() % 6));
+            desk.eyes.elements << element;
+        }
+        desk.assistant.ask(QTest::currentDataTag());
+        QTRY_VERIFY(!desk.ai.sent.isEmpty() || desk.assistant.state() == "done" || desk.assistant.state() == "confirming");
+        QCOMPARE(desk.eyes.looks, 1);
+        QCOMPARE(desk.ai.sent.size(), what == "left to the AI" ? 1 : 0);
+        QCOMPARE(desk.pressed(), what == "pressed");
+        if (what != "asked")
+            return;
+        desk.assistant.confirm(false);
+        QCOMPARE(desk.assistant.answer(), QString("Not done."));
+        QVERIFY(!desk.pressed() && !desk.assistant.busy());
+    }
+
+    void whatCannotBePressedGoesToTheAi() {
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Save")};
+        desk.desktop.addWindow(R"({"address":"0x4","stableId":"d","pid":14,"mapped":true,"hidden":false,"at":[1000,510],"size":[900,900],
+            "workspace":{"name":"1"},"monitor":0,"class":"other","title":"On top","floating":true,"fullscreen":0,"focusHistoryID":3,"visible":true})");
+        ASKED(desk, "press Save");
+        QVERIFY2(desk.ai.sent[0].contains("not done, because another window lies over it"), qPrintable(desk.ai.sent[0]));
+        QVERIFY(!desk.pressed());
+    }
+
+    void theAiGoesToAWorkspace() {
+        Desk desk;
+        ASKED(desk, "put the notes on workspace 2");
+        desk.ai.act(R"([{"do":"focus","window":"workspace 2"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok, qPrintable(desk.ai.answers[0].text));
+        const QList<QByteArray> asked = desk.desktop.received();
+        QVERIFY(std::any_of(asked.begin(), asked.end(), [](const QByteArray &line) { return line.contains("workspace") && line.contains('2') && line.contains("focus"); }));
+    }
+
+    void aSecondCallGoesByTheListItWasWrittenFor() {
+        Desk desk;
+        Element next = Desk::button("Next"), reply = Desk::button("Reply"), archive = Desk::button("Archive");
+        reply.id = archive.id = 2;
+        reply.box.translate(0, 100);
+        archive.box.translate(0, 300);
+        desk.eyes.inTurn = {{next, reply}, {next, archive}};
+        ASKED(desk, "next, and then reply");
+        desk.ai.act(R"([{"do":"click","element":1}])", "1");
+        desk.ai.act(R"([{"do":"click","element":2,"target":"Reply"}])", "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY(desk.ai.answers[0].ok && !desk.ai.answers[1].ok);
+        QCOMPARE(desk.log.count("left down"), 1);
+        // What needs no number or place is done all the same.
+        desk.ai.act(R"([{"do":"key","keys":"Down"}])", "3");
+        desk.ai.act(R"([{"do":"key","keys":"Up"}])", "4");
+        QTRY_COMPARE(desk.ai.answers.size(), 4);
+        QVERIFY(desk.log.contains("key Up"));
+    }
+
+    void whatWaitedIsOldAfterTakingOver() {
+        Desk desk;
+        ASKED(desk, "do two things");
+        desk.ai.act(R"([{"do":"wait","amount":800}])", "1");
+        desk.ai.act(R"([{"do":"key","keys":"Down"}])", "2");
+        QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+        desk.user("mouse");
+        QTRY_COMPARE(desk.assistant.state(), QString("paused"));
+        desk.assistant.resume();
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        for (const FakeEngine::Answer &answer : std::as_const(desk.ai.answers))
+            QVERIFY2(answer.text.contains("took over"), qPrintable(answer.text));
+        QVERIFY(!desk.log.contains("key Down"));
+    }
+
+    void afterTakingOverItIsAskedWhatHasTheKeyboard() {
+        Desk desk;
+        desk.eyes.elements = {Desk::field("Name")};
+        ASKED(desk, "fill this in");
+        desk.ai.act(R"([{"do":"type","text":"ann"}])", "1");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        desk.user("mouse");
+        QTRY_COMPARE(desk.assistant.state(), QString("paused"));
+        desk.eyes.holder = Desk::field("Password", true);
+        desk.assistant.resume();
+        desk.ai.act(R"([{"do":"type","text":"hello"}])", "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY(!desk.log.contains("typed hello"));
+    }
+
+    void theKeyboardGoesAlongInTheMiddleOfATask() {
+        Desk desk;
+        desk.assistant.setPanelBox(QRect(900, 0, 600, 300));
+        ASKED(desk, "do a lot");
+        desk.ai.act(R"([{"do":"wait","amount":1500}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+        desk.assistant.show();
+        desk.desktop.x = 100;
+        desk.desktop.y = 900;
+        desk.user("mouse");
+        QTRY_COMPARE(desk.assistant.state(), QString("paused"));
+        // Or the next space would press Continue.
+        QTRY_VERIFY(!desk.assistant.wantsKeyboard());
+    }
+
+    void aRefusedSpotIsForgottenInTheNextTask() {
+        Desk desk;
+        desk.eyes.same = false;
+        ASKED(desk, "help me with this");
+        desk.ai.act(R"([{"do":"click","x":700,"y":200,"target":"Next"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        emit desk.ai.turnFinished("It looks different.");
+        desk.assistant.ask("something else altogether");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        desk.ai.act(R"([{"do":"click","x":700,"y":200,"target":"Next"}])", "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY(!desk.pressed());
+    }
+
+    void anAppThatIsOpenedIsWaitedFor() {
+        Desk desk;
+        desk.install("Obsidian");
+        QTRY_VERIFY(!desk.desktop.listeners.isEmpty());
+        ASKED(desk, "look at the notes for birds");
+        desk.ai.act(R"([{"do":"open","text":"Obsidian"}])");
+        QTRY_COMPARE(desk.apps.launched.size(), 1);
+        // Only the title of the window that was in front already.
+        desk.desktop.tell("activewindowv2>>2");
+        QTest::qWait(500);
+        QVERIFY(desk.ai.answers.isEmpty());
+        desk.desktop.tell("activewindowv2>>9");
+        QTRY_COMPARE_WITH_TIMEOUT(desk.ai.answers.size(), 1, 1500);
+    }
+
+    void aTextGoesToTheFieldThatWasNamed_data() {
+        QTest::addColumn<QByteArray>("steps");
+        QTest::newRow("after a tab") << QByteArray(R"([{"do":"key","keys":"Tab"},{"do":"type","element":1,"text":"Ann"}])");
+        QTest::newRow("after a click and a tab") << QByteArray(R"([{"do":"click","element":1},{"do":"key","keys":"Tab"},{"do":"type","element":1,"text":"Ann"}])");
+        QTest::newRow("after a text with a tab") << QByteArray(R"([{"do":"type","element":1,"text":"x\ty"},{"do":"type","element":1,"text":"Ann"}])");
+    }
+    void aTextGoesToTheFieldThatWasNamed() {
+        QFETCH(QByteArray, steps);
+        Desk desk;
+        Element first = Desk::field("First name"), second = Desk::field("E-mail");
+        second.id = 2;
+        second.focused = false;
+        second.path = "/2";
+        second.box.translate(0, 100);
+        desk.eyes.elements = {first, second};
+        // Where the Tab went.
+        desk.eyes.holder = second;
+        desk.eyes.holder.focused = true;
+        ASKED(desk, "fill in my name");
+        desk.ai.act(steps);
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        const qsizetype typed = desk.log.indexOf("typed Ann");
+        QVERIFY2(typed < 0 || desk.log.mid(0, typed).lastIndexOf("left down") > desk.log.indexOf("key Tab"), qPrintable(desk.log.join(", ")));
+    }
+
+    void aYesIsForOneField() {
+        Desk desk;
+        desk.settings.setConfirm("always");
+        desk.eyes.elements = {Desk::field("First name")};
+        ASKED(desk, "fill in my name");
+        desk.ai.act(R"([{"do":"type","text":"Ann"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        desk.eyes.holder = Desk::field("Reply to all");
+        desk.eyes.holder.path = "/2";
+        desk.assistant.confirm(true);
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QVERIFY(!desk.log.contains("typed Ann"));
+    }
+
+    void anInstantPasteLooksWhereItGoes_data() {
+        QTest::addColumn<QString>("says");
+        QTest::addColumn<QByteArray>("app");
+        QTest::addColumn<QString>("field");
+        QTest::addColumn<bool>("goes");
+        QTest::newRow("a password") << "plakken" << QByteArray("browser") << "Password" << false;
+        QTest::newRow("a terminal in an editor") << "copy" << QByteArray("code") << "Terminal 1, bash" << false;
+        QTest::newRow("a search field") << "paste" << QByteArray("browser") << "Search" << true;
+    }
+    void anInstantPasteLooksWhereItGoes() {
+        QFETCH(QString, says);
+        QFETCH(QByteArray, app);
+        QFETCH(QString, field);
+        QFETCH(bool, goes);
+        Desk desk;
+        desk.desktop.answers["j/clients"].replace("\"class\":\"browser\"", "\"class\":\"" + app + "\"");
+        desk.eyes.holder = Desk::field(field, field == "Password");
+        desk.assistant.ask(says);
+        QTRY_VERIFY(QStringList({"done", "problem", "confirming"}).contains(desk.assistant.state()));
+        QCOMPARE(desk.log.join(' ').contains("key ctrl"), goes);
+    }
+
+    void anotherWindowWithTheSameAddressIsAnother() {
+        Desk desk;
+        ASKED(desk, "go to my notes");
+        desk.desktop.answers["j/clients"].replace("\"stableId\":\"a\",\"pid\":11", "\"stableId\":\"z\",\"pid\":99");
+        desk.ai.act(R"([{"do":"close_window","window":"w2"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY(desk.ai.answers[0].text.contains("that window is gone"));
+    }
+
+    void thePanelMakesWayForTheDesktop_data() {
+        QTest::addColumn<QString>("says");
+        QTest::newRow("full screen") << "full screen";
+        QTest::newRow("lock") << "lock";
+    }
+    void thePanelMakesWayForTheDesktop() {
+        QFETCH(QString, says);
+        Desk desk;
+        desk.apps.locks = [&] { desk.desktop.answer("j/locked", "{\"locked\": true}"); };
+        desk.assistant.show();
+        desk.assistant.ask(says);
+        QTRY_COMPARE(desk.assistant.state(), QString("hidden"));
+    }
+
+    void foldersAreOpenedHoweverTheyAreWritten() {
+        for (const QByteArray target : {"/tmp", "file:///tmp", "~", "~/"}) {
+            Desk desk;
+            ASKED(desk, "open that folder");
+            desk.ai.act("[{\"do\":\"open\",\"text\":\"" + target + "\"}]");
+            QTRY_COMPARE(desk.apps.launched, QStringList{target});
+        }
+    }
+
+    void theHistorySaysWhereItWent() {
+        Desk desk;
+        desk.install("Editor");
+        ASKED(desk, "open editor and write hello");
+        QVERIFY2(desk.ai.sent[0].contains("Going to Editor"), qPrintable(desk.ai.sent[0]));
+        QStringList steps;
+        for (const QVariant &line : desk.history.recent())
+            if (line.toMap().value("kind") == "step")
+                steps << line.toMap().value("text").toString();
+        QCOMPARE(steps, QStringList{"Go to Notes"});
+    }
+
+    void whatIsPrivateNowIsForgotten() {
+        Desk desk;
+        ASKED(desk, "what is this?");
+        const int before = desk.ai.resets;
+        desk.settings.setSpeed("calm");
+        QVERIFY(desk.assistant.busy());
+        QCOMPARE(desk.ai.resets, before);
+        desk.settings.setPrivateApps({"browser"});
+        QVERIFY(!desk.assistant.busy());
+        QCOMPARE(desk.ai.resets, before + 1);
+        desk.settings.setView("window");
+        QCOMPARE(desk.ai.resets, before + 2);
+    }
+
+    void aPrivateWindowIsNotEvenPointedAt_data() {
+        QTest::addColumn<QByteArray>("app");
+        for (const char *app : {"KeePassXC", "hyprpolkitagent", "omargo"})
+            QTest::newRow(app) << QByteArray(app);
+    }
+    void aPrivateWindowIsNotEvenPointedAt() {
+        QFETCH(QByteArray, app);
+        Desk desk;
+        desk.desktop.answers["j/clients"].replace("\"class\":\"browser\"", "\"class\":\"" + app + "\"");
+        QSignalSpy moved(&desk.hands, &Hands::moved);
+        ASKED(desk, "help me with this");
+        desk.ai.act(R"([{"do":"click","x":700,"y":200,"target":"Next"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY(desk.ai.answers[0].text.contains("keeps private"));
+        QCOMPARE(desk.eyes.inspected, 0);
+        QCOMPARE(moved.count(), 0);
+    }
+
+    void scrollingStaysInItsWindow_data() {
+        QTest::addColumn<QPoint>("pointer");
+        QTest::addColumn<bool>("scrolls");
+        QTest::newRow("over a private window") << QPoint(1400, 800) << false;
+        QTest::newRow("elsewhere, with a private one in the middle") << QPoint(100, 600) << false;
+        QTest::newRow("beside it") << QPoint(1100, 1300) << true;
+    }
+    void scrollingStaysInItsWindow() {
+        QFETCH(QPoint, pointer);
+        QFETCH(bool, scrolls);
+        Desk desk;
+        desk.desktop.addWindow(R"({"address":"0x4","stableId":"d","pid":14,"mapped":true,"hidden":false,"at":[1200,700],"size":[500,500],
+            "workspace":{"name":"1"},"monitor":0,"class":"KeePassXC","title":"Vault","floating":true,"fullscreen":0,"focusHistoryID":3,"visible":true})");
+        desk.desktop.x = pointer.x();
+        desk.desktop.y = pointer.y();
+        ASKED(desk, "find the part about birds");
+        desk.ai.act(R"([{"do":"scroll","direction":"down","amount":3}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QCOMPARE(desk.log.filter("scroll").size(), scrolls ? 3 : 0);
+    }
+
+    void withoutANewPictureTheOldOneIsNotShown_data() {
+        QTest::addColumn<QByteArray>("tool");
+        QTest::newRow("look") << QByteArray("look");
+        QTest::newRow("act") << QByteArray("act");
+    }
+    void withoutANewPictureTheOldOneIsNotShown() {
+        QFETCH(QByteArray, tool);
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Old button")};
+        ASKED(desk, "what is this?");
+        desk.eyes.fails = "The screen is zoomed in.";
+        if (tool == "look")
+            emit desk.ai.toolCall("1", "look", {});
+        else
+            desk.ai.act(R"([{"do":"wait","amount":50}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY(desk.ai.answers[0].text.contains("zoomed in"));
+        QCOMPARE(desk.ai.answers[0].pictures, 0);
+        QVERIFY2(!desk.ai.answers[0].text.contains("Old button"), qPrintable(desk.ai.answers[0].text));
+    }
+
+    void theWatchingIsTriedOnceMore() {
+        Desk desk;
+        QTRY_VERIFY(!desk.desktop.listeners.isEmpty());
+        ASKED(desk, "help me with this");
+        desk.desktop.refused = "code:";
+        desk.desktop.refusals = 1;
+        const auto watched = [&] {
+            const QList<QByteArray> lines = desk.desktop.evaluated();
+            return std::count_if(lines.begin(), lines.end(), [](const QByteArray &line) { return line.contains("code:"); });
+        };
+        desk.ai.act(R"([{"do":"wait","amount":3000}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+        const auto before = watched();
+        QTRY_VERIFY_WITH_TIMEOUT(watched() > before, 2000);
+    }
+
+    void dismissedWhileHoldingDoesntListen_data() {
+        QTest::addColumn<QString>("how");
+        for (const char *how : {"stop", "hide", "start over"})
+            QTest::newRow(how) << how;
+    }
+    void dismissedWhileHoldingDoesntListen() {
+        QFETCH(QString, how);
+        Desk desk(45, true);
+        desk.assistant.show();
+        desk.assistant.press(true);
+        how == "stop" ? desk.assistant.stop() : how == "hide" ? desk.assistant.hide() : desk.assistant.startOver();
+        QTest::qWait(400);
+        QVERIFY(!desk.voice.listening());
+        const QString before = desk.assistant.state();
+        desk.assistant.press(false);
+        QCOMPARE(desk.assistant.state(), before);
+    }
+
+    // Many a request needs no AI, so not having one is only a problem for one that does.
+    void theFirstLetterIsNoProblem() {
+        Desk desk(45, true);
+        desk.providers.ready = false;
+        desk.assistant.show();
+        desk.assistant.prepare();
+        QCOMPARE(desk.assistant.state(), QString("ready"));
+        desk.talk();
+        desk.assistant.hide();
+        QCOMPARE(desk.history.recent().size(), 0);
+    }
+
+    void theQuestionKeepsTheKeyboardWhenNothingWasHeard() {
+        Desk desk(45, true);
+        QFile silent(desk.directory.path() + "/record");
+        QVERIFY(silent.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        silent.write("#!/bin/bash\nexec sleep 60\n");
+        silent.close();
+        desk.assistant.ask("close this window");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        desk.assistant.press(true);
+        QTRY_COMPARE(desk.assistant.state(), QString("listening"));
+        desk.assistant.press(false);
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QVERIFY(desk.assistant.wantsKeyboard());
+    }
+
+    // With the shortcut or with "omargo talk".
+    void talkingStopsTheTyping_data() {
+        QTest::addColumn<bool>("held");
+        QTest::newRow("the shortcut") << true;
+        QTest::newRow("omargo talk") << false;
+    }
+    void talkingStopsTheTyping() {
+        QFETCH(bool, held);
+        Desk desk(45, true);
+        ASKED(desk, "write it");
+        desk.eyes.holder = Desk::field("Body");
+        desk.ai.act("[{\"do\":\"type\",\"text\":\"" + QByteArray(1500, 'a') + "\"}]");
+        QTRY_VERIFY(desk.hands.busy());
+        held ? desk.assistant.press(true) : desk.assistant.startListening();
+        QTRY_VERIFY(desk.log.contains("typing stopped"));
+        QTRY_COMPARE(desk.assistant.state(), QString("listening"));
+    }
+
+    void aFolderIsLearnedHoweverItIsWritten() {
+        Desk desk;
+        for (const QByteArray place : {"file:///tmp/", "/tmp"}) {
+            desk.assistant.ask("open my scratch folder");
+            QTRY_COMPARE(desk.ai.sent.size(), desk.ai.answers.size() + 1);
+            desk.ai.act("[{\"do\":\"open\",\"text\":\"" + place + "\"}]");
+            QTRY_COMPARE(desk.apps.launched.size(), desk.ai.sent.size());
+            desk.desktop.tell("activewindowv2>>9");
+            QTRY_COMPARE(desk.ai.answers.size(), desk.ai.sent.size());
+            emit desk.ai.turnFinished("There.");
+        }
+        desk.assistant.ask("open my scratch folder");
+        QTRY_COMPARE(desk.apps.launched, QStringList({"file:///tmp/", "/tmp", "/tmp"}));
+        QCOMPARE(desk.ai.sent.size(), 2);
+    }
+
+    void whatWasSeenAfterTakingOverWaits_data() {
+        QTest::addColumn<bool>("soon");
+        QTest::newRow("until it is there") << false;
+        QTest::newRow("going on before it is there") << true;
+    }
+    void whatWasSeenAfterTakingOverWaits() {
+        QFETCH(bool, soon);
+        Desk desk;
+        ASKED(desk, "help me with this");
+        desk.eyes.takes = 400;
+        desk.ai.act(R"([{"do":"key","keys":"Down"}])");
+        QTRY_COMPARE(desk.eyes.looks, 2);
+        desk.user("mouse");
+        QTRY_COMPARE(desk.assistant.state(), QString("paused"));
+        if (!soon) {
+            QTest::qWait(600);
+            QVERIFY(desk.ai.answers.isEmpty());
+        }
+        desk.assistant.resume();
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        // One that was taken since, with what was done and why it looks different.
+        QCOMPARE(desk.eyes.looks, 3);
+        QCOMPARE(desk.ai.answers[0].pictures, 1);
+        QCOMPARE(desk.ai.answers[0].text.count("took over"), 1);
+        QVERIFY(desk.ai.answers[0].text.contains("Down"));
+        desk.ai.act(R"([{"do":"key","keys":"Up"}])", "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY(desk.ai.answers[1].ok && !desk.ai.answers[1].text.contains("took over"));
+    }
+
+    void aPrivateWindowStaysAsItIs_data() {
+        QTest::addColumn<QString>("says");
+        for (const char *says : {"full screen", "close the window", "scroll down"})
+            QTest::newRow(says) << says;
+    }
+    void aPrivateWindowStaysAsItIs() {
+        QFETCH(QString, says);
+        Desk desk;
+        desk.settings.setPrivateApps({"browser"});
+        desk.assistant.ask(says);
+        QTRY_COMPARE(desk.assistant.state(), QString("problem"));
+        QVERIFY(desk.assistant.problem().value("message").toString().contains("stays out"));
+        for (const QByteArray &line : desk.desktop.received())
+            QVERIFY2(!line.contains("fullscreen") && !line.contains("window.close"), line.constData());
     }
 };
 

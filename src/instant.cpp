@@ -170,7 +170,7 @@ Window current(const QList<Window> &windows) {
     return {};
 }
 
-Action pressed(const char *keys) {
+Action key(const char *keys) {
     Action action;
     action.type = Action::Key;
     action.keys = Input::parseCombination(keys);
@@ -251,6 +251,19 @@ Asked askedFor(const QString &said) {
 
 QString Instant::named(const QString &request) { return askedFor(plainRequest(request)).name; }
 
+QString Instant::pressed(const QString &request) {
+    static const QRegularExpression form("^(?:(press|push|hit|druk(?: even)?(?: op)?)|(?:click|tap)(?: on)?|(?:klik|tik)(?: even)?(?: op)?) (?:the |de |het )?(?:button |link |knop )?"
+                                         "[\"'“‘]?(.+?)[\"'”’]?(?: button| link| knop)?$",
+                                         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression keys("^(.|.*\\+.*|f\\d+|enter|return|esc|escape|tab|space|spatie|spatiebalk|backspace|delete|del|insert|home|end"
+                                         "|pause|print|caps ?lock|page ?(up|down)|(arrow |pijl(tje)? )?(up|down|left|right|omhoog|omlaag|links|rechts)( arrow)?"
+                                         "|(ctrl|control|alt|shift|super)\\b.*)$",
+                                         QRegularExpression::CaseInsensitiveOption);
+    const auto match = form.match(plainRequest(request));
+    const QString name = match.captured(2);
+    return match.capturedLength(1) > 0 && keys.match(name).hasMatch() ? QString() : name;
+}
+
 Instant::Command Instant::ahead(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned) {
     static const QRegularExpression parts("^(.{3,80}?)(?:\\s*[,;]\\s*(?:(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+)?"
                                           "|\\s+(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+)(?=\\S)",
@@ -265,7 +278,7 @@ Instant::Command Instant::ahead(const QString &request, Apps &apps, const QList<
         if (app.id == command.actions[0].text)
             // One more terminal is safe, and one that is there may be busy.
             if (const Window there = windowOf(app, windows); there.isValid() && !Gate::isTerminal(there))
-                command.actions = {wentTo(there.address)};
+                command = {{wentTo(there.address)}, tr("Going to %1").arg(app.name), {}, command.name};
     return command;
 }
 
@@ -289,7 +302,7 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
         const bool terminal = Gate::isTerminal(window);
         // Keys for a window need one to go to.
         const auto keys = [&](const char *combination, const QString &say) {
-            return window.isValid() ? Command{{pressed(combination)}, say, {}} : Command{};
+            return window.isValid() ? Command{{key(combination)}, say, {}} : Command{};
         };
         // Ctrl+C ends a program in a terminal, and Ctrl+S freezes it. What has no
         // safe key there is for the AI.
@@ -317,15 +330,15 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
         case LeaveFullScreen: return window.fullscreen ? Command{{}, tr("Leaving full screen"), "fullscreen"} : Command{};
         case NextWorkspace: return {{wentTo("workspace:+1")}, tr("Next workspace"), {}};
         case PreviousWorkspace: return {{wentTo("workspace:-1")}, tr("Previous workspace"), {}};
-        case Louder: return {{pressed("XF86AudioRaiseVolume")}, tr("Volume up"), {}};
-        case Quieter: return {{pressed("XF86AudioLowerVolume")}, tr("Volume down"), {}};
-        case Mute: return {{pressed("XF86AudioMute")}, tr("Sound on or off"), {}};
-        case Play: return {{pressed("XF86AudioPlay")}, tr("Play"), {}};
-        case Pause: return {{pressed("XF86AudioPause")}, tr("Pause"), {}};
-        case NextTrack: return {{pressed("XF86AudioNext")}, tr("Next song"), {}};
-        case PreviousTrack: return {{pressed("XF86AudioPrev")}, tr("Previous song"), {}};
-        case Brighter: return {{pressed("XF86MonBrightnessUp")}, tr("Brighter"), {}};
-        case Dimmer: return {{pressed("XF86MonBrightnessDown")}, tr("Dimmer"), {}};
+        case Louder: return {{key("XF86AudioRaiseVolume")}, tr("Volume up"), {}};
+        case Quieter: return {{key("XF86AudioLowerVolume")}, tr("Volume down"), {}};
+        case Mute: return {{key("XF86AudioMute")}, tr("Sound on or off"), {}};
+        case Play: return {{key("XF86AudioPlay")}, tr("Play"), {}};
+        case Pause: return {{key("XF86AudioPause")}, tr("Pause"), {}};
+        case NextTrack: return {{key("XF86AudioNext")}, tr("Next song"), {}};
+        case PreviousTrack: return {{key("XF86AudioPrev")}, tr("Previous song"), {}};
+        case Brighter: return {{key("XF86MonBrightnessUp")}, tr("Brighter"), {}};
+        case Dimmer: return {{key("XF86MonBrightnessDown")}, tr("Dimmer"), {}};
         case Screenshot: return {{}, tr("Screenshot"), "screenshot"};
         case Lock: return {{}, tr("Locking the screen"), "lock"};
         case ScrollDown: return scroll(5, tr("Scrolling down"));

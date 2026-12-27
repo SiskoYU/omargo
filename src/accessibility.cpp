@@ -1312,6 +1312,7 @@ Accessibility::Result Accessibility::read(const Window &window, int budget, int 
         return node->states & Focused ? 0 : reading ? 2 : 1;
     };
     std::stable_sort(kept.begin(), kept.end(), [&](const Node *a, const Node *b) { return rank(a) < rank(b); });
+    const bool fits = kept.size() <= limit;
     kept.resize(qMin<qsizetype>(kept.size(), limit));
     d->describe(kept);
 
@@ -1334,6 +1335,7 @@ Accessibility::Result Accessibility::read(const Window &window, int budget, int 
     sortForReading(result.elements);
     for (qsizetype i = 0; i < result.elements.size(); ++i)
         result.elements[i].id = int(i) + 1;
+    result.complete = fits && !d->late;
     if (stopped && result.elements.isEmpty())
         result.note = tr("This app didn't say in time what is in its window, so Omargo goes by the picture alone.");
     d->finish();

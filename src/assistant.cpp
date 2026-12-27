@@ -1,6 +1,7 @@
 #include "assistant.h"
 
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QPointer>
@@ -92,6 +93,7 @@ struct Assistant::Private : QObject {
 
     // What the model saw last; its numbers and positions refer to this.
     Observation seen;
+    int looks = 0;
 
     // The tool call being carried out.
     struct Call {
@@ -101,17 +103,25 @@ struct Assistant::Private : QObject {
         QStringList done;
         bool open = false;
         bool instant = false;
-        // The part of a request that didn't have to wait for the AI.
-        bool ahead = false;
+        // The part of a request that didn't have to wait for the AI, which may
+        // turn out to be all of it.
+        bool ahead = false, whole = false;
         QString say, aside;
     } call;
     // Calls are done one at a time, and none while the user has taken over.
     struct Waiting {
         QString id, name;
         QJsonObject arguments;
+        // Which look it was written for.
+        int look = 0;
     };
     QList<Waiting> queue;
     bool serving = false;
+    // What a call came to while the user took over: it goes out, with a picture
+    // of how things are by then, when they say so.
+    std::pair<QString, QString> parked;
+    // Said along with the first answer after that.
+    QString late;
     // A name nobody knew yet, what was opened for it, and whether more was
     // done than that.
     QString lesson;
@@ -209,7 +219,7 @@ struct Assistant::Private : QObject {
                 return;
             if (following)
                 pause();
-            else if (at)
+            if (at && (!following || base == "paused"))
                 giveBack(windowAt(*at, this->parts.hyprland->windows()).address);
         });
         connect(parts.hyprland, &Hyprland::happened, this, [this](const QString &name, const QString &data) {
@@ -228,7 +238,9 @@ struct Assistant::Private : QObject {
         connect(parts.voice, &Voice::failed, this, [this](const QString &message) {
             setVoicePhase({});
             if (running) {
-                setKeyboard(false);
+                // A question that is open still needs its answer from here.
+                if (base != "confirming")
+                    setKeyboard(false);
                 release();
             } else {
                 problem(message, {});
@@ -239,7 +251,23 @@ struct Assistant::Private : QObject {
                 this->q->stop();
             engine = nullptr;
         });
+        // What the user keeps out of sight from now on isn't sent along once more
+        // with what was said before.
+        inView = whatIsInView();
+        connect(parts.settings, &Settings::changed, this, [this] {
+            const QStringList now = whatIsInView();
+            if (now == inView)
+                return;
+            inView = now;
+            if (running)
+                this->q->stop();
+            if (engine)
+                engine->reset();
+            seen = {};
+        });
     }
+    QStringList inView;
+    QStringList whatIsInView() const { return QStringList(parts.settings->view()) + parts.settings->privateApps(); }
 
     template <typename Value, typename Given> void set(Value Assistant::*member, const Given &value, void (Assistant::*signal)()) {
         if (q->*member == value)
@@ -288,7 +316,7 @@ struct Assistant::Private : QObject {
             setKeyboard(false);
         QTimer::singleShot(letsGoIn, this, [this, window] {
             const QList<Window> windows = parts.hyprland->windows();
-            if (!q->m_wantsKeyboard && !following && byAddress(window, windows).isValid() && windows.first().address != window)
+            if (!q->m_wantsKeyboard && (!following || base == "paused") && byAddress(window, windows).isValid() && windows.first().address != window)
                 parts.hyprland->focusInPlace(window);
         });
     }
@@ -335,6 +363,7 @@ struct Assistant::Private : QObject {
         call = {};
         approved.clear();
         doubt = Sure;
+        insisted = {-1, -1};
         parts.hands->getReady();
         // What an earlier request left on a terminal's line is still there.
         QHash<QString, QString> left;
@@ -387,7 +416,9 @@ struct Assistant::Private : QObject {
             call.steps = first.actions;
             call.say = note = first.say;
             call.ahead = call.open = true;
-            saw({});
+            Observation now;
+            now.windows = windows;
+            saw(now);
             startActing();
             return;
         }
@@ -406,6 +437,19 @@ struct Assistant::Private : QObject {
                 return;
             }
             saw(observation);
+            const QString name = before.isEmpty() && said.size() == 1 ? plainName(Instant::pressed(said.first())) : QString();
+            if (const Element *button = name.isEmpty() ? nullptr : onlyOne(name)) {
+                Action click;
+                click.type = Action::Click;
+                click.element = button->id;
+                call = {};
+                call.steps = {click};
+                call.say = tr("Pressing “%1”").arg(Labels::shown(button->name));
+                note = call.say;
+                call.ahead = call.whole = call.open = true;
+                startActing();
+                return;
+            }
             sent = true;
             engine->send({said.join('\n') + (before.isEmpty() ? QString() : '\n' + before) + "\n\n" + words(), {picture()}});
         });
@@ -413,6 +457,25 @@ struct Assistant::Private : QObject {
 
     QString remark;
     bool handedOver = false;
+
+    static QString plainName(const QString &name) {
+        static const QRegularExpression after("[\\s.:…]+$");
+        return name.simplified().remove(after).toCaseFolded();
+    }
+    // What can be pressed by that name, when nothing else has it. A list with
+    // gaps doesn't tell.
+    const Element *onlyOne(const QString &name) const {
+        static const QSet<QString> pressable{"button", "toggle button", "link", "checkbox", "radio button", "switch", "tab", "menu item"};
+        const Element *found = nullptr;
+        for (const Element &element : seen.elements) {
+            if (!pressable.contains(element.role) || plainName(element.name) != name)
+                continue;
+            if (found)
+                return nullptr;
+            found = &element;
+        }
+        return found && found->enabled && seen.complete ? found : nullptr;
+    }
 
     void recall(const QString &name) {
         recalled = name;
@@ -452,8 +515,8 @@ struct Assistant::Private : QObject {
             const QUrl address = Apps::address(what);
             what = address.toString(QUrl::FullyEncoded);
             shown = address.host();
-        } else if (what.startsWith('/') || what.startsWith("~/")) {
-            what = QDir::cleanPath(what.startsWith('~') ? QDir::homePath() + what.mid(1) : what);
+        } else if (Apps::isPlace(what)) {
+            what = QDir::cleanPath(Apps::path(what));
             shown = what.section('/', -1, -1, QString::SectionSkipEmpty);
         } else {
             const App app = parts.apps->find(what);
@@ -473,18 +536,21 @@ struct Assistant::Private : QObject {
         return tr("From now on “%1” opens %2 right away.").arg(lesson, Labels::shown(shown).replace(marks, "\\\\\\1"));
     }
 
-    // The engine for the AI in use, told what it is and can do.
-    bool attach() {
+    // The engine for the AI in use, told what it is and can do. Quietly: only to
+    // have it ready, for a request that may turn out not to need it.
+    bool attach(bool quietly = false) {
         const QVariantMap provider = parts.providers->current();
         QString why;
         Engine *current = parts.providers->engine(&why);
         if (!current) {
-            problem(why.isEmpty() ? tr("Choose the AI that Omargo works with first.") : why, "settings");
+            if (!quietly)
+                problem(why.isEmpty() ? tr("Choose the AI that Omargo works with first.") : why, "settings");
             return false;
         }
         // Not knowing where pictures go counts as them leaving this PC.
         if (provider.value("leavesPc", true).toBool() && !parts.settings->consented(provider.value("id").toString())) {
-            problem(tr("%1 will get pictures of your screen. Say in Settings that this is fine with you.").arg(provider.value("name").toString()), "settings");
+            if (!quietly)
+                problem(tr("%1 will get pictures of your screen. Say in Settings that this is fine with you.").arg(provider.value("name").toString()), "settings");
             return false;
         }
         if (current != engine) {
@@ -511,6 +577,8 @@ struct Assistant::Private : QObject {
         parts.hands->halt();
         call = {};
         queue.clear();
+        parked = {};
+        late.clear();
         approved.clear();
         interjecting = held = cutShort = serving = false;
         countdown.stop();
@@ -545,7 +613,10 @@ struct Assistant::Private : QObject {
     }
     template <typename Function> void look(const Eyes::Request &request, Function done) {
         if (!shutOut())
-            parts.eyes->look(request, guarded(std::move(done)));
+            parts.eyes->look(request, guarded([this, done = std::move(done)](const Observation &observation, const QString &error) {
+                if (!shutOut())
+                    done(observation, error);
+            }));
     }
 
     Eyes::Request looking(bool settle = false) const {
@@ -563,6 +634,7 @@ struct Assistant::Private : QObject {
 
     void saw(const Observation &observation) {
         seen = observation;
+        ++looks;
         set(&Assistant::m_needsRepair, observation.accessibilityBroken, &Assistant::needsRepairChanged);
         keyboard = observation.window;
         focus = {};
@@ -622,7 +694,7 @@ struct Assistant::Private : QObject {
             problem(tr("This took too many steps, so Omargo stopped."), {});
             return;
         }
-        queue << Waiting{id, name, arguments};
+        queue << Waiting{id, name, arguments, looks};
         serve();
     }
 
@@ -631,8 +703,13 @@ struct Assistant::Private : QObject {
             return;
         serving = true;
         const Waiting next = queue.takeFirst();
+        // The call before it may have changed the screen, and with it what every
+        // number and position means.
+        const bool old = next.look != looks;
         if (next.name == "act")
-            startSteps(next.id, next.arguments);
+            startSteps(next.id, next.arguments, old);
+        else if (next.name == "mark" && old)
+            reply(next.id, {tooOld(), {}}, false);
         else if (next.name == "mark")
             mark(next.id, next.arguments);
         else if (next.name == "look")
@@ -640,6 +717,8 @@ struct Assistant::Private : QObject {
         else
             reply(next.id, {QStringLiteral("There is no such tool."), {}}, false);
     }
+
+    static QString tooOld() { return QStringLiteral("Not done: the screen is different since you wrote this. Go by the newest picture and list."); }
 
     void reply(const QString &id, const Engine::Message &message, bool ok) {
         serving = false;
@@ -677,7 +756,7 @@ struct Assistant::Private : QObject {
             if (observation.isValid())
                 saw(observation);
             answer(id, !observation.isValid() ? error : onlyInFront ? QStringLiteral("The user shows only the window in front.") : QString(),
-                   observation.isValid());
+                   observation.isValid(), observation.isValid());
         });
     }
 
@@ -689,22 +768,49 @@ struct Assistant::Private : QObject {
     }
 
     // Tells the model how it went, with the screen as it is now.
-    void answer(const QString &id, const QString &outcome, bool ok) {
+    void answer(const QString &id, const QString &outcome, bool ok, bool looked) {
         call = {};
         // The user may have taken over while this was being looked at.
-        if (base != "paused") {
-            setState("thinking");
-            progress();
+        if (base == "paused") {
+            parked = {id, outcome};
+            return;
+        }
+        if (!late.isEmpty()) {
+            lookAfterwards(id, outcome.isEmpty() ? QStringList() : QStringList(outcome));
+            return;
+        }
+        setState("thinking");
+        progress();
+        // Without a new picture the old one would pass for how it is now.
+        if (!looked) {
+            reply(id, {outcome, {}}, false);
+            return;
         }
         const QString text = outcome.isEmpty() ? words() : outcome + "\n\n" + words();
         reply(id, {text, {picture()}}, ok);
     }
 
+    // The user has been busy here since.
+    void lookAfterwards(const QString &id, QStringList told) {
+        told << std::exchange(late, {});
+        look(looking(), [this, id, told](const Observation &observation, const QString &error) {
+            if (observation.isValid())
+                saw(observation);
+            answer(id, told.join('\n') + (observation.isValid() ? QString() : '\n' + error), false, observation.isValid());
+        });
+    }
+
     // — Steps —
 
-    void startSteps(const QString &id, const QJsonObject &arguments) {
+    void startSteps(const QString &id, const QJsonObject &arguments, bool old) {
         QString error;
         const QList<Action> steps = Tools::actions(arguments, seen, &error);
+        if (old && (steps.isEmpty() || std::any_of(steps.begin(), steps.end(), [](const Action &step) {
+                return step.element > 0 || step.hasPosition || step.window.startsWith("0x");
+            }))) {
+            reply(id, {tooOld(), {}}, false);
+            return;
+        }
         if (steps.isEmpty()) {
             reply(id, {error, {}}, false);
             return;
@@ -757,6 +863,10 @@ struct Assistant::Private : QObject {
         if (!now.windows.isEmpty() && now.windows.first().onScreen)
             now.window = now.windows.first();
         saw(now);
+        // Ctrl+V isn't for a password field, and Ctrl+C ends what runs in the
+        // terminal of an editor.
+        if (command.actions.value(0).keys.size() > 1 && !Gate::isTerminal(now.window))
+            doubt = Check;
         startActing();
     }
 
@@ -779,6 +889,7 @@ struct Assistant::Private : QObject {
         }
         setState("acting");
         setStep(command.say);
+        setKeyboard(false);
         if (command.own == "lock") {
             if (parts.apps->use(Apps::LockScreen, &error))
                 waitForLock(command.say, 40);
@@ -788,6 +899,11 @@ struct Assistant::Private : QObject {
         }
         const QList<Window> windows = parts.hyprland->windows();
         const QString front = windows.value(0).address;
+        if (const Gate::Verdict verdict = pointingAt(windows.value(0)); verdict.answer == Gate::Refuse) {
+            parts.history->add("refused", verdict.title, windows.value(0).appClass, command.say);
+            problem(verdict.title + ' ' + verdict.detail, {});
+            return;
+        }
         if (parts.hyprland->dispatch("hl.dsp.window.fullscreen({ mode = \"fullscreen\", window = " + Hyprland::quoted("address:" + front) + " })", &error))
             did(command.say);
         else
@@ -925,12 +1041,29 @@ struct Assistant::Private : QObject {
             finishSteps(QStringLiteral("that window is gone."), false);
             return;
         }
+        // Another window can have got its address since.
+        if (const Window meant = byAddress(action.window, seen.windows); meant.isValid() && !meant.isSame(step.window)) {
+            finishSteps(QStringLiteral("that window is gone."), false);
+            return;
+        }
+        if (const Element *meant = seen.element(action.element); types && meant && isElsewhere(*meant, front)) {
+            finishSteps(QStringLiteral("something else has the keyboard now. Click the field you mean, and then type."), false);
+            return;
+        }
         if (types && !lookedAround && Gate::needsContext(step) && !saysEnough(step.seen) && parts.reader->available()) {
             --q->m_stepCount;
             lookAround(step);
             return;
         }
         judge(step, {});
+    }
+
+    // A step such as Tab took the keyboard out of the field that text is for. An
+    // app may name a part of the field, or what is around it, so only one that
+    // lies clear of it is another.
+    bool isElsewhere(const Element &meant, const Window &front) const {
+        return !front.isSame(seen.window)
+            || (focus.isValid() && !focus.box.isEmpty() && (focus.bus != meant.bus || focus.path != meant.path) && !focus.box.intersects(meant.box));
     }
 
     // What the tree says next to a button, for an "OK" that doesn't say what it
@@ -984,6 +1117,9 @@ struct Assistant::Private : QObject {
                 finishSteps(QStringLiteral("this app doesn't say which field has the keyboard now. Click the field you mean, and then type."), false);
                 return;
             }
+            // A yes was for the field that had the keyboard then.
+            if (element.name != focus.name || element.bus != focus.bus || element.path != focus.path)
+                approved.clear();
             focus = element;
             if (element.isValid())
                 seenAtFocus.clear();
@@ -1016,6 +1152,14 @@ struct Assistant::Private : QObject {
             return;
         }
         const Window end = drags ? windowAt(action.end.toPoint(), windows) : now;
+        // What is off limits isn't read or pointed at either.
+        if (pointingAt(now).answer == Gate::Refuse) {
+            Gate::Step there;
+            there.window = now;
+            there.action = action;
+            judge(there, point, end);
+            return;
+        }
         parts.eyes->inspect(seen, point, meant ? *meant : Element(), now, panel.isEmpty() ? QList<QRect>() : QList<QRect>{panel},
                             within([this, action, point, now, end, windows, meant = meant ? *meant : Element()](const Eyes::Inspection &found) {
             QPoint place = point;
@@ -1075,6 +1219,14 @@ struct Assistant::Private : QObject {
 
     // The strictest of what there is to say about it. A drag also touches the
     // window it ends in, and one that ends on the same button is a click.
+    // The least there is to do with a window: whether Omargo may at all.
+    Gate::Verdict pointingAt(const Window &window) const {
+        Gate::Step step;
+        step.window = window;
+        step.action.type = Action::Hover;
+        return window.isValid() ? verdictOn(step, window) : Gate::Verdict();
+    }
+
     Gate::Verdict verdictOn(const Gate::Step &step, const Window &end) const {
         const Gate::Rules rules{parts.settings->confirm(), parts.settings->privateApps()};
         Gate::Verdict verdict = Gate::judge(step, rules);
@@ -1165,7 +1317,7 @@ struct Assistant::Private : QObject {
             if (call.instant)
                 finished();
             else
-                afterWindowOpens(finished);
+                afterWindowOpens(!Apps::isPlace(action.text), finished);
             return;
         case Action::Focus:
         case Action::CloseWindow: {
@@ -1198,8 +1350,15 @@ struct Assistant::Private : QObject {
         std::optional<QPoint> where = place;
         // Scrolling goes to whatever is under the pointer.
         const QPoint pointer = parts.hyprland->cursor().value_or(QPoint());
-        if (action.type == Action::Scroll && !where && step.window.isValid() && (!step.window.geometry.contains(pointer) || panel.contains(pointer)))
-            where = step.window.geometry.center();
+        if (action.type == Action::Scroll && !where && step.window.isValid()) {
+            const QList<Window> windows = parts.hyprland->windows();
+            if (!windowAt(pointer, windows).isSame(step.window) || panel.contains(pointer))
+                where = step.window.geometry.center();
+            if (where && !windowAt(*where, windows).isSame(step.window)) {
+                finishSteps(QStringLiteral("another window lies over it."), false);
+                return;
+            }
+        }
         doingIn = step.window;
         perform(exact, where, action.end, finished);
     }
@@ -1220,7 +1379,7 @@ struct Assistant::Private : QObject {
         const bool under = !panel.isEmpty() && place && (near.contains(*place) || (action.type == Action::Drag && near.contains(end.toPoint())));
         const auto go = within([this, step, done] {
             doing = step.action.type;
-            connect(parts.hands, &Hands::finished, this, [this, done, task = this->task, go = this->go](Hands::Outcome outcome, const QString &error) {
+            connect(parts.hands, &Hands::finished, this, [this, done, task = this->task, go = this->go, doing = this->doing, doingIn = this->doingIn](Hands::Outcome outcome, const QString &error) {
                 // How much of it was typed nobody knows.
                 if (outcome != Hands::Done && (doing == Action::Type_ || doing == Action::Key))
                     lineChanged(doingIn);
@@ -1246,7 +1405,7 @@ struct Assistant::Private : QObject {
     }
 
     bool open(const QString &target, QString *error) {
-        if (Apps::isAddress(target) || target.startsWith('/') || target.startsWith("~/"))
+        if (Apps::isPlace(target))
             return parts.apps->open(target, error);
         const App app = parts.apps->find(target);
         if (app.isValid())
@@ -1255,8 +1414,9 @@ struct Assistant::Private : QObject {
         return false;
     }
 
-    // An app takes a moment to show its window, or never does.
-    void afterWindowOpens(std::function<void()> then) {
+    // An app takes a moment to show its window, or never does. A page or a file
+    // may also open in the window that is in front already, which says so.
+    void afterWindowOpens(bool inOneOfItsOwn, std::function<void()> then) {
         auto *wait = new QObject(this);
         const auto finish = [wait, then = std::move(then)] {
             wait->deleteLater();
@@ -1266,10 +1426,13 @@ struct Assistant::Private : QObject {
         auto *limit = new QTimer(wait);
         limit->setSingleShot(true);
         connect(limit, &QTimer::timeout, wait, finish);
-        connect(parts.hyprland, &Hyprland::happened, wait, [limit](const QString &name) {
+        // The window in front reports each change of its title the same way.
+        const QString front = inOneOfItsOwn ? parts.hyprland->front().mid(2) : QString();
+        const QDeadlineTimer last(4000);
+        connect(parts.hyprland, &Hyprland::happened, wait, [limit, front, last](const QString &name, const QString &data) {
             // The window is there; its contents need a moment more.
-            if (name == "openwindow" || name == "activewindowv2")
-                limit->start(180);
+            if (name == "openwindow" || (name == "activewindowv2" && data != front))
+                limit->start(int(qMin<qint64>(180, last.remainingTime())));
         });
         limit->start(4000);
     }
@@ -1356,6 +1519,10 @@ struct Assistant::Private : QObject {
         call.open = false;
         held = cutShort = false;
         approved.clear();
+        if (finished.whole && ok) {
+            did(finished.say);
+            return;
+        }
         if (finished.ahead) {
             call = {};
             sendRequest(ok ? QStringLiteral("(Omargo has already done this part itself: %1. The picture is from after that.)").arg(finished.say)
@@ -1394,11 +1561,17 @@ struct Assistant::Private : QObject {
             } else {
                 lines << "There is no new picture: " + error;
             }
-            answer(id, lines.join('\n'), all);
+            answer(id, lines.join('\n'), all, observation.isValid());
         });
     }
 
     void silence() {
+        // Dismissed before holding the shortcut counted as talking: letting go
+        // of it does nothing any more.
+        if (holding.isActive()) {
+            holding.stop();
+            shownByPress = true;
+        }
         if (voicePhase.isEmpty())
             return;
         // Also while it is being turned into text: nobody wants it any more.
@@ -1572,7 +1745,7 @@ void Assistant::ask(const QString &text) {
 }
 
 void Assistant::prepare() {
-    if (d->running || d->parts.hyprland->locked() || !d->attach())
+    if (d->running || d->parts.hyprland->locked() || !d->attach(true))
         return;
     d->engine->warmUp();
     d->parts.hands->getReady();
@@ -1581,7 +1754,8 @@ void Assistant::prepare() {
 }
 
 void Assistant::startListening() {
-    if (d->base == "hidden")
+    // Also stops what is being typed, as the shortcut does.
+    if (!m_wantsKeyboard)
         show();
     if (!d->parts.voice->available()) {
         if (!d->running)
@@ -1621,6 +1795,8 @@ void Assistant::resume() {
         return;
     d->interjecting = d->held = false;
     d->parts.hands->forgetPointer();
+    // The user may have gone to another field.
+    d->doubt = std::max(d->doubt, Private::Check);
     d->setKeyboard(false);
     d->setState("thinking");
     d->progress();
@@ -1642,24 +1818,25 @@ void Assistant::resume() {
     QStringList told;
     for (const QString &step : std::as_const(d->call.done))
         told << step + ": done";
-    told << why;
+    d->late = why;
     d->call = {};
+    if (const auto [answered, outcome] = std::exchange(d->parked, {}); !answered.isEmpty()) {
+        id = answered;
+        told << outcome;
+    }
     // Calls that came in meanwhile are about a screen of before that.
     if (id.isEmpty() && !d->serving && !d->queue.isEmpty()) {
         id = d->queue.takeFirst().id;
         d->serving = true;
-        for (const Private::Waiting &other : std::exchange(d->queue, {}))
-            d->engine->answerTool(other.id, {QStringLiteral("Not done: the user took over in the meantime."), {}}, false);
     }
+    for (const Private::Waiting &other : std::exchange(d->queue, {}))
+        d->engine->answerTool(other.id, {QStringLiteral("Not done: the user took over in the meantime."), {}}, false);
     // Without a call to answer the model is still thinking; its next step is
     // checked against the screen like any other.
-    if (id.isEmpty())
-        return;
-    d->look(d->looking(), [this, id, told](const Observation &observation, const QString &error) {
-        if (observation.isValid())
-            d->saw(observation);
-        d->answer(id, told.join('\n') + (observation.isValid() ? QString() : '\n' + error), false);
-    });
+    if (!id.isEmpty())
+        d->lookAfterwards(id, told);
+    else if (!d->serving)
+        d->late.clear();
 }
 
 void Assistant::confirm(bool yes) {
@@ -1676,10 +1853,12 @@ void Assistant::confirm(bool yes) {
         d->approved = asked.title + '\n' + asked.detail;
         d->approvedStep = d->call.next;
         --m_stepCount;
+        if (d->focus.isValid())
+            d->doubt = std::max(d->doubt, Private::Check);
         d->startActing();
         return;
     }
-    if (d->call.instant) {
+    if (d->call.instant || (d->call.whole && d->said.size() == 1)) {
         d->setAnswer(tr("Not done."));
         d->end("done");
         d->away.start(1400);

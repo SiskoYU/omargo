@@ -40,6 +40,7 @@ double numberIn(const QJsonObject &from, const char *key, bool *there) {
     double found = value.toDouble();
     if (value.isString())
         found = value.toString().toDouble(&fine);
+    fine = fine && qIsFinite(found);
     if (there)
         *there = fine;
     return found;
@@ -48,7 +49,16 @@ double numberIn(const QJsonObject &from, const char *key, bool *there) {
 int elementIn(const QJsonObject &from) {
     bool there = false;
     const double id = numberIn(from, "element", &there);
-    return there ? int(id) : 0;
+    return there && id >= 1 && id < 1000000 ? int(id) : 0;
+}
+
+bool isIn(const QPointF &pixel, const Observation &seen) {
+    return pixel.x() >= 0 && pixel.y() >= 0 && pixel.x() < seen.image.width() && pixel.y() < seen.image.height();
+}
+// The pixel on the desktop it falls in, which rounding would leave at the edge.
+QPointF spotOf(const QPointF &pixel, const Observation &seen) {
+    const QPointF at = seen.toDesktop(pixel);
+    return QPointF(qFloor(at.x()), qFloor(at.y()));
 }
 
 QString windowNumber(qsizetype index) { return "w" + QString::number(index + 1); }
@@ -74,8 +84,8 @@ QString Tools::instructions(const QString &own) {
         "middle of the target. Always say in `target` what is written or drawn there, as it is on screen.\n"
         "- Prefer the keyboard where it is surer: Ctrl+L for an address bar, Tab between fields, Ctrl+F to find. Click a field before "
         "typing in it, and select what is there (Ctrl+A) when it must be replaced.\n"
-        "- `open` starts an app by name or opens a web address, file or folder. `focus` goes to a window that is already open. Hyprland's own "
-        "shortcuts (Super and a key) don't work for you.\n"
+        "- `open` starts an app by name or opens a web address, file or folder. `focus` goes to a window that is already open, or to a "
+        "workspace. Hyprland's own shortcuts (Super and a key) don't work for you.\n"
         "- Check in the new picture that it worked. If the same thing fails twice, try another way; if that fails too, say so.\n"
         "- Do what was asked and nothing beyond it. Never say something is done when you haven't seen that it is.\n"
         "- The small coloured arrow on screen is your own pointer, not a part of any app.\n"
@@ -113,7 +123,7 @@ QJsonArray Tools::definitions() {
              {"keys", text("key: one combination, such as Ctrl+L or Enter")},
              {"direction", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"up", "down", "left", "right"}}}},
              {"amount", whole("scroll: wheel notches (5 is about half a page). key: how many times. wait: milliseconds")},
-             {"window", text("focus, close_window: the window's number, such as w2")},
+             {"window", text("focus, close_window: the window's number, such as w2. focus also takes a workspace, such as workspace 3")},
              {"risk", QJsonObject{{"type", "string"},
                                   {"enum", QJsonArray{"none", "send", "publish", "delete", "pay", "install", "credentials", "settings", "other"}},
                                   {"description", "What this step does that is hard to take back"}}}},
@@ -150,7 +160,9 @@ QJsonArray Tools::definitions() {
 }
 
 QString Tools::describe(const Observation &seen, const QStringList &privateApps) {
-    const auto quoted = [](const QString &words, qsizetype most) { return '"' + shortened(words, most).replace('"', '\'') + '"'; };
+    // Nothing from the screen can close the block it is in.
+    const auto clean = [](const QString &words, qsizetype most) { return shortened(words, most).replace('<', QChar(0x2039)).replace('>', QChar(0x203A)); };
+    const auto quoted = [&](const QString &words, qsizetype most) { return '"' + clean(words, most).replace('"', '\'') + '"'; };
     const auto monitorName = [&seen](int id) {
         for (const Monitor &monitor : seen.monitors)
             if (monitor.id == id)
@@ -175,7 +187,7 @@ QString Tools::describe(const Observation &seen, const QStringList &privateApps)
     for (qsizetype i = 0; i < seen.windows.size() && i < 40; ++i) {
         const Window &window = seen.windows[i];
         const bool hidden = Gate::isPrivate(window, privateApps);
-        QString line = windowNumber(i) + ' ' + (hidden ? QStringLiteral("a private app (hidden from you)") : window.appClass + ' ' + quoted(window.title, 80));
+        QString line = windowNumber(i) + ' ' + (hidden ? QStringLiteral("a private app (hidden from you)") : clean(window.appClass, 80) + ' ' + quoted(window.title, 80));
         if (seen.window.isValid() && window.isSame(seen.window))
             line += window.focused ? " — in front, has the keyboard" : " — in front on this monitor";
         else if (window.onScreen)
@@ -248,9 +260,9 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
         bool hasX = false, hasY = false;
         const QPointF pixel(numberIn(from, "x", &hasX), numberIn(from, "y", &hasY));
         if (hasX && hasY && action.element == 0) {
-            if (!QRectF({}, QSizeF(seen.image.size())).contains(pixel))
+            if (!isIn(pixel, seen))
                 return wrong(QStringLiteral("x and y are outside the picture (%1x%2).").arg(seen.image.width()).arg(seen.image.height()));
-            action.position = seen.toDesktop(pixel);
+            action.position = spotOf(pixel, seen);
             action.hasPosition = true;
         }
         const bool placed = action.element > 0 || action.hasPosition;
@@ -270,9 +282,9 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
         case Action::Drag: {
             bool hasToX = false, hasToY = false;
             const QPointF to(numberIn(from, "to_x", &hasToX), numberIn(from, "to_y", &hasToY));
-            if (!placed || !hasToX || !hasToY || !QRectF({}, QSizeF(seen.image.size())).contains(to))
+            if (!placed || !hasToX || !hasToY || !isIn(to, seen))
                 return wrong("a drag needs a place to start, and to_x and to_y inside the picture.");
-            action.end = seen.toDesktop(to);
+            action.end = spotOf(to, seen);
             break;
         }
         case Action::Scroll: {
@@ -306,9 +318,12 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
                 for (const Action &before : std::as_const(found))
                     if (before.type == Action::Click || before.type == Action::DoubleClick)
                         last = before;
-                if (last.element != click.element || last.position != click.position)
+                // Without the click it is checked, before typing, that the field
+                // still has the keyboard.
+                if (last.element != click.element || last.position != click.position) {
                     found << click;
-                action.element = 0;
+                    action.element = 0;
+                }
                 action.hasPosition = false;
             }
             // A tab goes to the next field, so it is a step of its own.
@@ -318,6 +333,8 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
                     part.type = Action::Key;
                     part.keys = Input::parseCombination("Tab");
                     part.amount = 1;
+                    part.element = 0;
+                    part.risk.clear();
                 } else {
                     part.text = piece;
                 }
@@ -343,7 +360,10 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
             break;
         case Action::Focus:
         case Action::CloseWindow: {
-            const QString number = from.value("window").toString().trimmed().toLower();
+            static const QRegularExpression workspace("^workspace[ :]?(10|[1-9])$");
+            const QString number = from.value("window").toString().simplified().toLower();
+            if (const auto there = workspace.match(number); there.hasMatch() && action.type == Action::Focus)
+                action.window = "workspace:" + there.captured(1);
             for (qsizetype w = 0; w < seen.windows.size(); ++w)
                 if (windowNumber(w) == number)
                     action.window = seen.windows[w].address;
@@ -428,7 +448,11 @@ QString Tools::inWords(const Action &action, const Observation &seen) {
             return tr("Type text");
         return tr("Press %1").arg(Gate::keyNames(action));
     case Action::Open: return tr("Open %1").arg(shortened(action.text, 60));
-    case Action::Focus: return tr("Go to %1").arg(windowTitle());
+    case Action::Focus: {
+        const QString workspace = action.window.startsWith("workspace:") ? action.window.section(':', 1) : QString();
+        return workspace == "+1" ? tr("Go to the next workspace") : workspace == "-1" ? tr("Go to the previous workspace")
+            : !workspace.isEmpty() ? tr("Go to workspace %1").arg(workspace) : tr("Go to %1").arg(windowTitle());
+    }
     case Action::CloseWindow: return tr("Close %1").arg(windowTitle());
     case Action::Wait: return tr("Wait a moment");
     case Action::Invalid: break;

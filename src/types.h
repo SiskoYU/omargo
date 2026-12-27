@@ -90,6 +90,8 @@ struct Observation {
     QList<Window> windows;
     QList<Monitor> monitors;
     QList<Element> elements;
+    // Nothing was left out of that list for want of time or room.
+    bool complete = false;
     // Why there are no elements, when that is worth saying.
     QString elementsNote;
     // The accessibility bus is down, which the user can have repaired.
