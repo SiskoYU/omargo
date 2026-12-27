@@ -348,6 +348,11 @@ private slots:
         QVERIFY(autostart.set(true) && autostart.enabled());
         QVERIFY(read(dir.path() + "/autostart/omargo.desktop").contains("Exec=omargo start --hidden\n"));
         QVERIFY(autostart.set(false) && !autostart.enabled());
+        // Another program can switch it off in the file itself.
+        QVERIFY(write(dir.path() + "/autostart/omargo.desktop", "[Desktop Entry]\nType=Application\nExec=omargo start --hidden\nHidden = true\n"));
+        QVERIFY(!autostart.enabled());
+        QVERIFY(autostart.set(true) && autostart.enabled());
+        QVERIFY(!read(dir.path() + "/autostart/omargo.desktop").contains("Hidden"));
     }
 };
 
