@@ -706,9 +706,8 @@ private slots:
         const auto engine = make(kind, server);
         Listener heard(engine.get());
         engine->send({"Go", {}});
-        QTRY_COMPARE(heard.calls.size(), 1);
-        engine->answerTool("callFFFF1", {"Seen", {picture}}, true);
         QTRY_COMPARE(heard.calls.size(), 2);
+        engine->answerTool("callFFFF1", {"Seen", {picture}}, true);
         engine->interrupt();
         engine->answerTool("callFFFF2", {"Clicked", {}}, true);
         QVERIFY(!engine->busy());

@@ -385,7 +385,7 @@ private slots:
         QTest::newRow("no model") << QByteArray()
                                   << QByteArray("echo \"Error: Model not found: Model 'base' not found.\" >&2\nexit 1\n")
                                   << "omarchy voxtype model";
-        QTest::newRow("a crash") << QByteArray() << QByteArray("kill -SEGV $$\n") << "voxtype doctor";
+        QTest::newRow("a crash") << QByteArray() << QByteArray("kill -KILL $$\n") << "voxtype doctor";
         QTest::newRow("an error") << QByteArray() << QByteArray("echo 'Open it'\nexit 1\n") << "voxtype doctor";
     }
     void saysWhatWentWrong() {
