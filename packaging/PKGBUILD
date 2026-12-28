@@ -9,8 +9,8 @@ arch=(x86_64 aarch64)
 # Set by whoever publishes it; the release workflow fills it in from the
 # repository. Without it, this is an address that can't exist.
 url="${OMARGO_URL:-https://set-OMARGO_URL-first.invalid/omargo}"
-license=(MIT)
-depends=(qt6-base qt6-declarative qt6-svg qt6-wayland layer-shell-qt wayland libxkbcommon libsecret xdg-utils)
+license=('MIT AND HPND-sell-variant')
+depends=(qt6-base qt6-declarative qt6-svg qt6-wayland layer-shell-qt wayland libxkbcommon libsecret xdg-utils gtk3 at-spi2-core)
 makedepends=(cmake wayland-protocols)
 checkdepends=(dbus python ttf-dejavu tesseract tesseract-data-eng)
 optdepends=(
@@ -24,6 +24,7 @@ optdepends=(
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=(SKIP)
+options=(!debug)
 
 build() {
   cmake -S "$pkgname-$pkgver" -B build -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX=/usr
