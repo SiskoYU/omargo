@@ -299,8 +299,12 @@ private slots:
         learned.setEnabled(true);
         learned.forget("My Notes");
         QVERIFY(learned.find("notes").isEmpty());
+        // Seen once is kept too, and goes like the rest.
         learned.clear();
-        QVERIFY(Learned(path).names().isEmpty());
+        QVERIFY(!learned.any() && !learned.learn("my bank", "https://bank.example/login"));
+        QVERIFY(learned.names().isEmpty() && learned.any());
+        learned.clear();
+        QVERIFY(!Learned(path).any());
     }
 
     void onlyWhatLastsIsLearned_data() {
@@ -338,6 +342,12 @@ private slots:
         const Settings settings(dir.path() + "/settings.json");
         QCOMPARE(settings.confirm(), QString("risky"));
         QCOMPARE(settings.speed(), QString("balanced"));
+        // A good file with a choice that doesn't exist, next to one that does.
+        QVERIFY(write(dir.path() + "/other.json", "{\"confirm\": \"never\", \"speed\": \"fast\", \"view\": 7}"));
+        const Settings other(dir.path() + "/other.json");
+        QCOMPARE(other.confirm(), QString("risky"));
+        QCOMPARE(other.speed(), QString("fast"));
+        QCOMPARE(other.view(), QString("screen"));
     }
 
     void startsAtLoginOnlyWhenAsked() {

@@ -1338,6 +1338,11 @@ private slots:
         QMetaObject::invokeMethod(ui.inSettings("forgetNames"), "clicked");
         QVERIFY(ui.fakes.learned.names().isEmpty());
         QTRY_VERIFY(!ui.inSettings("learnedNames")->isVisible() && !ui.inSettings("forgetNames")->isVisible());
+        // One that isn't sure enough to be used is there all the same.
+        QVERIFY(!ui.fakes.learned.learn("the tracker", "https://tracker.example.org/"));
+        QTRY_VERIFY(ui.inSettings("forgetNames")->isVisible());
+        QMetaObject::invokeMethod(ui.inSettings("forgetNames"), "clicked");
+        QVERIFY(!ui.fakes.learned.any());
         QMetaObject::invokeMethod(ui.inSettings("learns"), "click");
         QVERIFY(!ui.settings.learns());
     }

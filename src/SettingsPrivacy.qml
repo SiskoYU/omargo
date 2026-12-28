@@ -30,6 +30,7 @@ SettingsPage {
                 objectName: "privateApp"
                 Layout.fillWidth: true
                 placeholderText: qsTr("For example org.gnome.Secrets")
+                Accessible.name: qsTr("Window class of the app to add")
                 onAccepted: page.add()
             }
             PushButton {
@@ -48,7 +49,7 @@ SettingsPage {
     }
     SettingRow {
         title: qsTr("Learn names")
-        about: qsTr("When an AI has worked out what “open the notes” means, Omargo remembers it, and the next time needs no AI. Only what a name opens is kept, on this PC. A website has to come out the same twice first.")
+        about: qsTr("When an AI has worked out what “open the notes” means, Omargo remembers it, and the next time needs no AI. Only what a name opens is kept, on this PC. A website or folder is used, and listed here, once it has come out the same twice.")
         end: OnOff {
             objectName: "learns"
             text: qsTr("Learn names")
@@ -64,8 +65,9 @@ SettingsPage {
         }
         PushButton {
             objectName: "forgetNames"
-            visible: learned.names.length > 1
-            text: qsTr("Forget all of them")
+            // Also for what isn't in the list yet.
+            visible: learned.any
+            text: qsTr("Forget all names")
             onClicked: learned.clear()
         }
     }

@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
@@ -29,6 +30,13 @@ const QJsonObject &defaults() {
         {"learns", true},
     };
     return values;
+}
+
+// The settings that are one of a few, and what they can be.
+const QHash<QString, QStringList> &choices() {
+    static const QHash<QString, QStringList> known{{"view", {"screen", "window"}}, {"confirm", {"risky", "always"}},
+                                                   {"speed", {"calm", "balanced", "fast"}}};
+    return known;
 }
 
 } // namespace
@@ -65,8 +73,10 @@ Settings::~Settings() {
 
 QJsonValue Settings::value(const QString &key) const {
     const QJsonValue fallback = defaults().value(key), stored = m_values.value(key);
-    // A hand-edited file with the wrong kind of value counts as unset.
-    return stored.type() == fallback.type() ? stored : fallback;
+    // A hand-edited file with the wrong kind of value, or one that doesn't
+    // exist, counts as unset.
+    const bool known = !choices().contains(key) || choices().value(key).contains(stored.toString());
+    return known && stored.type() == fallback.type() ? stored : fallback;
 }
 
 void Settings::set(const QString &key, const QJsonValue &next) {
