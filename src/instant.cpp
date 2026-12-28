@@ -370,7 +370,7 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
     QString known = learned ? learned->find(name) : QString();
     if (known.startsWith('/') && !QFileInfo(known).isDir())
         known.clear();
-    App app = known.isEmpty() || known.endsWith(".desktop") ? apps.find(known) : App();
+    App app = known.endsWith(".desktop") ? apps.find(known) : App();
     if (known.isEmpty() || (known.endsWith(".desktop") && !app.isValid())) {
         known.clear();
         app = apps.find(name);

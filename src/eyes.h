@@ -38,7 +38,8 @@ public:
         // The surroundings, at full size, for reading what is on the button.
         // Null when no picture could be taken.
         QImage crop;
-        // The same for a whole dialog around it, for what an "OK" is about.
+        // The same for a whole dialog around it, for what an "OK" is about. It
+        // knows how sharp it is, by its device pixel ratio.
         QImage dialog;
         // Still looks like it did in the observation.
         bool same = true;

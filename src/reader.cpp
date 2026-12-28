@@ -134,6 +134,13 @@ QImage lettersOf(const QImage &picture) {
         }
     }
 
+    // The pixels on the four sides of one. At the edge of the picture that is
+    // the pixel itself: the next in line is at the far side, a row lower.
+    const auto beside = [&](int at) {
+        const int x = at % width;
+        return std::array{x > 0 ? at - 1 : at, x + 1 < width ? at + 1 : at, at >= width ? at - width : at, at + width < count ? at + width : at};
+    };
+
     // Letters stand on one ground. What lies between two is an edge.
     constexpr int faint = 24;
     QList<int> heights;
@@ -149,8 +156,8 @@ QImage lettersOf(const QImage &picture) {
             return;
         int low = 256, high = -1;
         for (const int at : patch.pixels) {
-            for (const int next : {at - 1, at + 1, at - width, at + width}) {
-                if (next < 0 || next >= count || !ground[next])
+            for (const int next : beside(at)) {
+                if (!ground[next])
                     continue;
                 low = qMin(low, level[next]);
                 high = qMax(high, level[next]);
@@ -192,8 +199,8 @@ QImage lettersOf(const QImage &picture) {
             // The soft edge of a letter is part of it.
             const int at = y * width + x;
             bool near = isLetter[at];
-            for (const int next : {at - 1, at + 1, at - width, at + width})
-                near |= next >= 0 && next < count && isLetter[next];
+            for (const int next : beside(at))
+                near |= isLetter[next];
             if (near && !ground[at])
                 line[x] = uchar(255 - qMin(255, ink[at] * 255 / strongest));
         }
@@ -286,6 +293,14 @@ void Reader::languagesKnown(const QString &languages) {
     m_languages = languages.isEmpty() ? "eng" : languages;
     for (const auto &start : std::exchange(m_waiting, {}))
         start();
+}
+
+void Reader::readDialog(const QImage &picture, std::function<void(const QString &)> done) {
+    // On a sharp screen it is several times as much to go through, on the thread
+    // that draws the panel, for the same words.
+    const QSize usual = picture.deviceIndependentSize().toSize();
+    read(usual.width() < picture.width() ? picture.scaled(usual, Qt::IgnoreAspectRatio, Qt::SmoothTransformation) : picture, std::move(done),
+         1500, {2400, 1000});
 }
 
 void Reader::read(const QImage &picture, std::function<void(const QString &)> done, int budget, const QSize &most) {

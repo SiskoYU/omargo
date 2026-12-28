@@ -181,7 +181,9 @@ public:
         if (delay)
             QThread::msleep(delay);
         const QVariant answer = this->answer(message, question);
-        if (answer.isValid())
+        if (refused.contains(question))
+            bus.send(message.createErrorReply(refused[question], "Not today"));
+        else if (answer.isValid())
             bus.send(message.createReply(answer));
         else
             bus.send(message.createErrorReply("org.freedesktop.DBus.Error.UnknownMethod", "No such thing here"));
@@ -196,6 +198,10 @@ public:
     // From here on it says nothing more; -1 is never.
     int answersLeft = -1;
     int delay = 0;
+    // Questions it answers with an error, and which one.
+    QHash<QString, QString> refused;
+    // What another program draws in an object of this one.
+    QHash<QString, QList<Pointer>> embedded;
     // What GetAccessibleAtPoint says, in turn; the last one stays.
     QStringList hits;
 
@@ -248,7 +254,7 @@ private:
             QList<Pointer> children;
             for (const QString &child : std::as_const(object.children))
                 children << Pointer{unique, QDBusObjectPath(child)};
-            return QVariant::fromValue(children);
+            return QVariant::fromValue(children + embedded.value(path));
         }
         if (question == "Get Name")
             return wrapped(object.name);
@@ -271,7 +277,7 @@ private:
             const QString parent = parentOf(it.key());
             items << CacheItem{{unique, QDBusObjectPath(it.key())}, {unique, QDBusObjectPath("/org/a11y/atspi/accessible/root")},
                                {unique, QDBusObjectPath(parent.isEmpty() ? "/org/a11y/atspi/null" : parent)},
-                               parent.isEmpty() ? -1 : int(objects[parent].children.indexOf(it.key())), int(it->children.size()), {},
+                               parent.isEmpty() ? -1 : int(objects[parent].children.indexOf(it.key())), int(it->children.size() + embedded.value(it.key()).size()), {},
                                it->name, uint(it->role), it->description, words(it->states)};
         }
         return QVariant::fromValue(items);
@@ -309,6 +315,26 @@ public:
 
 const QString root = "/org/a11y/atspi/accessible/root";
 
+// The only systemctl there is to find while this exists, so the real one never
+// gets to restart anything.
+class PretendRestart {
+public:
+    explicit PretendRestart(const QByteArray &script) {
+        qputenv("PATH", m_directory.path().toUtf8());
+        QFile file(m_directory.filePath("systemctl"));
+        if (!file.open(QIODevice::WriteOnly))
+            return;
+        file.write("#!/bin/sh\n" + script + '\n');
+        file.close();
+        file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+    ~PretendRestart() { qputenv("PATH", m_path); }
+
+private:
+    QTemporaryDir m_directory;
+    QByteArray m_path = qgetenv("PATH");
+};
+
 } // namespace
 
 class AccessibilityTests : public QObject {
@@ -322,12 +348,16 @@ private slots:
 
     void readsWhatIsOnShow();
     void keepsPasswordsToItself();
+    void knowsAPasswordInEveryLanguage();
+    void readsNoFieldThatWontSayWhatItIs_data();
+    void readsNoFieldThatWontSayWhatItIs();
     void skipsWhatIsHidden();
     void dropsRepeats();
     void namesRowsByTheirContents();
     void readsALongListByItsVisiblePart();
     void screensAContainerWithManyChildren();
     void usesACacheWhenThereIsOne();
+    void asksAnotherProgramAboutItsOwnPart();
     void keepsWhatMattersWithinTheLimit();
     void cleansLabels();
     void anErrorIsNoValue();
@@ -339,6 +369,7 @@ private slots:
     void placesWindows();
     void correctsPagesCountedTwice();
     void addsThePaddingGtk4LeavesOut();
+    void goesByTheToolkitOfTheWindowItself();
     void refreshes();
     void looksAtAPoint();
     void looksAgainWhenTheAnswerWasAGuess();
@@ -347,6 +378,8 @@ private slots:
     void switchesAccessibilityOn();
     void saysWhenTheBusIsBroken_data();
     void saysWhenTheBusIsBroken();
+    void repairs();
+    void forgetsPlacesAfterARepair();
 
 private:
     Element named(const QList<Element> &elements, const QString &name) const {
@@ -524,6 +557,41 @@ void AccessibilityTests::keepsPasswordsToItself() {
     QCOMPARE(m_app->asked("GetText", byRole), 0);
 }
 
+void AccessibilityTests::knowsAPasswordInEveryLanguage() {
+    int y = 10;
+    for (const char *label : {"Hasło", "Heslo", "Passord", "Salasana", "Şifre", "비밀번호", "密碼", "كلمة المرور", "סיסמה", "Pincode", "Private key"}) {
+        Object field{Entry, QString::fromUtf8(label), QRect(10, y += 40, 300, 30), usual | editable | focusable};
+        field.text = "opensesame";
+        m_app->add(m_frame, field);
+    }
+    const auto elements = m_reader->read(m_window).elements;
+    QCOMPARE(elements.size(), 11);
+    for (const Element &element : elements)
+        QVERIFY2(element.password && element.value.isEmpty(), qPrintable(element.name));
+    QCOMPARE(m_app->asked("GetText"), 0);
+}
+
+void AccessibilityTests::readsNoFieldThatWontSayWhatItIs_data() {
+    QTest::addColumn<QString>("error");
+    QTest::addColumn<QString>("value");
+    QTest::newRow("won't say") << "org.freedesktop.DBus.Error.AccessDenied" << "";
+    QTest::newRow("goes wrong") << "org.freedesktop.DBus.Error.Failed" << "";
+    // Then none of its fields can say it, and most of them hold no secret.
+    QTest::newRow("has no way to say it") << "org.freedesktop.DBus.Error.UnknownMethod" << "Elm Lane";
+}
+
+void AccessibilityTests::readsNoFieldThatWontSayWhatItIs() {
+    QFETCH(QString, error);
+    QFETCH(QString, value);
+    Object field{Entry, "Gate", QRect(10, 10, 300, 30), usual | editable | focusable};
+    field.text = "Elm Lane";
+    m_app->add(m_frame, field);
+    m_app->run([&] { m_app->refused["GetAttributes"] = error; });
+    const auto elements = m_reader->read(m_window).elements;
+    QCOMPARE(elements.size(), 1);
+    QCOMPARE(elements[0].value, value);
+}
+
 void AccessibilityTests::skipsWhatIsHidden() {
     const QString hidden = m_app->add(m_frame, {Panel, {}, QRect(0, 0, 800, 600), sensitive | visible});
     const QString inside = m_app->add(hidden, {Button, "Hidden", QRect(10, 10, 80, 30)});
@@ -647,6 +715,22 @@ void AccessibilityTests::usesACacheWhenThereIsOne() {
     QCOMPARE(m_app->asked("GetRole"), 0);
     QCOMPARE(m_app->asked("GetChildren", box), 0);
     QCOMPARE(m_app->questionsAbout(hidden), 0);
+}
+
+void AccessibilityTests::asksAnotherProgramAboutItsOwnPart() {
+    // Both programs number their objects alike, and only one of them has a cache.
+    FakeApp page(m_address);
+    page.change("/page", [](Object &object) { object = {DocumentWeb, "Shop", QRect(0, 100, 800, 500)}; });
+    page.add("/page", {Button, "Buy", QRect(10, 110, 80, 30)});
+    page.add("/page", {Button, "Pay", QRect(10, 150, 80, 30)});
+    page.add("/page", {Button, "Sell", QRect(10, 190, 80, 30)});
+    const QString place = m_app->add(m_frame, {Panel, {}, QRect(0, 100, 800, 500)});
+    m_app->add(m_frame, {Button, "Back", QRect(10, 10, 80, 30)});
+    m_app->run([&] {
+        m_app->hasCache = true;
+        m_app->embedded[place] = {Pointer{page.unique, QDBusObjectPath("/page")}};
+    });
+    QCOMPARE(names(m_reader->read(m_window).elements), QStringList({"Back", "Buy", "Pay", "Sell"}));
 }
 
 void AccessibilityTests::keepsWhatMattersWithinTheLimit() {
@@ -792,19 +876,27 @@ void AccessibilityTests::placesWindows_data() {
     QTest::addColumn<QRect>("frame");
     QTest::addColumn<QRect>("content");
     QTest::addColumn<QRect>("button");
-    QTest::newRow("exactly") << QRect(0, 0, 800, 600) << QRect(0, 0, 800, 600) << QRect(10, 20, 80, 30);
-    QTest::newRow("starting elsewhere") << QRect(5, 7, 800, 600) << QRect(5, 7, 800, 600) << QRect(15, 27, 80, 30);
+    QTest::addColumn<qreal>("scale");
+    QTest::newRow("exactly") << QRect(0, 0, 800, 600) << QRect(0, 0, 800, 600) << QRect(10, 20, 80, 30) << 1.0;
+    QTest::newRow("starting elsewhere") << QRect(5, 7, 800, 600) << QRect(5, 7, 800, 600) << QRect(15, 27, 80, 30) << 2.0;
     // The shadow around a window that draws its own is seldom the same on all sides.
-    QTest::newRow("with a shadow") << QRect(0, 0, 852, 655) << QRect(26, 23, 800, 600) << QRect(36, 43, 80, 30);
-    QTest::newRow("in the monitor's pixels") << QRect(0, 0, 1600, 1200) << QRect(0, 0, 1600, 1100) << QRect(20, 40, 160, 60);
+    QTest::newRow("with a shadow") << QRect(0, 0, 852, 655) << QRect(26, 23, 800, 600) << QRect(36, 43, 80, 30) << 1.5;
+    // And what is in it doesn't always fill it.
+    QTest::newRow("with a wide shadow") << QRect(0, 0, 1000, 750) << QRect(100, 75, 800, 40) << QRect(110, 95, 80, 30) << 1.0;
+    QTest::newRow("in the monitor's pixels") << QRect(0, 0, 1600, 1200) << QRect(0, 0, 1600, 1100) << QRect(20, 40, 160, 60) << 2.0;
+    QTest::newRow("in pixels a little smaller") << QRect(0, 0, 959, 719) << QRect(0, 0, 959, 600) << QRect(12, 24, 96, 36) << 1.2;
+    QTest::newRow("in pixels hardly smaller") << QRect(0, 0, 853, 640) << QRect(0, 0, 853, 600) << QRect(11, 21, 85, 32) << 16 / 15.0;
+    QTest::newRow("in whole pixels on a scale in between") << QRect(0, 0, 1600, 1200) << QRect(0, 0, 1600, 1100) << QRect(20, 40, 160, 60) << 1.5;
     // Too big to fit in its tile: it still starts in the corner.
-    QTest::newRow("cut off") << QRect(0, 0, 1000, 600) << QRect(0, 0, 1000, 600) << QRect(10, 20, 80, 30);
+    QTest::newRow("cut off") << QRect(0, 0, 1000, 600) << QRect(0, 0, 1000, 600) << QRect(10, 20, 80, 30) << 1.0;
 }
 
 void AccessibilityTests::placesWindows() {
     QFETCH(QRect, frame);
     QFETCH(QRect, content);
     QFETCH(QRect, button);
+    QFETCH(qreal, scale);
+    m_window.scale = scale;
     m_app->change(m_frame, [&](Object &object) { object.box = frame; });
     const QString box = m_app->add(m_frame, {Panel, {}, content});
     const QString path = m_app->add(box, {Button, "Water", button});
@@ -865,6 +957,20 @@ void AccessibilityTests::addsThePaddingGtk4LeavesOut() {
     m_app->run([this] { m_app->toolkit = "Qt"; });
     Accessibility other(m_address);
     QCOMPARE(named(other.read(m_window).elements, "New").box, QRect(100, 50, 60, 38));
+}
+
+void AccessibilityTests::goesByTheToolkitOfTheWindowItself() {
+    // The same process is on the bus a second time, with a toolkit that leaves nothing out.
+    FakeApp second(m_address);
+    second.change(root, [](Object &object) { object.name = "Garden"; });
+    second.run([&] { second.toolkit = "Qt"; });
+    m_registry->run([&] { m_registry->embedded[root] = {Pointer{second.unique, QDBusObjectPath(root)}}; });
+    m_app->run([this] { m_app->toolkit = "GTK"; });
+    const QString all = m_app->add(m_frame, {Panel, {}, QRect(0, 0, 800, 600)});
+    const QString bar = m_app->add(all, {Panel, {}, QRect(0, 0, 800, 58)});
+    m_app->add(bar, {Button, "New", QRect(0, 0, 60, 38)});
+    m_app->add(bar, {Button, "Share", QRect(712, 0, 60, 38)});
+    QCOMPARE(named(m_reader->read(m_window).elements, "Share").box, QRect(826, 60, 60, 38));
 }
 
 void AccessibilityTests::refreshes() {
@@ -1054,6 +1160,48 @@ void AccessibilityTests::saysWhenTheBusIsBroken() {
     QVERIFY(!reader.refresh(element, m_window).isValid());
     QVERIFY(!reader.at(QPoint(110, 60), m_window).isValid());
     QVERIFY2(timer.elapsed() < 150, qPrintable(QString::number(timer.elapsed())));
+}
+
+void AccessibilityTests::repairs() {
+    const PretendRestart systemctl("/bin/sleep 0.2");
+    int answers = 0;
+    QString trouble = "none yet";
+    const auto done = [&](const QString &error) {
+        trouble = error;
+        ++answers;
+    };
+    Accessibility::repair(this, done);
+    // The screen goes on meanwhile.
+    QCOMPARE(answers, 0);
+    QTRY_COMPARE(answers, 1);
+    QCOMPARE(trouble, QString());
+
+    const PretendRestart broken("echo no such unit >&2; exit 5");
+    Accessibility::repair(this, done);
+    QTRY_COMPARE(answers, 2);
+    QVERIFY2(trouble.contains("no such unit"), qPrintable(trouble));
+
+    qputenv("PATH", "/nonexistent");
+    Accessibility::repair(this, done);
+    QTRY_COMPARE(answers, 3);
+    QVERIFY(!trouble.isEmpty() && !trouble.contains("no such unit"));
+}
+
+void AccessibilityTests::forgetsPlacesAfterARepair() {
+    const QString button = m_app->add(m_frame, {Button, "Water", QRect(10, 10, 80, 30)});
+    m_app->run([&] { m_app->hits = {button}; });
+    QCOMPARE(names(m_reader->read(m_window).elements), QStringList({"Water"}));
+    // It falls silent, for which the reader hangs up, and the user has that repaired.
+    m_app->run([&] { m_app->answersLeft = 0; });
+    m_reader->read(m_window, 80);
+    m_app->run([&] { m_app->answersLeft = -1; });
+    const PretendRestart systemctl("exit 0");
+    bool repaired = false;
+    Accessibility::repair(this, [&](const QString &error) { repaired = error.isEmpty(); });
+    QTRY_VERIFY(repaired);
+    // On a new bus the same name is soon another app's, and this window has none there yet.
+    m_registry->change(root, [](Object &object) { object.children.clear(); });
+    QVERIFY(!m_reader->at(QPoint(115, 65), m_window).isValid());
 }
 
 QTEST_GUILESS_MAIN(AccessibilityTests)

@@ -1,5 +1,6 @@
 #include "hyprland.h"
 
+#include <QDeadlineTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -54,6 +55,7 @@ QByteArray Hyprland::request(const QByteArray &command) const {
     const int socket = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (socket < 0)
         return {};
+    const QDeadlineTimer deadline(answerTimeout);
     // Connecting waits too when a stuck compositor has a queue at the door.
     const timeval limit{0, answerTimeout * 1000};
     ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
@@ -62,7 +64,7 @@ QByteArray Hyprland::request(const QByteArray &command) const {
         && ::send(socket, command.constData(), size_t(command.size()), MSG_NOSIGNAL) == command.size()) {
         char buffer[16384];
         pollfd waiting{socket, POLLIN, 0};
-        while (::poll(&waiting, 1, answerTimeout) > 0) {
+        while (::poll(&waiting, 1, int(deadline.remainingTime())) > 0) {
             const ssize_t count = ::read(socket, buffer, sizeof buffer);
             if (count <= 0)
                 break;
@@ -132,10 +134,13 @@ QList<Window> Hyprland::windows(const QList<Monitor> &monitors, bool *known) con
         window.focusOrder = from.value("focusHistoryID").toInt();
         window.focused = window.focusOrder == 0;
         // Hyprland's own "visible" is true for windows in a closed scratchpad too.
-        for (const Monitor &monitor : monitors)
-            if (monitor.id == window.monitor)
-                window.onScreen = from.value("pinned").toBool() || window.workspace == monitor.workspace
-                    || (!monitor.specialWorkspace.isEmpty() && window.workspace == monitor.specialWorkspace);
+        for (const Monitor &monitor : monitors) {
+            if (monitor.id != window.monitor)
+                continue;
+            window.scale = monitor.scale;
+            window.onScreen = from.value("pinned").toBool() || window.workspace == monitor.workspace
+                || (!monitor.specialWorkspace.isEmpty() && window.workspace == monitor.specialWorkspace);
+        }
         found << window;
     }
     std::sort(found.begin(), found.end(), [](const Window &a, const Window &b) { return a.focusOrder < b.focusOrder; });

@@ -5,6 +5,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <memory>
+
 #include "hyprland.h"
 #include "input.h"
 #include "settings.h"
@@ -20,27 +22,36 @@ const QHash<QString, int> &masks() {
     return known;
 }
 
-// What a key says in the user's own layout, without modifiers. Omarchy binds the
-// digits by where they are, so that they work on a French keyboard too.
-QString keyAt(int code, const QJsonObject &keyboard) {
-    QString name;
-    xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    const QByteArray rules = keyboard.value("rules").toString().toUtf8(), model = keyboard.value("model").toString().toUtf8(),
-                     layout = keyboard.value("layout").toString().toUtf8(), variant = keyboard.value("variant").toString().toUtf8(),
-                     options = keyboard.value("options").toString().toUtf8();
-    const xkb_rule_names names{rules.constData(), model.constData(), layout.constData(), variant.constData(), options.constData()};
-    if (xkb_keymap *keymap = context ? xkb_keymap_new_from_names(context, &names, XKB_KEYMAP_COMPILE_NO_FLAGS) : nullptr) {
-        const xkb_keysym_t *symbols = nullptr;
-        const int group = keyboard.value("active_layout_index").toInt();
-        char text[64];
-        if (xkb_keymap_key_get_syms_by_level(keymap, xkb_keycode_t(code), xkb_layout_index_t(group), 0, &symbols) == 1
-            && xkb_keysym_get_name(symbols[0], text, sizeof text) > 0)
-            name = QString::fromLatin1(text);
-        xkb_keymap_unref(keymap);
+// What the keys say in the user's own layout, without modifiers. Omarchy binds
+// the digits by where they are, so that they work on a French keyboard too.
+class Layout {
+public:
+    explicit Layout(const QJsonObject &keyboard) : m_group(keyboard.value("active_layout_index").toInt()) {
+        xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+        const QByteArray rules = keyboard.value("rules").toString().toUtf8(), model = keyboard.value("model").toString().toUtf8(),
+                         layout = keyboard.value("layout").toString().toUtf8(), variant = keyboard.value("variant").toString().toUtf8(),
+                         options = keyboard.value("options").toString().toUtf8();
+        const xkb_rule_names names{rules.constData(), model.constData(), layout.constData(), variant.constData(), options.constData()};
+        m_keymap = context ? xkb_keymap_new_from_names(context, &names, XKB_KEYMAP_COMPILE_NO_FLAGS) : nullptr;
+        xkb_context_unref(context);
     }
-    xkb_context_unref(context);
-    return name;
-}
+    ~Layout() { xkb_keymap_unref(m_keymap); }
+    Layout(const Layout &) = delete;
+    Layout &operator=(const Layout &) = delete;
+
+    QString keyAt(int code) const {
+        const xkb_keysym_t *symbols = nullptr;
+        char text[64];
+        if (m_keymap && xkb_keymap_key_get_syms_by_level(m_keymap, xkb_keycode_t(code), xkb_layout_index_t(m_group), 0, &symbols) == 1
+            && xkb_keysym_get_name(symbols[0], text, sizeof text) > 0)
+            return QString::fromLatin1(text);
+        return {};
+    }
+
+private:
+    int m_group;
+    xkb_keymap *m_keymap = nullptr;
+};
 
 } // namespace
 
@@ -98,18 +109,22 @@ QString Shortcut::taken(const QString &keys) const {
     int mask = 0;
     for (const QString &part : parts)
         mask |= masks().value(part);
-    QJsonObject keyboard;
+    // Working out a layout takes milliseconds, and there may be a bind for every digit.
+    std::unique_ptr<Layout> layout;
     for (const QJsonValue &value : m_hyprland->read("j/binds").array()) {
         const QJsonObject bind = value.toObject();
         if (bind.value("modmask").toInt() != mask || !bind.value("submap").toString().isEmpty() || bind.value("description").toString() == "Omargo")
             continue;
         QString key = bind.value("key").toString();
         if (const int code = bind.value("keycode").toInt(); key.isEmpty() && code > 0) {
-            if (keyboard.isEmpty())
+            if (!layout) {
+                QJsonObject keyboard;
                 for (const QJsonValue &device : m_hyprland->read("j/devices").object().value("keyboards").toArray())
                     if (keyboard.isEmpty() || device.toObject().value("main").toBool())
                         keyboard = device.toObject();
-            key = keyAt(code, keyboard);
+                layout = std::make_unique<Layout>(keyboard);
+            }
+            key = layout->keyAt(code);
         }
         if (key.compare(parts.last(), Qt::CaseInsensitive) == 0)
             return bind.value("description").toString().isEmpty() ? tr("something else") : bind.value("description").toString();

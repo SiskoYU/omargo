@@ -13,15 +13,19 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QThread>
+#include <QTimer>
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <deque>
 #include <optional>
 #include <tuple>
 #include <vector>
 
 #include <unistd.h>
+
+#include "labels.h"
 
 namespace {
 
@@ -583,7 +587,8 @@ QString Accessibility::Private::askAddress(bool *slow) {
 }
 
 bool Accessibility::Private::connect() {
-    if (seenRepairs != repairs) {
+    const bool repaired = seenRepairs != repairs;
+    if (repaired) {
         seenRepairs = repairs;
         retry = QDeadlineTimer(0);
     } else if (bus.isConnected()) {
@@ -591,8 +596,8 @@ bool Accessibility::Private::connect() {
     } else if (!trouble.isEmpty() && !retry.hasExpired()) {
         return false;
     }
-    // The bus that these were on is gone.
-    if (!connectionName.isEmpty()) {
+    // The bus that these were on is gone, and a new one uses the names again.
+    if (repaired || !connectionName.isEmpty()) {
         placements.clear();
         surroundings.clear();
     }
@@ -656,6 +661,8 @@ bool Accessibility::Private::place(const Window &window, Placement *placement) {
         }
         struct Question {
             Ref ref;
+            // Which of the roots it is under.
+            qsizetype root;
             QDBusPendingCall name, states, box;
         };
         std::vector<QDBusPendingCall> openings, toolkits;
@@ -668,8 +675,10 @@ bool Accessibility::Private::place(const Window &window, Placement *placement) {
         for (qsizetype i = 0; i < roots.size(); ++i)
             for (const Ref &ref : refsIn(answer(openings[i]), roots[i].bus))
                 if (questions.size() < 64)
-                    questions.push_back({ref, property(ref, accessibleInterface, "Name"), call(ref, accessibleInterface, "GetState"),
+                    questions.push_back({ref, i, property(ref, accessibleInterface, "Name"), call(ref, accessibleInterface, "GetState"),
                                          call(ref, componentInterface, "GetExtents", {windowCoordinates})});
+        // One process can be on the bus twice, each time with a toolkit of its own.
+        qsizetype under = -1;
         for (const Question &question : questions) {
             const QString name = clean(propertyIn(answer(question.name)).toString(), longestName);
             const quint64 states = statesIn(answer(question.states));
@@ -684,15 +693,13 @@ bool Accessibility::Private::place(const Window &window, Placement *placement) {
                 likeness += 2;
             if (likeness > best && !box.isEmpty()) {
                 best = likeness;
+                under = question.root;
                 placement->frame = question.ref;
                 placement->box = box;
             }
         }
-        for (const QDBusPendingCall &toolkit : toolkits) {
-            const QString name = propertyIn(answer(toolkit)).toString();
-            if (!name.isEmpty())
-                placement->toolkit = name;
-        }
+        if (under >= 0)
+            placement->toolkit = propertyIn(answer(toolkits[under])).toString();
     }
     if (!best)
         return false;
@@ -723,10 +730,13 @@ void Accessibility::Private::measure(const Window &window, Placement *placement)
         placement->origin = inside.topLeft();
         return;
     }
-    const qreal across = qreal(box.width()) / size.width(), down = qreal(box.height()) / size.height();
-    if (across >= 1.2 && qAbs(across - down) < 0.01) {
-        placement->scale = across;
-        return;
+    // An app that knows no fractions draws at the next whole number.
+    for (const qreal scale : {window.scale, std::ceil(window.scale)}) {
+        // Rounded on both sides, so never exactly that size.
+        if (qAbs(box.width() - size.width() * scale) <= 2 * scale && qAbs(box.height() - size.height() * scale) <= 2 * scale) {
+            placement->scale = scale;
+            return;
+        }
     }
     placement->origin += QPointF(wider / 2.0, taller / 2.0);
 }
@@ -767,6 +777,9 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
     std::vector<Node> nodes;
     std::deque<Asked> asked;
     std::deque<QPair<Node, bool>> todo;
+    // Another program can draw a part of the window, a web page for one, and its
+    // paths may be the same as the app's own.
+    const auto cached = [&](const Ref &ref) { return ref.bus == placement.frame.bus ? cache.constFind(ref.path) : cache.cend(); };
     // What was asked here; the rest waits, so that a slow app is noticed in time.
     int waiting = 0;
     auto send = [&](Asked &&question) {
@@ -793,7 +806,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
             enter(index, rowsOnShow(node));
             return;
         }
-        const auto known = cache.constFind(node.ref.path);
+        const auto known = cached(node.ref);
         if (known != cache.cend() && known->contents.size() == known->children) {
             QList<Ref> children;
             for (const auto &[position, path] : known->contents)
@@ -818,7 +831,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
             std::tie(next.node, next.boxOnly) = todo.front();
             todo.pop_front();
             Node &node = next.node;
-            const auto known = cache.constFind(node.ref.path);
+            const auto known = cached(node.ref);
             if (known != cache.cend()) {
                 node.role = known->role;
                 node.states = known->states;
@@ -870,7 +883,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
             node.box.translate(-node.around.error);
         }
         const bool outside = !node.box.isEmpty() && node.shown().isEmpty();
-        const auto known = cache.constFind(node.ref.path);
+        const auto known = cached(node.ref);
         if (known == cache.cend()) {
             if (current.boxOnly) {
                 if (!outside)
@@ -1124,9 +1137,12 @@ void Accessibility::Private::describe(const QList<Node *> &nodes) {
             node.name = clean(attributes.value("placeholder-text", attributes.value("placeholder")), longestName);
         if (node.role == ComboBox)
             node.value = clean(attributes.value("valuetext"), longestValue);
-        node.password = node.password || namesPassword(attributes) || namesPassword(node.name);
-        // Without its attributes nobody knows whether this may be read.
-        if (!node.password && node.value.isEmpty() && !ranOut(reply))
+        node.password = node.password || namesPassword(attributes) || namesPassword(node.name)
+            || (Labels::saysPassword(node.name) && !Labels::saysSearch(node.name));
+        // Without its attributes nobody knows whether this may be read, unless
+        // the app has none for anything.
+        const bool told = holds(reply, "a{ss}") || reply.errorName() == "org.freedesktop.DBus.Error.UnknownMethod";
+        if (!node.password && node.value.isEmpty() && told)
             question.text.push_back(call(node.ref, textInterface, "GetText", {0, longestValue + 1}));
     }
     for (const Question &question : questions) {
@@ -1381,16 +1397,44 @@ Element Accessibility::at(const QPoint &point, const Window &window, int budget)
     return element;
 }
 
+namespace {
+
+const QStringList restart{"--user", "restart", "at-spi-dbus-bus.service"};
+
+// What went wrong with it, or an empty text.
+QString outcome(QProcess &systemctl, bool ended) {
+    if (ended && systemctl.exitStatus() == QProcess::NormalExit && systemctl.exitCode() == 0) {
+        ++repairs;
+        return {};
+    }
+    const QString reason = QString::fromLocal8Bit(systemctl.readAllStandardError()).simplified();
+    return reason.isEmpty() ? Accessibility::tr("The part of your desktop that tells buttons and text apart could not be restarted.")
+                            : Accessibility::tr("The part of your desktop that tells buttons and text apart could not be restarted: %1").arg(reason);
+}
+
+} // namespace
+
+void Accessibility::repair(QObject *asker, std::function<void(const QString &)> done) {
+    auto *systemctl = new QProcess(asker);
+    QObject::connect(systemctl, &QProcess::finished, asker, [systemctl, done] {
+        systemctl->deleteLater();
+        done(outcome(*systemctl, true));
+    });
+    QObject::connect(systemctl, &QProcess::errorOccurred, asker, [systemctl, done](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;
+        systemctl->deleteLater();
+        done(outcome(*systemctl, false));
+    });
+    QTimer::singleShot(5000, systemctl, &QProcess::kill);
+    systemctl->start("systemctl", restart);
+}
+
 bool Accessibility::repair(QString *error) {
     QProcess systemctl;
-    systemctl.start("systemctl", {"--user", "restart", "at-spi-dbus-bus.service"});
-    const bool done = systemctl.waitForFinished(5000) && systemctl.exitStatus() == QProcess::NormalExit && systemctl.exitCode() == 0;
-    if (!done && error) {
-        const QString reason = QString::fromLocal8Bit(systemctl.readAllStandardError()).simplified();
-        *error = reason.isEmpty() ? tr("The part of your desktop that tells buttons and text apart could not be restarted.")
-                                  : tr("The part of your desktop that tells buttons and text apart could not be restarted: %1").arg(reason);
-    }
-    if (done)
-        ++repairs;
-    return done;
+    systemctl.start("systemctl", restart);
+    const QString trouble = outcome(systemctl, systemctl.waitForFinished(5000));
+    if (error)
+        *error = trouble;
+    return trouble.isEmpty();
 }

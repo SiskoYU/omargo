@@ -36,6 +36,7 @@ struct Window {
     QRect geometry;
     QString workspace;
     int monitor = -1;
+    qreal scale = 1; // Of that monitor.
     bool focused = false;
     bool floating = false;
     bool fullscreen = false;
@@ -92,8 +93,6 @@ struct Observation {
     QList<Element> elements;
     // Nothing was left out of that list for want of time or room.
     bool complete = false;
-    // Why there are no elements, when that is worth saying.
-    QString elementsNote;
     // The accessibility bus is down, which the user can have repaired.
     bool accessibilityBroken = false;
     // Whether anything looks different from the time before.

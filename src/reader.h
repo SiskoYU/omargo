@@ -20,7 +20,7 @@ public:
     // Of a larger picture only the middle is read.
     void read(const QImage &picture, std::function<void(const QString &)> done, int budget = 700, const QSize &most = {800, 300});
     // The same for a whole dialog, which takes longer.
-    void readDialog(const QImage &picture, std::function<void(const QString &)> done) { read(picture, std::move(done), 1500, {2400, 1000}); }
+    void readDialog(const QImage &picture, std::function<void(const QString &)> done);
 
 private:
     void askLanguages();

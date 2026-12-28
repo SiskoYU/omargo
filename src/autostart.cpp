@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 
@@ -10,7 +11,12 @@ Autostart::Autostart(const QString &directory)
     : m_file((directory.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/autostart" : directory)
              + "/omargo.desktop") {}
 
-bool Autostart::enabled() const { return QFile::exists(m_file); }
+bool Autostart::enabled() const {
+    // Other programs that list what starts at login switch it off in the file.
+    static const QRegularExpression hidden("^Hidden\\s*=\\s*true\\s*$", QRegularExpression::MultilineOption);
+    QFile file(m_file);
+    return file.open(QIODevice::ReadOnly) && !hidden.match(QString::fromUtf8(file.readAll())).hasMatch();
+}
 
 bool Autostart::set(bool enabled, QString *error) const {
     if (enabled == this->enabled())

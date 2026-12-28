@@ -4,6 +4,7 @@
 #include <QList>
 #include <QString>
 
+#include <functional>
 #include <memory>
 
 #include "types.h"
@@ -47,6 +48,9 @@ public:
     Element at(const QPoint &point, const Window &window, int budget = 120);
 
     // Restarts the user's accessibility bus service. Only on the user's say-so.
+    // That takes a moment, so done hears later how it went, with an empty text
+    // when it worked, and not at all when asker is gone by then.
+    static void repair(QObject *asker, std::function<void(const QString &error)> done);
     static bool repair(QString *error = nullptr);
 
 private:
