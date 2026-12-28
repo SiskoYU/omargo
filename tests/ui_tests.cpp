@@ -497,14 +497,20 @@ private slots:
         Ui::type(ui.panel(), "why");
         QCOMPARE(ui.text("field"), QString("why"));
 
-        // The marks go when they are asked to.
+        // The marks go when they are asked to, also after coming back to them.
         ui.taken();
         QVERIFY(!ui.shows("clearMarks"));
-        ui.set("marks", QVariantList{mark("box", QRect(10, 10, 50, 50), "Here")});
-        QTRY_VERIFY(ui.shows("clearMarks"));
-        QTest::qWait(200);
-        Ui::click(ui.find("clearMarks"));
-        QCOMPARE(ui.taken(), QStringList{"clearMarks"});
+        ui.set("marks", QVariantList{mark("box", QRect(10, 600, 50, 50), "Here")});
+        for (const QString state : {"done", "ready"}) {
+            QVERIFY(ui.open(state));
+            QTRY_VERIFY(ui.shows("clearMarks"));
+            QTest::qWait(200);
+            Ui::click(ui.find("clearMarks"));
+            QCOMPARE(ui.taken(), QStringList{"clearMarks"});
+            ui.assistant.hide();
+            QVERIFY(ui.overlay("left")->isVisible());
+            ui.taken();
+        }
     }
 
     // Links as [words](address), and a picture that is one still as !(address).
@@ -587,6 +593,24 @@ private slots:
         QCOMPARE(scrolled(), was);
         // Everything still fits in the window it is drawn in.
         QTRY_COMPARE(ui.find("box")->height(), std::min(ui.find("box")->height(), qreal(ui.panel()->height())));
+    }
+
+    void thePanelFitsASmallMonitor() {
+        Ui ui;
+        ui.panel()->resize(344, 400);
+        ui.set("answer", QString("A line of the answer.\n\n").repeated(200));
+        ui.set("marks", QVariantList{mark("box", QRect(10, 600, 50, 50), "Here")});
+        QVERIFY(ui.open("done"));
+        ui.find("field")->setProperty("text", "one\ntwo\nthree\nfour\nfive\nsix");
+        QTRY_VERIFY(ui.find("answerView")->height() < 200);
+        QTRY_VERIFY(ui.find("box")->height() <= 400);
+        QVERIFY(ui.find("answerView")->height() > 50);
+        const QQuickItem *foot = ui.find("ai");
+        QVERIFY(foot->mapToScene(QPointF(0, foot->height())).y() < 400);
+        // Out of the way it is narrower, never wider than the panel.
+        ui.assistant.become("acting");
+        QVERIFY(ui.panel()->property("slim").toBool());
+        QCOMPARE(ui.panel()->property("boxTarget").toRectF().width(), 344.);
     }
 
     void anAnswerFetchesNothing() {
@@ -702,6 +726,44 @@ private slots:
         QCOMPARE(asked, QByteArray("j/layers"));
     }
 
+    void whereItWasIsNotWhereItIs() {
+        QTemporaryDir hyprland;
+        QLocalServer server;
+        QVERIFY(server.listen(hyprland.filePath(".socket.sock")));
+        QList<QLocalSocket *> asked;
+        connect(&server, &QLocalServer::newConnection, &server, [&] {
+            QLocalSocket *client = server.nextPendingConnection();
+            connect(client, &QLocalSocket::readyRead, client, [&, client] {
+                client->readAll();
+                asked << client;
+            });
+        });
+        const auto answer = [&](QLocalSocket *client, int y) {
+            const QJsonObject layer{{"namespace", "omargo-panel"}, {"pid", QCoreApplication::applicationPid()}, {"x", 680}, {"y", y}};
+            const QJsonObject levels{{"3", QJsonArray{layer}}};
+            client->write(QJsonDocument(QJsonObject{{"left", QJsonObject{{"levels", levels}}}}).toJson());
+            client->flush();
+            QSignalSpy gone(client, &QLocalSocket::disconnected);
+            client->disconnectFromServer();
+            QVERIFY(!gone.isEmpty() || gone.wait());
+        };
+        PanelWindow place(hyprland.path());
+        QQuickWindow window;
+        window.setScreen(QGuiApplication::screens().first());
+        window.resize(560, 700);
+        place.locate(&window, "omargo-panel", 10);
+        QTRY_COMPARE(asked.size(), 1);
+        // It moves down to make room, and only then hears where it was.
+        place.locate(&window, "omargo-panel", 10, true);
+        QTRY_COMPARE(asked.size(), 2);
+        QCOMPARE(place.position(), QPoint(680, 370));
+        QSignalSpy moved(&place, &PanelWindow::positionChanged);
+        answer(asked[0], 42);
+        answer(asked[1], 365);
+        QTRY_COMPARE(place.position(), QPoint(680, 365));
+        QCOMPARE(moved.size(), 1);
+    }
+
     void itFollowsTheMonitor() {
         Ui ui;
         ui.set("screen", "left");
@@ -754,6 +816,33 @@ private slots:
         QCOMPARE(item(right->contentItem(), "ring")->position(), QPointF(30 - 11.5, 40 - 11.5));
         ui.set("marks", QVariantList());
         QVERIFY(!right->isVisible());
+    }
+
+    void marksThatWereThereStayAsTheyAre() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left");
+        const QVariantMap one = mark("circle", QRect(500, 400, 40, 30), "There"), two = mark("box", QRect(900, 700, 40, 30), "And there");
+        const auto first = [&] { return item(left->contentItem(), "ring"); };
+        ui.set("marks", QVariantList{one});
+        QTRY_VERIFY(first() && first()->scale() > 1);
+        // The monitor changes while the ring closes in: it still gets there.
+        left->resize(1921, 1080);
+        QTRY_COMPARE(first()->scale(), 1.);
+        QTRY_COMPARE(first()->parentItem()->opacity(), 1.);
+
+        ui.set("marks", QVariantList{one, two});
+        QTRY_VERIFY(first() && first()->parentItem()->opacity() > 0);
+        QCOMPARE(first()->scale(), 1.);
+        QCOMPARE(first()->parentItem()->opacity(), 1.);
+        // The new one does come in.
+        const auto *repeated = first()->parentItem()->parentItem();
+        QList<QQuickItem *> rings;
+        walk(repeated, [&](QQuickItem *ring) {
+            if (ring->objectName() == "ring")
+                rings << ring;
+        });
+        QCOMPARE(rings.size(), 2);
+        QVERIFY(rings[1]->scale() > 1);
     }
 
     void labelsKeepToTheScreenAndApart() {
@@ -1084,6 +1173,12 @@ private slots:
         QVERIFY(!panel->property("low").toBool());
         mark(screen.y() + 60);
         QVERIFY(panel->property("low").toBool() && panel->isVisible());
+        ui.fakes.assistant.become("hidden");
+        ui.fakes.assistant.become("thinking");
+        QVERIFY(!panel->property("low").toBool());
+        // A note has a place and no size.
+        ui.set("marks", QVariantList{::mark("note", QRect(screen.center().x(), screen.y() + 60, 0, 0), "Look here")});
+        QVERIFY(panel->property("low").toBool());
         QTRY_VERIFY(!ui.fakes.assistant.box.isEmpty());
         QVERIFY2(ui.fakes.assistant.box.y() > screen.center().y(), qPrintable(QString::number(ui.fakes.assistant.box.y())));
         ui.fakes.assistant.become("done");

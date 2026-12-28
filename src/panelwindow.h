@@ -59,7 +59,7 @@ private:
     QRegion m_input;
     bool m_applied = false;
     QPoint m_position;
-    QString m_monitor;
+    int m_asked = 0;
     // Where it was last time on each monitor: right until the answer is in.
     QHash<QString, QPoint> m_known;
 };

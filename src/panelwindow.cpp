@@ -154,11 +154,13 @@ void PanelWindow::setPosition(const QPoint &position) {
 void PanelWindow::locate(QQuickWindow *window, const QString &scope, int margin, bool low) {
     if (!window || !window->screen())
         return;
-    const QString monitor = m_monitor = window->screen()->name();
+    const QString monitor = window->screen()->name();
     const QRect screen = window->screen()->geometry();
     const QString place = monitor + (low ? " low" : "");
     const int y = low ? screen.bottom() + 1 - margin - window->height() : screen.y() + margin;
     setPosition(m_known.value(place, QPoint(screen.x() + (screen.width() - window->width()) / 2, y)));
+    // An answer that comes after the panel went elsewhere is about where it was.
+    const int asked = ++m_asked;
     if (m_hyprland.isEmpty())
         return;
 
@@ -168,8 +170,10 @@ void PanelWindow::locate(QQuickWindow *window, const QString &scope, int margin,
         if (error != QLocalSocket::PeerClosedError)
             socket->deleteLater();
     });
-    connect(socket, &QLocalSocket::disconnected, this, [this, socket, monitor, place, scope] {
+    connect(socket, &QLocalSocket::disconnected, this, [this, socket, monitor, place, scope, asked] {
         socket->deleteLater();
+        if (asked != m_asked)
+            return;
         const QJsonObject levels = QJsonDocument::fromJson(socket->readAll()).object().value(monitor).toObject()
                                        .value("levels").toObject();
         for (const QJsonValue &level : levels) {
@@ -179,8 +183,7 @@ void PanelWindow::locate(QQuickWindow *window, const QString &scope, int margin,
                     continue;
                 const QPoint found(layer.value("x").toInt(), layer.value("y").toInt());
                 m_known.insert(place, found);
-                if (m_monitor == monitor)
-                    setPosition(found);
+                setPosition(found);
                 return;
             }
         }

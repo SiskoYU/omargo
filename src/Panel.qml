@@ -38,8 +38,8 @@ Window {
 
     // While Omargo works on the desktop the panel keeps out of the way.
     readonly property bool slim: (working && !answering || state === "paused") && !adding
-    readonly property int boxWidth: slim ? 460 : width
-    readonly property int boxHeight: content.implicitHeight + 2 * box.border.width
+    readonly property int boxWidth: slim ? Math.min(460, width) : width
+    readonly property int boxHeight: content.height + 2 * box.border.width
     // Where the box is going, not where it is on its way there.
     readonly property rect boxTarget: Qt.rect(Math.round((width - boxWidth) / 2), low ? height - boxHeight : 0, boxWidth, boxHeight)
     readonly property int margin: 10
@@ -105,7 +105,9 @@ Window {
 
     // About where the box is once it says that it is done.
     function dodge() {
-        const covers = low => assistant.marks.some(mark => Marks.overlap(mark, {
+        // A note is only a spot, without a size.
+        const things = assistant.marks.map(mark => ({ x: mark.x, y: mark.y, width: mark.width || 1, height: mark.height || 1 }));
+        const covers = low => things.some(thing => Marks.overlap(thing, {
             x: panelWindow.position.x, y: low ? monitor.virtualY + monitor.height - 220 : monitor.virtualY, width: width, height: 220
         }));
         if (!visible || warming || !monitor || !covers(low) || covers(!low))
@@ -277,6 +279,8 @@ Window {
             id: content
             // As wide as the box will be, so that no line wraps anew on the way.
             width: panel.boxWidth - 2 * box.border.width
+            // On a small monitor the answer gives way, before the bottom is cut off.
+            height: Math.min(implicitHeight, panel.height - 2 * box.border.width)
             anchors.horizontalCenter: parent.horizontalCenter
             y: box.border.width
             spacing: 0
@@ -350,6 +354,7 @@ Window {
                 id: answer
                 objectName: "answerView"
                 Layout.fillWidth: true
+                Layout.fillHeight: true
                 Layout.leftMargin: 44
                 Layout.rightMargin: 8
                 Layout.bottomMargin: 14
@@ -361,10 +366,13 @@ Window {
             }
 
             PushButton {
+                id: clearing
                 objectName: "clearMarks"
                 Layout.leftMargin: 44
+                Layout.topMargin: head.visible || panel.notice !== "" ? 0 : 14
                 Layout.bottomMargin: 14
-                visible: panel.state === "done" && assistant.marks.length > 0
+                // Marks stay when the panel closes, so also when it is opened again.
+                visible: panel.open && assistant.marks.length > 0
                 sign: "close"
                 text: qsTr("Clear the marks")
                 font.pixelSize: 13
@@ -375,7 +383,7 @@ Window {
                 Layout.fillWidth: true
                 implicitHeight: 1
                 visible: entry.visible && panel.state !== "listening" && panel.state !== "transcribing"
-                         && (panel.state !== "ready" || panel.notice !== "")
+                         && (panel.state !== "ready" || panel.notice !== "" || clearing.visible)
                 color: Look.line
             }
 
