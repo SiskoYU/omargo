@@ -86,33 +86,62 @@ bool PanelWindow::eventFilter(QObject *watched, QEvent *event) {
     return QObject::eventFilter(watched, event);
 }
 
-void PanelWindow::dress(QQuickTextDocument *answer, const QColor &link) const {
-    QTextDocument *document = answer ? answer->textDocument() : nullptr;
+void PanelWindow::write(QQuickTextDocument *page, const QString &answer, const QColor &link) const {
+    QTextDocument *document = page ? page->textDocument() : nullptr;
     if (!document)
         return;
+    // Lists a little in from the edge instead of a lot.
     if (document->indentWidth() != 22)
         document->setIndentWidth(22);
+    // Laid out only at the end, or each picture would be read before it is gone.
+    QTextCursor whole(document);
+    whole.beginEditBlock();
+    document->setMarkdown(answer, QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub) | QTextDocument::MarkdownNoHTML);
+    // The space Qt puts around a paragraph, but not around a heading.
+    const int room = document->defaultFont().pointSize() * 2 / 3;
     // Changing the text while walking through it would upset the walk.
-    QList<QPair<QTextCursor, QTextCharFormat>> changes;
+    QList<QPair<QTextCursor, QTextCharFormat>> changes, pictures;
     for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        QTextBlockFormat shape = block.blockFormat();
+        const bool heading = shape.headingLevel() > 0;
+        if (heading) {
+            shape.clearProperty(QTextFormat::HeadingLevel);
+            shape.setTopMargin(room);
+            shape.setBottomMargin(room);
+            QTextCursor(block).setBlockFormat(shape);
+        }
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const QTextFragment piece = it.fragment();
             const QTextCharFormat format = piece.charFormat();
-            QTextCharFormat change;
-            if (format.isAnchor() && format.foreground().color() != link)
-                change.setForeground(link);
-            if (format.fontWeight() > QFont::DemiBold)
-                change.setFontWeight(QFont::DemiBold);
-            if (change.isEmpty())
-                continue;
             QTextCursor cursor(document);
             cursor.setPosition(piece.position());
             cursor.setPosition(piece.position() + piece.length(), QTextCursor::KeepAnchor);
-            changes.append({cursor, change});
+            if (format.isImageFormat()) {
+                pictures.append({cursor, format});
+                continue;
+            }
+            QTextCharFormat wanted = format;
+            wanted.clearProperty(QTextFormat::FontSizeAdjustment);
+            if (format.isAnchor())
+                wanted.setForeground(link);
+            // Bold no heavier than the rest of the panel has it. Code has a
+            // weight of its own.
+            if (format.fontWeight() > QFont::DemiBold || (heading && !format.fontFixedPitch()))
+                wanted.setFontWeight(QFont::DemiBold);
+            if (wanted != format)
+                changes.append({cursor, wanted});
         }
     }
-    for (auto &[cursor, change] : changes)
-        cursor.mergeCharFormat(change);
+    for (auto &[cursor, wanted] : changes)
+        cursor.setCharFormat(wanted);
+    for (auto &[cursor, format] : pictures) {
+        QTextCharFormat address;
+        address.setAnchor(true);
+        address.setAnchorHref(format.toImageFormat().name());
+        address.setForeground(link);
+        cursor.insertText(format.stringProperty(QTextFormat::ImageAltText), address);
+    }
+    whole.endEditBlock();
 }
 
 void PanelWindow::setPosition(const QPoint &position) {

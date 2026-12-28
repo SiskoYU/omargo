@@ -15,11 +15,13 @@
 #include <QQmlComponent>
 #include <QQuickItem>
 #include <QQuickStyle>
+#include <QQuickTextDocument>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QTcpServer>
 #include <QTemporaryDir>
+#include <QTextBlock>
 #include <QtTest>
 #include <cmath>
 
@@ -455,6 +457,69 @@ private slots:
         QCOMPARE(ui.taken(), QStringList{"clearMarks"});
     }
 
+    // Links as [words](address), and a picture that is one still as !(address).
+    void whatAnAnswerShows_data() {
+        QTest::addColumn<QString>("answer");
+        QTest::addColumn<QString>("shown");
+        const QString picture = "file:///nowhere/x.png", tag = "<img src=\"" + picture + "\">", link = "[x](" + picture + ")";
+        QTest::newRow("a tag") << "Fill in <name> and press <Enter>." << "Fill in <name> and press <Enter>.";
+        QTest::newRow("a tag after a backslash") << "Fill in \\<name> and press Enter.\n\nThen click Save." << "Fill in <name> and press Enter.\nThen click Save.";
+        QTest::newRow("a list after it") << "Press \\<Tab>, then \\<Enter>.\n\n1. One\n2. Two" << "Press <Tab>, then <Enter>.\nOne\nTwo";
+        QTest::newRow("tags that mean something") << "<h1>Big</h1> <b>x</b> <a href=\"https://example.org\">y</a><br>z"
+                                                  << "<h1>Big</h1> <b>x</b> <a href=\"https://example.org\">y</a><br>z";
+        QTest::newRow("a comment") << "a <!-- b --> c" << "a <!-- b --> c";
+        QTest::newRow("a picture as a tag") << "a " + tag + " b" << "a " + tag + " b";
+        QTest::newRow("after a backslash") << "a \\<img src=\"" + picture + "\"/> b" << "a <img src=\"" + picture + "\"/> b";
+        QTest::newRow("two ticks and one") << "a ``" + tag + "` b" << "a ``" + tag + "` b";
+        QTest::newRow("escaped ticks") << "a \\`" + tag + "\\` b" << "a `" + tag + "` b";
+        QTest::newRow("a picture") << "a !" + link + " b" << "a " + link + " b";
+        QTest::newRow("by a name") << "a ![x][it] ![it] b\n\n[it]: " + picture << "a " + link + " [it](" + picture + ") b";
+        QTest::newRow("in a link") << "[!" + link + "](https://example.org)" << link;
+        QTest::newRow("in a table") << "| a | b |\n|---|---|\n| !" + link + " | c |" << "\na\nb\n" + link + "\nc\n";
+        QTest::newRow("a tick in what looks like a fence") << "```a`\n\n!" + link + "\n\n# Big\n\nb" << "```a`\n" + link + "\nBig\nb";
+        QTest::newRow("a fence in a list") << "- ```\n  a\n\n!" + link << "a\n\n" + link;
+        QTest::newRow("a tick over lines") << "`a\n!" + link + "\nb` c" << "a !" + link + " b c";
+        QTest::newRow("code") << "```\n# a <b>\n!" + link + "\n```\n\nb `<i>` c" << "# a <b>\n!" + link + "\nb <i> c";
+        QTest::newRow("headings") << "# One\ntwo\n\n### Three ###\n\nFour\n===\n\n> # Five" << "One\ntwo\nThree\nFour\nFive";
+        QTest::newRow("links") << "[here](https://example.org/a) and https://example.org/b" << "[here](https://example.org/a) and [https://example.org/b](https://example.org/b)";
+    }
+    void whatAnAnswerShows() {
+        QFETCH(QString, answer);
+        QFETCH(QString, shown);
+        Ui ui;
+        ui.set("answer", answer);
+        QVERIFY(ui.open("done"));
+        const QTextDocument *document = ui.find("answer")->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        QStringList lines;
+        for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+            QString line;
+            // One size for all of it: a heading is a bold line.
+            QCOMPARE(block.blockFormat().headingLevel(), 0);
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextCharFormat format = it.fragment().charFormat();
+                QCOMPARE(format.intProperty(QTextFormat::FontSizeAdjustment), 0);
+                QVERIFY(format.fontWeight() <= QFont::DemiBold);
+                line += format.isImageFormat() ? "!(" + format.toImageFormat().name() + ")"
+                    : format.isAnchor() ? "[" + it.fragment().text() + "](" + format.anchorHref() + ")" : it.fragment().text();
+            }
+            lines << line;
+        }
+        QCOMPARE(lines.join('\n'), shown);
+        // A picture that was looked for has left a complaint by now, see cleanup().
+    }
+
+    void aHeadingLooksLikeABoldLine() {
+        Ui ui;
+        QVERIFY(ui.open("done"));
+        const auto html = [&](const QString &answer) {
+            ui.set("answer", answer);
+            return ui.find("answer")->property("textDocument").value<QQuickTextDocument *>()->textDocument()->toHtml();
+        };
+        const QString bold = html("**The `foo` of [it](https://example.org)**\n\nText");
+        QVERIFY(bold.contains("font-weight:600"));
+        QCOMPARE(html("## The `foo` of [it](https://example.org)\n\nText"), bold);
+    }
+
     void aLongAnswerScrolls() {
         Ui ui;
         ui.set("answer", QString("A line of the answer.\n\n").repeated(200));
@@ -464,7 +529,12 @@ private slots:
         QVERIFY(view->height() <= ui.panel()->screen()->geometry().height() * .4 + 1);
         QTRY_VERIFY(ui.find("field")->hasActiveFocus());
         QTest::keyClick(ui.panel(), Qt::Key_PageDown);
-        QVERIFY(view->property("contentY").toReal() > 100);
+        const auto scrolled = [&] { return -ui.find("answer")->mapToItem(view, QPointF()).y(); };
+        QVERIFY(scrolled() > 100);
+        // More of it coming in leaves the reader where he was.
+        const qreal was = scrolled();
+        ui.set("answer", ui.assistant.answer + "And one more.");
+        QCOMPARE(scrolled(), was);
         // Everything still fits in the window it is drawn in.
         QTRY_COMPARE(ui.find("box")->height(), std::min(ui.find("box")->height(), qreal(ui.panel()->height())));
     }
