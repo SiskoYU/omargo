@@ -252,13 +252,19 @@ Asked askedFor(const QString &said) {
 QString Instant::named(const QString &request) { return askedFor(plainRequest(request)).name; }
 
 QString Instant::pressed(const QString &request) {
-    static const QRegularExpression form("^(?:(press|push|hit|druk(?: even)?(?: op)?)|(?:click|tap)(?: on)?|(?:klik|tik)(?: even)?(?: op)?) (?:the |de |het )?(?:button |link |knop )?"
+    static const QRegularExpression form("^(?:(press|hit|druk(?: even)? op)|(?:click|tap)(?: on)?|klik(?: even)?(?: op)?|tik(?: even)? op) (?:the |de |het )?(?:button |link |knop )?"
                                          "[\"'“‘]?(.+?)[\"'”’]?(?: button| link| knop)?$",
                                          QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression keys("^(.|.*\\+.*|f\\d+|enter|return|esc|escape|tab|space|spatie|spatiebalk|backspace|delete|del|insert|home|end"
                                          "|pause|print|caps ?lock|page ?(up|down)|(arrow |pijl(tje)? )?(up|down|left|right|omhoog|omlaag|links|rechts)( arrow)?"
                                          "|(ctrl|control|alt|shift|super)\\b.*)$",
                                          QRegularExpression::CaseInsensitiveOption);
+    // "The first link" says where it is, not what it is called.
+    static const QRegularExpression place("\\b(first|second|third|last|left|right|top|bottom|upper|lower|other|eerste|tweede|derde|laatste|linker|rechter|bovenste"
+                                          "|onderste|andere) (button|link|knop)\\b",
+                                          QRegularExpression::CaseInsensitiveOption);
+    if (place.match(request).hasMatch())
+        return {};
     const auto match = form.match(plainRequest(request));
     const QString name = match.captured(2);
     return match.capturedLength(1) > 0 && keys.match(name).hasMatch() ? QString() : name;

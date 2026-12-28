@@ -6,9 +6,10 @@ namespace {
 
 QString suffixOf(const QString &name) {
     // A dot or a space at the end is dropped by some programs, a quote or a
-    // comma belongs to the sentence around it.
+    // comma belongs to the sentence around it. With a ~ it is an old copy, which
+    // opens as a text.
     QString file = name.section('/', -1).trimmed().toLower();
-    while (!file.isEmpty() && !file.back().isLetterOrNumber())
+    while (!file.isEmpty() && !file.back().isLetterOrNumber() && file.back() != '~')
         file.chop(1);
     return file.contains('.') ? file.section('.', -1) : QString();
 }

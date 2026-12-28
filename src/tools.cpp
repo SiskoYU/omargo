@@ -335,6 +335,8 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
                     part.amount = 1;
                     part.element = 0;
                     part.risk.clear();
+                    // What comes after it is for that next field.
+                    action.element = 0;
                 } else {
                     part.text = piece;
                 }

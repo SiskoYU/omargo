@@ -45,20 +45,23 @@ qsizetype closingQuote(const QString &text, qsizetype i) {
     return end < 0 ? text.size() : end;
 }
 
+constexpr qsizetype longestLine = 20000;
+
 // The matching end of a "(", a "{" or a quote that was just passed, or the end
-// of the text.
-qsizetype closing(const QString &text, qsizetype i, QChar end = ')') {
+// of the text. Between double quotes an apostrophe is only that, and in ${…} a
+// bracket is.
+qsizetype closing(const QString &text, qsizetype i, QChar end = ')', bool quoted = false) {
     for (; i < text.size() && text[i] != end; ++i) {
         const QChar c = text[i];
         if (c == '\\')
             ++i;
-        else if (c == '\'' && end != '"')
+        else if (c == '\'' && end != '"' && !quoted)
             i = closingQuote(text, i + 1);
         else if (c == '"')
             i = closing(text, i + 1, c);
         else if (c == '$' && i + 1 < text.size() && text[i + 1] == '{')
-            i = closing(text, i + 2, '}');
-        else if (c == '(' && (end != '"' || text[i - 1] == '$'))
+            i = closing(text, i + 2, '}', quoted || end == '"');
+        else if (c == '(' && (end == ')' || text[i - 1] == '$'))
             i = closing(text, i + 1);
     }
     return qMin(i, text.size());
@@ -66,7 +69,7 @@ qsizetype closing(const QString &text, qsizetype i, QChar end = ')') {
 
 class Lexer {
 public:
-    explicit Lexer(const QString &text) : m_text(text) {}
+    explicit Lexer(const QString &text, int depth = 0) : m_text(text), m_depth(depth) {}
 
     Line read() {
         while (m_at < m_text.size())
@@ -114,7 +117,9 @@ private:
     void inside(const QString &text) {
         // Where these end depends on a ")" that closes nothing.
         static const QRegularExpression unclear("(^|[\\s;|&(])(#|case\\s)");
-        m_line.history |= unclear.match(text).hasMatch();
+        // In a text, such as "Fix #12", they are only words.
+        static const QRegularExpression fixed("\\\\.|'[^']*'|\"(\\\\.|[^\"\\\\])*\"|<<-?\\s*'?(\\w+)'?\\n[^()]*?\\n\\s*\\2(?=\\n|$)");
+        m_line.history |= unclear.match(QString(text).replace(fixed, "_")).hasMatch();
         m_line.inside << text;
         m_word.expands = true;
         add(expansion);
@@ -128,11 +133,16 @@ private:
             inside(m_text.mid(m_at + 2, end - m_at - 2));
             m_at = end;
         } else if (c == '{') {
-            const qsizetype end = closing(m_text, m_at + 2, '}');
+            const qsizetype end = closing(m_text, m_at + 2, '}', quoted);
             const QString name = m_text.mid(m_at + 2, end - m_at - 2);
-            // ${x:-$(…)}
-            if (name.contains('$') || name.contains('`'))
-                m_line.inside << Lexer(name).read().inside;
+            // ${x:-$(…)}. Refused is what nobody can read: one inside the other
+            // without end, or with an end that depends on which quote counts.
+            if (m_depth > 8 || end >= m_text.size() || (quoted && name.contains('\'') && name.contains('"'))) {
+                inside(QStringLiteral("!!"));
+            } else if (name.contains('$') || name.contains('`')) {
+                for (const QString &code : Lexer(quoted ? QString(name).remove('\'') : name, m_depth + 1).read().inside)
+                    inside(code);
+            }
             variable(name);
             m_at = end;
         } else if (c == '\'' && !quoted) {
@@ -238,8 +248,9 @@ private:
         m_comment = c != '\n' && (m_comment || (c == '#' && !m_inWord));
         if (m_comment && (c == '\\' || c == '\'' || c == '"')) {
             // Nothing opens in a comment. What it says is looked at all the
-            // same: not every shell has them on a typed line.
-            add(c);
+            // same, without its quotes: not every shell has comments on a typed
+            // line.
+            m_inWord = true;
         } else if (c == '\\') {
             if (m_at + 1 >= m_text.size()) {
                 m_line.open = true;
@@ -260,7 +271,7 @@ private:
             m_line.open = m_at >= m_text.size();
         } else if (c == '"') {
             doubleQuotes();
-        } else if (c == '$') {
+        } else if (c == '$' && !(m_comment && next() == '{')) {
             dollar(false);
         } else if (c == '`') {
             backticks();
@@ -321,6 +332,7 @@ private:
     }
 
     const QString m_text;
+    const int m_depth;
     qsizetype m_at = 0;
     Line m_line;
     Command m_command;
@@ -754,7 +766,7 @@ CommandLine::Problem CommandLine::check(const QString &text) {
         hides |= category == QChar::Other_Control && c != '\n';
         line += c.isSpace() && c != '\n' ? QChar(' ') : c;
     }
-    if (line.size() > 20000)
+    if (line.size() > longestLine)
         return Hides;
     if (isForkBomb(line))
         return Destroys;
@@ -770,4 +782,5 @@ CommandLine::Problem CommandLine::check(const QString &text) {
     return problem == None && hides ? Hides : problem;
 }
 
-bool CommandLine::isUnfinished(const QString &text) { return Lexer(text).read().open; }
+// Longer than that isn't typed in a terminal anyway.
+bool CommandLine::isUnfinished(const QString &text) { return text.size() <= longestLine && Lexer(text).read().open; }

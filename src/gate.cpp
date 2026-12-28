@@ -366,6 +366,12 @@ Verdict judgePress(const Step &step) {
     return go(known || readable ? "step" : "unknown");
 }
 
+// "Sam <sam@example.com>" and "Old site (example.com)" name no program.
+bool namesProgram(const QString &label) {
+    static const QRegularExpression address("(@.*|\\.com)\\W+$", QRegularExpression::CaseInsensitiveOption);
+    return isProgramFile(label) && !address.match(label).hasMatch();
+}
+
 Verdict judgeClick(const Step &step) {
     const Action &action = step.action;
     // It only opens a menu.
@@ -378,7 +384,7 @@ Verdict judgeClick(const Step &step) {
     const QString label = !step.element.name.isEmpty() ? step.element.name : !step.seen.isEmpty() ? step.seen : headOf(action.target);
     static const QRegularExpression space("\\s+");
     const QStringList words = label.split(space, Qt::SkipEmptyParts);
-    const bool program = std::any_of(words.begin(), words.end(), isProgramFile);
+    const bool program = std::any_of(words.begin(), words.end(), namesProgram);
     if (action.type == Action::DoubleClick && program && (isFileManager(step.window) || isMail(step.window)))
         return refuse("command", Gate::tr("Omargo doesn't start files as programs"), described(step.element, label, step.window));
     if (isBrowser(step.window) && !words.isEmpty() && std::any_of(words.begin(), words.end(), isPackageFile))
@@ -465,7 +471,7 @@ Verdict judgePressedByKey(const Step &step) {
     // What was read around an earlier click is about something else.
     if (!Labels::isYes(press.element.name))
         press.seen.clear();
-    if (isFileManager(step.window) && isProgramFile(press.element.name))
+    if (isFileManager(step.window) && namesProgram(press.element.name))
         return refuse("command", Gate::tr("Omargo doesn't start files as programs"), described(press.element, press.element.name, step.window));
     const Verdict verdict = judgePress(press);
     return verdict.answer == Gate::Go ? go() : verdict;
@@ -623,15 +629,16 @@ Verdict judgeType(const Step &step) {
             return judgeEnter(step);
         if (focus.isValid() && !isMail(step.window) && !isSearch(focus) && Labels::saysMessage(focus.name))
             return ask(Labels::Send, described(focus, focus.name, step.window));
-        // Nobody knows what this is typed in. In a launcher or a question each
-        // line is a word and an Enter, so it is judged like one.
+        // Nobody knows what this is typed in. In a launcher or a question the
+        // first line is a word and an Enter, and then it is gone. What is asked
+        // shows all the lines, as a yes is for all of them.
         if (!focus.isValid()) {
             Step enter = step;
-            const QStringList lines = (step.typed + text).split('\n');
-            for (qsizetype i = 0; i + 1 < lines.size(); ++i) {
-                enter.typed = lines[i];
-                if (const Verdict verdict = judgeEnter(enter); verdict.answer != Gate::Go)
-                    return verdict;
+            enter.typed = (step.typed + text).section('\n', 0, 0);
+            if (Verdict verdict = judgeEnter(enter); verdict.answer != Gate::Go) {
+                if (text.trimmed().contains('\n'))
+                    verdict.detail = Gate::tr("“%1” in %2").arg(shownCommand(text, 3000, 1000), appName(step.window));
+                return verdict;
             }
         }
     }

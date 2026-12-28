@@ -1180,8 +1180,10 @@ QList<QList<Word>> readings(const QString &original) {
     for (const QString &text : QStringList(texts))
         if (text.contains('_') || text.contains('&'))
             texts << QString(text).remove('_').remove('&');
-    // A stroke may be a line between two buttons as well.
-    if (joined.contains('|'))
+    // A stroke may be a line between two buttons as well, and then a new label
+    // starts after it. In "fi|ter" it is a letter.
+    static const QRegularExpression line("\\|(?=\\p{Lu})");
+    if (joined.contains(line))
         texts << QString(joined).replace('|', " | ");
     // "sendButton", as an icon without a label is often called.
     for (const QString &text : QStringList(texts)) {

@@ -314,6 +314,7 @@ struct Assistant::Private : QObject {
             q->hide();
         else
             setKeyboard(false);
+        release();
         QTimer::singleShot(letsGoIn, this, [this, window] {
             const QList<Window> windows = parts.hyprland->windows();
             if (!q->m_wantsKeyboard && (!following || base == "paused") && byAddress(window, windows).isValid() && windows.first().address != window)
@@ -438,7 +439,7 @@ struct Assistant::Private : QObject {
             }
             saw(observation);
             const QString name = before.isEmpty() && said.size() == 1 ? plainName(Instant::pressed(said.first())) : QString();
-            if (const Element *button = name.isEmpty() ? nullptr : onlyOne(name)) {
+            if (const Element *button = name.isEmpty() ? nullptr : onlyOne(name, plainName(said.first()))) {
                 Action click;
                 click.type = Action::Click;
                 click.element = button->id;
@@ -462,17 +463,22 @@ struct Assistant::Private : QObject {
         static const QRegularExpression after("[\\s.:…]+$");
         return name.simplified().remove(after).toCaseFolded();
     }
-    // What can be pressed by that name, when nothing else has it. A list with
-    // gaps doesn't tell.
-    const Element *onlyOne(const QString &name) const {
+    // What can be pressed by that name, when nothing else has it: next to a
+    // button there is often a field that is called the same. A list with gaps
+    // doesn't tell.
+    const Element *onlyOne(const QString &name, const QString &said) const {
         static const QSet<QString> pressable{"button", "toggle button", "link", "checkbox", "radio button", "switch", "tab", "menu item"};
         const Element *found = nullptr;
+        qsizetype length = 0;
         for (const Element &element : seen.elements) {
-            if (!pressable.contains(element.role) || plainName(element.name) != name)
+            const QString called = plainName(element.name);
+            const bool canBePressed = pressable.contains(element.role);
+            // In "click Copy link" the last word may be a part of the name, and
+            // then it isn't about the button that says "Copy".
+            if ((!canBePressed && !element.editable) || called.size() < length || (called != name && !(called.contains(name) && said.contains(called))))
                 continue;
-            if (found)
-                return nullptr;
-            found = &element;
+            found = canBePressed && called.size() > length ? &element : nullptr;
+            length = called.size();
         }
         return found && found->enabled && seen.complete ? found : nullptr;
     }
@@ -1046,7 +1052,7 @@ struct Assistant::Private : QObject {
             finishSteps(QStringLiteral("that window is gone."), false);
             return;
         }
-        if (const Element *meant = seen.element(action.element); types && meant && isElsewhere(*meant, front)) {
+        if (const Element *meant = seen.element(action.element); action.type == Action::Type_ && meant && meant->editable && isElsewhere(*meant, front)) {
             finishSteps(QStringLiteral("something else has the keyboard now. Click the field you mean, and then type."), false);
             return;
         }
@@ -1107,6 +1113,7 @@ struct Assistant::Private : QObject {
             return;
         Action rest = action;
         rest.text = action.text.mid(enter + 1);
+        rest.element = 0;
         action.text.truncate(enter + 1);
         call.steps.insert(call.next + 1, rest);
     }
@@ -1115,6 +1122,12 @@ struct Assistant::Private : QObject {
         parts.eyes->focused(window, within([this](const Element &element) {
             if (!element.isValid() && doubt == Lost && !Gate::isTerminal(keyboard)) {
                 finishSteps(QStringLiteral("this app doesn't say which field has the keyboard now. Click the field you mean, and then type."), false);
+                return;
+            }
+            // Nothing to say, so it is still the field that got a yes.
+            if (!element.isValid() && !approved.isEmpty()) {
+                doubt = Sure;
+                nextStep();
                 return;
             }
             // A yes was for the field that had the keyboard then.
@@ -1713,7 +1726,8 @@ void Assistant::ask(const QString &text) {
         stop();
         return;
     }
-    if (d->call.instant) {
+    // No AI hears of what is added to these.
+    if (d->call.instant || d->call.whole) {
         static const QRegularExpression no("^\\W*(no|nope|nee|never ?mind|forget it|laat maar|toch niet|niet doen)([\\s,]+(thanks|thank you|bedankt|dank je|dank je wel))?\\W*$",
                                            QRegularExpression::CaseInsensitiveOption);
         const QString all = d->said.join('\n') + '\n' + request;

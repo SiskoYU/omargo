@@ -662,6 +662,56 @@ private slots:
         add(CommandLine::None, {"echo ${x:-hello} ${#x} ${x/a/b}", "echo \"${x:-$(date)}\"", "ls # it's here", "echo a#b 'c'", "echo $((1 + $(echo 5)))",
                                 "echo \"it's $(date)\"", "echo \"$(basename \"$PWD\")\""});
     }
+    void readsBracketsAndQuotesAsAShellDoes() {
+        const auto add = [](CommandLine::Problem problem, const QStringList &lines) {
+            for (const QString &line : lines)
+                if (const auto found = CommandLine::check(line); found != problem)
+                    QTest::qFail(qPrintable(QString("%1: %2").arg(line).arg(found)), __FILE__, __LINE__);
+        };
+        // A bracket or an apostrophe there closes nothing and opens nothing.
+        add(CommandLine::Rights, {"echo ${x:-(}; sudo ls", "echo \"${f%(*}\"; sudo ls", "echo \"${x:-it's}\"; sudo ls; echo \"it's\"",
+                                  "echo \"${x:-'$(sudo ls)'}\"", "echo hi # ${\nsudo ls", "echo # ; 's'udo ls", "echo # ; s\\udo ls",
+                                  "echo ${x:-${y:-$(sudo ls)}}"});
+        add(CommandLine::Destroys, {"echo ${x/(/a}; rm -rf ~/x"});
+        // Which quote counts depends on more than can be seen from here.
+        add(CommandLine::Hides, {"echo ${x:-$(case x in x) sudo ls ;; esac)}", "echo \"${x%'\"'}\"; sudo ls", "echo ${x; sudo ls"});
+        add(CommandLine::None, {"git commit -m \"$(echo 'Fix #12')\"", "n=$(grep -cvE '^\\s*(#|$)' app.conf)", "echo \"$(grep -i 'in case of' notes.txt)\"",
+                                "git commit -m \"$(cat <<'EOF'\nFix the login page\n\nCloses #12\nEOF\n)\"", "x=$(sed 's/ #.*//' file)",
+                                "echo \"${f%(*}\"", "echo \"${x:-it's}\""});
+        QString deep = "$(sudo ls)";
+        for (int i = 0; i < 30; ++i)
+            deep = "${x:-" + deep + '}';
+        add(CommandLine::Hides, {"echo " + deep});
+        // Nothing of the line after it belongs to it.
+        Action line;
+        line.type = Action::Type_;
+        line.text = "echo \"${f%(*}\"\n";
+        QCOMPARE(Gate::typedAfter("", line), QString());
+        QElapsedTimer clock;
+        clock.start();
+        QVERIFY(!CommandLine::isUnfinished(QString("${").repeated(30000)));
+        CommandLine::check(QString("${").repeated(9900));
+        QVERIFY2(clock.elapsed() < 200, qPrintable(QString::number(clock.elapsed())));
+    }
+    void aNameWithAnAddressIsNoProgram() {
+        for (const char *name : {"GitHub <noreply@github.com> Your build passed", "sam@example.com, Lunch on Friday", "Weekly news from example.com!"})
+            QVERIFY2(Case(Action::DoubleClick, mail).on("table row", name).judge().answer == Gate::Go, name);
+        QCOMPARE(answerName(press("Return", files).focus("list item", "Old site (example.com)").judge().answer), QString("go"));
+        QCOMPARE(answerName(press("Return", files).focus("list item", "main.py~").judge().answer), QString("go"));
+        QCOMPARE(answerName(press("Return", files).focus("list item", "(payload.sh)").judge().answer), QString("refuse"));
+    }
+    void aListIsNoOrder() {
+        // What it is typed in doesn't say, and only the first line can be for a launcher.
+        const Gate::Verdict list = type("Groceries\nBuy milk\nCall mom\n", window("obsidian", "Notes")).judge();
+        QCOMPARE(answerName(list.answer) + ' ' + list.title + ' ' + list.detail, QString("go  "));
+        const Gate::Verdict two = type("order\nshutdown\n", window("launcher")).judge();
+        QVERIFY2(two.answer == Gate::Ask && two.detail.contains("shutdown"), qPrintable(two.title + ' ' + two.detail));
+    }
+    void aStrokeInAWordIsALetter() {
+        QCOMPARE(int(Labels::topic("Remove fi|ter", Labels::Picture)), int(Labels::None));
+        for (const char *label : {"Cancel|Delete", "De|ete"})
+            QVERIFY2(Labels::topic(label, Labels::Picture) == Labels::Delete, label);
+    }
     void commentsEndWithTheLine() {
         QVERIFY(!CommandLine::isUnfinished("ls # it's here"));
         QVERIFY(CommandLine::isUnfinished("ls 'it"));

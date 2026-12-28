@@ -204,13 +204,14 @@ struct Hands::Worker : QObject {
             break;
         case Action::Key: {
             // For these the user's own shortcuts do the work, with whatever
-            // they show on screen, and only while the key is pressed.
+            // they show on screen, and only while the key is pressed. Which
+            // window has the keyboard makes no difference to them.
             const bool desktops = isDesktopKey(action.keys) && hyprland->available();
             if (desktops)
                 hyprland->evaluate(Hyprland::ownShortcuts(true, keyboards));
             bool known = true;
             for (int i = 0; i < qBound(1, action.amount, 50) && known && !stop; ++i) {
-                if ((i > 0 && !pause(25)) || !reaches(step.window))
+                if ((i > 0 && !pause(25)) || !reaches(desktops ? QString() : step.window))
                     break;
                 known = input->combination(action.keys);
             }
