@@ -40,6 +40,8 @@ public:
     // An /eval with this in it is refused, this many times.
     QByteArray refused;
     int refusals = 0;
+    // The windows there are from when one was first to be left out of a picture.
+    QByteArray afterwards;
 
     FakeHyprland() {
         answers["j/devices"] = R"({"mice":[{"name":"mouse"}],"keyboards":[{"name":"keyboard"}]})";
@@ -68,6 +70,8 @@ public:
                         return;
                     QMutexLocker locker(&lock);
                     asked << question;
+                    if (!afterwards.isEmpty() && question.contains("no_screen_share"))
+                        answers["j/clients"] = std::exchange(afterwards, {});
                     if (question == "j/cursorpos" && silent)
                         socket->write("");
                     else if (question == "j/cursorpos")

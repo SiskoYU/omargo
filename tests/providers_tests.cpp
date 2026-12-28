@@ -241,6 +241,9 @@ private:
             return request.headers.value("authorization").startsWith("Bearer access-")
                     && !withdrawn.contains(request.headers.value("authorization").mid(7))
                 ? Reply{200, json(openAiModels())} : Reply{401, "{}"};
+        // A 402 is no reason to try again, unlike what is wrong with a token.
+        if (path == "/v1/responses")
+            return withdrawn.contains(request.headers.value("authorization").mid(7)) ? Reply{401, "{}"} : Reply{402, "{}"};
         if (path != "/token")
             return {404, "{}"};
         if (request.field("grant_type") == "refresh_token") {
@@ -687,6 +690,26 @@ private slots:
         providers.choose("ollama");
         QVERIFY(!providers.engine(&why));
         QVERIFY(!why.isEmpty());
+    }
+
+    void aSmallCardNextToASilentOneSaysNothing() {
+        Desk desk;
+        FakeServer server([](const Request &) { return Reply{200, "{\"models\": []}"}; });
+        desk.places.ollama = server.address();
+        desk.places.graphicsCards = desk.dir.path() + "/cards";
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        const auto suggests = [&](const char *name) { return providers.find("ollama").value("status").toString().contains(name); };
+        const auto memory = [&](const char *bytes) { return write(desk.places.graphicsCards + "/card0/device/mem_info_vram_total", bytes); };
+        QVERIFY(memory("6442450944") && QDir().mkpath(desk.places.graphicsCards + "/card0-DP-1"));
+        providers.refreshOne("ollama");
+        QTRY_VERIFY(suggests("Qwen3.5-4B") && !suggests("Qwen3.5-9B"));
+        // A processor's own graphics, and an NVIDIA card that doesn't say.
+        QVERIFY(memory("536870912") && QDir().mkpath(desk.places.graphicsCards + "/card1/device"));
+        providers.refreshOne("ollama");
+        QTRY_VERIFY(suggests("Qwen3.5-4B") && suggests("Qwen3.5-9B"));
+        QVERIFY(memory("17179869184"));
+        providers.refreshOne("ollama");
+        QTRY_VERIFY(!suggests("Qwen3.5-4B") && suggests("Qwen3.5-9B"));
     }
 
     void llamaCppIsFoundOnItsOlderPort() {
@@ -1451,6 +1474,35 @@ private slots:
         QCOMPARE(openAi.refreshes, 2);
     }
 
+    void aRequestRenewsATokenThatIsWithdrawn() {
+        Desk desk;
+        FakeOpenAi openAi;
+        desk.places.chatGpt = openAi.places();
+        desk.places.openAi = openAi.server.address() + "/v1";
+        desk.places.engine = {};
+        desk.settings.setProvider("chatgpt");
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.signIn("chatgpt");
+        openAi.agree();
+        QTRY_COMPARE(state(providers, "chatgpt"), "ready");
+        Engine *engine = providers.engine();
+        QVERIFY(engine);
+        QSignalSpy failed(engine, &Engine::failed);
+        engine->setUp("Help.", {});
+        openAi.withdrawn << "access-0";
+        engine->send({"Hello", {}});
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(openAi.refreshes, 1);
+        QCOMPARE(openAi.server.count("/v1/responses"), 2);
+        QCOMPARE(openAi.server.requests.last().headers.value("authorization"), QByteArray("Bearer access-1"));
+        // When a new one is no better, that is said, after one more try.
+        openAi.withdrawn << "access-1" << "access-2";
+        engine->send({"Hello", {}});
+        QTRY_COMPARE(failed.size(), 2);
+        QVERIFY(failed[1][1].toString().contains("sign-in"));
+        QCOMPARE(openAi.server.count("/v1/responses"), 4);
+    }
+
     void chatGptSignedOutWhileTheKeyringWrites() {
         Desk desk;
         FakeOpenAi openAi;
@@ -1557,6 +1609,10 @@ private slots:
         QTRY_COMPARE(finished.size(), 4);
         QCOMPARE(finished[3][1].toBool(), false);
         QCOMPARE(finished[3][2].toString(), "locked");
+        // The button to try it again stays.
+        QCOMPARE(state(providers, "openrouter"), "signin");
+        providers.setKey("openrouter", "not a key");
+        QCOMPARE(state(providers, "openrouter"), "signin");
         desk.secrets.locked = false;
 
         providers.signIn("openrouter");

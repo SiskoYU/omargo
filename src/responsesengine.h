@@ -22,7 +22,9 @@ public:
     };
     // Answers with the key, or with a plan's access token as it is right now, or with why there is none.
     using Token = std::function<void(std::function<void(const QString &token, const QString &error)>)>;
-    ResponsesEngine(const Options &options, Token token, QObject *parent = nullptr);
+    // Hears which access token was turned down, so that the next one is new.
+    using Refused = std::function<void(const QString &token)>;
+    ResponsesEngine(const Options &options, Token token, QObject *parent = nullptr, Refused refused = {});
 
     void reset() override;
 
@@ -43,6 +45,9 @@ private:
 
     Options m_options;
     Token m_token;
+    Refused m_refused;
+    QString m_given;
+    mutable QString m_turnedDown;
     // Tells OpenAI which requests share their beginning, so it needn't read it again.
     QString m_conversation;
     // What the answer consists of, by its place in it.

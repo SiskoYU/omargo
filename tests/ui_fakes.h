@@ -180,6 +180,8 @@ public:
         emit changed();
     }
 
+    // As if none of what is typed is an address.
+    bool keepsAddress = false;
     Q_INVOKABLE void refresh() { calls << "refresh"; }
     Q_INVOKABLE void refreshOne(const QString &id) { calls << "refreshOne " + id; }
     Q_INVOKABLE void choose(const QString &id) {
@@ -196,6 +198,8 @@ public:
     }
     Q_INVOKABLE void setAddress(const QString &id, const QString &address) {
         calls << "setAddress " + id + " " + address;
+        if (keepsAddress)
+            return;
         // The real one tidies up as well.
         change(id, {{"address", address.endsWith('/') ? address.chopped(1) : address}});
     }

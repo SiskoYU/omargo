@@ -448,7 +448,7 @@ struct Assistant::Private : QObject {
                 call.say = tr("Pressing “%1”").arg(Labels::shown(button->name));
                 note = call.say;
                 call.ahead = call.whole = call.open = true;
-                startActing();
+                startWhenFree();
                 return;
             }
             sent = true;
@@ -470,9 +470,13 @@ struct Assistant::Private : QObject {
         static const QSet<QString> pressable{"button", "toggle button", "link", "checkbox", "radio button", "switch", "tab", "menu item"};
         const Element *found = nullptr;
         qsizetype length = 0;
+        const QString whole = said.mid(qMax<qsizetype>(0, said.indexOf(name)));
         for (const Element &element : seen.elements) {
             const QString called = plainName(element.name);
             const bool canBePressed = pressable.contains(element.role);
+            // And "Copy link" may stand for "Copy link address".
+            if (canBePressed && whole != name && called != whole && called.contains(whole))
+                return nullptr;
             // In "click Copy link" the last word may be a part of the name, and
             // then it isn't about the button that says "Copy".
             if ((!canBePressed && !element.editable) || called.size() < length || (called != name && !(called.contains(name) && said.contains(called))))
@@ -480,6 +484,12 @@ struct Assistant::Private : QObject {
             found = canBePressed && called.size() > length ? &element : nullptr;
             length = called.size();
         }
+        // A folder "Archive" is no button, but it may well be what is meant. A
+        // row around a link of the same name is one thing with it.
+        for (const Element &element : seen.elements)
+            if (found && element.id != found->id && element.role != "text" && element.role != "heading"
+                && plainName(element.name) == plainName(found->name) && !element.box.contains(found->box))
+                return nullptr;
         return found && found->enabled && seen.complete ? found : nullptr;
     }
 
@@ -728,7 +738,12 @@ struct Assistant::Private : QObject {
 
     void reply(const QString &id, const Engine::Message &message, bool ok) {
         serving = false;
+        // What came along with it was written for a screen on which this one had
+        // worked: a text meant for a field that wasn't clicked, for one.
+        const QList<Waiting> others = ok ? QList<Waiting>() : std::exchange(queue, {});
         engine->answerTool(id, message, ok);
+        for (const Waiting &other : others)
+            engine->answerTool(other.id, {QStringLiteral("Not done: the call before it went wrong."), {}}, false);
         QTimer::singleShot(0, this, guarded([this] { serve(); }));
     }
 
@@ -832,13 +847,17 @@ struct Assistant::Private : QObject {
         if (!error.isEmpty())
             call.say = error;
         note = arguments.value("note").toString().simplified().left(80);
-        // Whoever is typing to Omargo right now finishes that first.
+        startWhenFree();
+    }
+    QString note;
+
+    // Whoever is typing to Omargo right now finishes that first.
+    void startWhenFree() {
         if (interjecting || !voicePhase.isEmpty())
             held = true;
         else
             startActing();
     }
-    QString note;
 
     void instantly(const Instant::Command &command) {
         if (command.own == "stop") {
@@ -1857,6 +1876,8 @@ void Assistant::confirm(bool yes) {
     if (!d->running || d->base != "confirming")
         return;
     d->countdown.stop();
+    // Whoever had opened the panel to say something has answered this instead.
+    d->interjecting = false;
     const Gate::Verdict asked = d->asked;
     d->set(&Assistant::m_confirmation, QVariantMap(), &Assistant::confirmationChanged);
     d->parts.history->add(yes ? "confirmed" : "declined", asked.title, d->askedIn, d->askedFor);
@@ -1890,7 +1911,8 @@ void Assistant::repair() {
     Accessibility::repair(this, [this](const QString &error) {
         if (error.isEmpty())
             d->set(&Assistant::m_needsRepair, false, &Assistant::needsRepairChanged);
-        else
+        // What was started in the meantime doesn't have to end for it.
+        else if (!d->running)
             d->problem(error, {});
     });
 }

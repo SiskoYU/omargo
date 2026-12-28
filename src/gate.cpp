@@ -366,9 +366,9 @@ Verdict judgePress(const Step &step) {
     return go(known || readable ? "step" : "unknown");
 }
 
-// "Sam <sam@example.com>" and "Old site (example.com)" name no program.
+// "sam@example.com", "Sam <sam@example.sh>" and "Old site (example.com)" name no program.
 bool namesProgram(const QString &label) {
-    static const QRegularExpression address("(@.*|\\.com)\\W+$", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression address("(@[\\w.-]+\\.com\\W*|@[\\w.-]+>\\W*|\\.com\\W+)$", QRegularExpression::CaseInsensitiveOption);
     return isProgramFile(label) && !address.match(label).hasMatch();
 }
 

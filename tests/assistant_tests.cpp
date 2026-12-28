@@ -1134,8 +1134,9 @@ private slots:
         desk.assistant.confirm(false);
         QTRY_COMPARE(desk.ai.answers.size(), 2);
         QCOMPARE(desk.ai.answers[0].id, QString("1"));
-        QVERIFY(!desk.ai.answers[0].ok && desk.ai.answers[1].ok);
-        QCOMPARE(desk.log, QStringList({"key Down", "released"}));
+        // The second was meant for after the first.
+        QVERIFY(!desk.ai.answers[0].ok && !desk.ai.answers[1].ok);
+        QVERIFY(!desk.log.contains("key Down"));
     }
 
     void tryingAgainIsAboutEverythingThatWasSaid() {
@@ -1415,6 +1416,10 @@ private slots:
         QTest::newRow("click the Copy link") << QStringList{"Copy"} << "Copy";
         QTest::newRow("click Copy") << QStringList{"Copy link", "Copy"} << "Copy";
         QTest::newRow("click Shop now") << QStringList{"Shop", "Shop now", "Shop now"} << "";
+        // Which one is meant isn't certain, or it isn't about a name at all.
+        QTest::newRow("click Copy link ") << QStringList{"Copy", "Copy link address"} << "";
+        QTest::newRow("click the link") << QStringList{"Link", "https://example.com"} << "";
+        QTest::newRow("klik op de knop") << QStringList{"Knop", "Vet"} << "";
     }
     void aPressIsForTheWholeName() {
         QFETCH(QStringList, names);
@@ -1441,6 +1446,62 @@ private slots:
         desk.eyes.elements = {Desk::field("Search"), button};
         ASKED(desk, "click on search");
         QVERIFY(!desk.pressed());
+    }
+
+    void aFolderOfTheSameNameMayBeMeant_data() {
+        QTest::addColumn<QString>("role");
+        QTest::addColumn<QString>("other");
+        QTest::addColumn<bool>("asks");
+        for (const char *role : {"list item", "tree item", "combo box", "row"})
+            QTest::newRow(role) << role << "button" << true;
+        QTest::newRow("next to a switch") << "list item" << "switch" << true;
+        QTest::newRow("only a text") << "text" << "button" << false;
+    }
+    void aFolderOfTheSameNameMayBeMeant() {
+        QFETCH(QString, role);
+        QFETCH(QString, other);
+        QFETCH(bool, asks);
+        Desk desk;
+        Element item = Desk::button("Archive", role), button = Desk::button("Archive", other);
+        button.id = 2;
+        button.box.translate(300, 0);
+        desk.eyes.elements = {item, button};
+        desk.assistant.ask("click on Archive");
+        QTRY_VERIFY(!desk.ai.sent.isEmpty() || desk.assistant.state() == "done");
+        QCOMPARE(desk.ai.sent.size(), asks ? 1 : 0);
+        QCOMPARE(desk.pressed(), !asks);
+    }
+
+    void aRowAroundALinkIsOneThing() {
+        Desk desk;
+        Element link = Desk::button("Archive", "link"), row = Desk::button("Archive", "list item");
+        row.id = 2;
+        row.box.adjust(-20, -5, 200, 5);
+        desk.eyes.elements = {link, row};
+        desk.assistant.ask("click on Archive");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.pressed() && desk.ai.sent.isEmpty());
+    }
+
+    void aPressWaitsForWhoIsWriting() {
+        Desk desk;
+        desk.assistant.setPanelBox(QRect(900, 0, 600, 300));
+        desk.eyes.elements = {Desk::button("Save")};
+        desk.eyes.takes = 300;
+        desk.assistant.ask("press Save");
+        QTest::qWait(50);
+        desk.desktop.x = 100;
+        desk.desktop.y = 900;
+        desk.user("mouse");
+        QTRY_VERIFY(!desk.assistant.wantsKeyboard());
+        desk.assistant.toggle();
+        QVERIFY(desk.assistant.wantsKeyboard());
+        QTest::qWait(800);
+        QVERIFY(desk.assistant.wantsKeyboard() && !desk.pressed());
+        // Nothing more to say after all.
+        desk.assistant.toggle();
+        QTRY_VERIFY(desk.pressed());
+        QVERIFY(desk.ai.sent.isEmpty());
     }
 
     void moreIsSaidWhileAButtonIsPressed_data() {
@@ -1524,6 +1585,81 @@ private slots:
         desk.ai.act(R"([{"do":"key","keys":"Up"}])", "4");
         QTRY_COMPARE(desk.ai.answers.size(), 4);
         QVERIFY(desk.log.contains("key Up"));
+    }
+
+    void aSecondCallIsDroppedWhenTheFirstWentWrong_data() {
+        QTest::addColumn<bool>("saysNo");
+        QTest::newRow("the button is gone") << false;
+        QTest::newRow("the user says no") << true;
+    }
+    void aSecondCallIsDroppedWhenTheFirstWentWrong() {
+        QFETCH(bool, saysNo);
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Delete")};
+        desk.eyes.same = saysNo;
+        ASKED(desk, "clean up");
+        desk.ai.act(saysNo ? R"([{"do":"click","element":1}])" : R"([{"do":"click","x":700,"y":200,"target":"Search"}])", "1");
+        desk.ai.act(R"([{"do":"type","text":"hello"},{"do":"key","keys":"ctrl+s"}])", "2");
+        if (saysNo) {
+            QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+            desk.assistant.confirm(false);
+        }
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY(!desk.ai.answers[0].ok && !desk.ai.answers[1].ok);
+        QVERIFY2(!desk.log.contains("typed hello") && !desk.log.contains("key ctrl+s"), qPrintable(desk.log.join(", ")));
+        // The next answer starts afresh.
+        desk.ai.act(R"([{"do":"key","keys":"Down"}])", "3");
+        QTRY_COMPARE(desk.ai.answers.size(), 3);
+        QVERIFY(desk.ai.answers[2].ok);
+    }
+
+    void thePanelOpenedBeforeAQuestionHoldsNothingUp_data() {
+        QTest::addColumn<QString>("what");
+        QTest::newRow("yes") << "yes";
+        QTest::newRow("no") << "no";
+        QTest::newRow("more") << "more";
+    }
+    void thePanelOpenedBeforeAQuestionHoldsNothingUp() {
+        QFETCH(QString, what);
+        Desk desk;
+        desk.reads("Send");
+        desk.eyes.elements = {Desk::button("")};
+        ASKED(desk, "answer that mail");
+        desk.ai.act(R"([{"do":"click","element":1,"target":"Send"}])", "1");
+        QTRY_COMPARE(desk.eyes.inspected, 1);
+        desk.assistant.press(true);
+        desk.assistant.press(false);
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        if (what == "more")
+            desk.assistant.ask("write it in Dutch");
+        else
+            desk.assistant.confirm(what == "yes");
+        // On a busy PC the words aren't always read in time, and then it asks once more.
+        QTRY_VERIFY((what == "yes" ? desk.assistant.confirm(true) : void(), desk.ai.answers.size() == 1));
+        desk.ai.act(R"([{"do":"key","keys":"Down"}])", "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+    }
+
+    void aRepairThatFailsEndsNoTask() {
+        QTemporaryDir bin;
+        QFile stub(bin.path() + "/systemctl");
+        QVERIFY(stub.open(QIODevice::WriteOnly));
+        stub.write("#!/bin/sh\nsleep 0.3\necho no such unit >&2\nexit 1\n");
+        stub.close();
+        stub.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        const QByteArray path = qgetenv("PATH");
+        const auto back = qScopeGuard([path] { qputenv("PATH", path); });
+        qputenv("PATH", bin.path().toUtf8() + ':' + path);
+        Desk desk;
+        desk.assistant.repair();
+        ASKED(desk, "do things");
+        desk.ai.act(R"([{"do":"wait","amount":1200}])");
+        QTest::qWait(900);
+        QVERIFY(desk.assistant.busy());
+        desk.assistant.stop();
+        // By itself it does say what went wrong.
+        desk.assistant.repair();
+        QTRY_COMPARE(desk.assistant.state(), QString("problem"));
     }
 
     void whatWaitedIsOldAfterTakingOver() {

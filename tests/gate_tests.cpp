@@ -678,10 +678,24 @@ private slots:
         add(CommandLine::None, {"git commit -m \"$(echo 'Fix #12')\"", "n=$(grep -cvE '^\\s*(#|$)' app.conf)", "echo \"$(grep -i 'in case of' notes.txt)\"",
                                 "git commit -m \"$(cat <<'EOF'\nFix the login page\n\nCloses #12\nEOF\n)\"", "x=$(sed 's/ #.*//' file)",
                                 "echo \"${f%(*}\"", "echo \"${x:-it's}\""});
+        // An apostrophe in a text between <<EOF and EOF, or in a comment, hides nothing after it.
+        add(CommandLine::Rights, {"cat > n.txt <<'EOF'\nIt's late\nEOF\nsudo ls", "cat <<EOF\nIt's late\nEOF\nsudo ls", "# the $(user's folder)\nsudo ls",
+                                  "git commit -m \"$(cat <<'EOF'\nFix (#12)\nEOF\n)\"; sudo ls", "v=\"${v//[\\\"\\']/}\"; sudo ls"});
+        add(CommandLine::Destroys, {"git commit -m \"$(cat <<'EOF'\nFix the user's page\nEOF\n)\" && git push --force", "# `it's\nrm -rf ~/x",
+                                    "# $('\nrm -rf ~/x", "# $'\nrm -rf ~/x", "# <('\nrm -rf ~/x", "cat <<-EOF > n\n\tdon't\n\tEOF\nrm -rf ~/x"});
+        const auto message = [](const char *text) { return QString("git commit -m \"$(cat <<'EOF'\n%1\nEOF\n)\"").arg(text); };
+        add(CommandLine::None, {message("Fix the page (#12)"), message("- a (see b)\n\nCloses #12"), message("## Summary\n(and bar)"),
+                                message("Prepare in case (a) fails"), "cat > n.txt <<'EOF'\nIt's late\nEOF\nls",
+                                "v=\"${v//[\\\"\\']/}\"", "v=\"${v%%[\\\"\\']*}\""});
         QString deep = "$(sudo ls)";
         for (int i = 0; i < 30; ++i)
             deep = "${x:-" + deep + '}';
         add(CommandLine::Hides, {"echo " + deep});
+        // Nor in what is typed a step later.
+        Action note;
+        note.type = Action::Type_;
+        note.text = "cat > n.txt <<'EOF'\nIt's late\nEOF\n";
+        QCOMPARE(answerName(type("sudo ls\n", window("foot")).typed(Gate::typedAfter("", note)).judge().answer), QString("refuse"));
         // Nothing of the line after it belongs to it.
         Action line;
         line.type = Action::Type_;
@@ -694,8 +708,11 @@ private slots:
         QVERIFY2(clock.elapsed() < 200, qPrintable(QString::number(clock.elapsed())));
     }
     void aNameWithAnAddressIsNoProgram() {
-        for (const char *name : {"GitHub <noreply@github.com> Your build passed", "sam@example.com, Lunch on Friday", "Weekly news from example.com!"})
+        for (const char *name : {"GitHub <noreply@github.com> Your build passed", "sam@example.com, Lunch on Friday", "Weekly news from example.com!",
+                                 "sam@example.com Lunch on Friday", "noreply@github.com", "Sam <sam@example.sh>, Lunch"})
             QVERIFY2(Case(Action::DoubleClick, mail).on("table row", name).judge().answer == Gate::Go, name);
+        for (const char *name : {"invoice@2026.desktop, 4 KB", "invoice@2026.desktop", "invoice.desktop, 4 KB"})
+            QVERIFY2(Case(Action::DoubleClick, mail).on("table row", name).judge().answer == Gate::Refuse, name);
         QCOMPARE(answerName(press("Return", files).focus("list item", "Old site (example.com)").judge().answer), QString("go"));
         QCOMPARE(answerName(press("Return", files).focus("list item", "main.py~").judge().answer), QString("go"));
         QCOMPARE(answerName(press("Return", files).focus("list item", "(payload.sh)").judge().answer), QString("refuse"));

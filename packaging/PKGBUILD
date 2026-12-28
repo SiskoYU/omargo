@@ -34,7 +34,8 @@ build() {
 check() {
   # Away from the desktop it is built on, as in bin/test.
   local away="$(mktemp -d)"
-  env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$away" QT_QPA_PLATFORM=offscreen \
+  env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS \
+    -u QT_QPA_PLATFORMTHEME XDG_RUNTIME_DIR="$away" QT_QPA_PLATFORM=offscreen \
     dbus-run-session -- ctest --test-dir build --output-on-failure --no-tests=error
 }
 

@@ -1,6 +1,7 @@
 #include "responsesengine.h"
 
 #include <QJsonDocument>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QUuid>
 
@@ -15,8 +16,8 @@ bool reasons(const QString &model) {
 
 } // namespace
 
-ResponsesEngine::ResponsesEngine(const Options &options, Token token, QObject *parent)
-    : HttpEngine(options.address, parent), m_options(options), m_token(std::move(token)),
+ResponsesEngine::ResponsesEngine(const Options &options, Token token, QObject *parent, Refused refused)
+    : HttpEngine(options.address, parent), m_options(options), m_token(std::move(token)), m_refused(std::move(refused)),
       m_conversation(QUuid::createUuid().toString(QUuid::WithoutBraces)) {}
 
 void ResponsesEngine::reset() {
@@ -28,7 +29,10 @@ void ResponsesEngine::authorize(std::function<void(const QString &, const QStrin
     const QString missing = m_options.plan ? tr("You're not signed in to ChatGPT. Sign in again in Settings.") : QString();
     if (!m_token)
         return done({}, missing);
-    m_token([done, missing](const QString &token, const QString &error) {
+    m_token([this, guard = QPointer<ResponsesEngine>(this), done, missing](const QString &token, const QString &error) {
+        if (!guard)
+            return;
+        m_given = token;
         done(token, token.isEmpty() && error.isEmpty() ? missing : error);
     });
 }
@@ -180,8 +184,15 @@ HttpEngine::Trouble ResponsesEngine::explain(const ServerError &error) const {
     }
     if (error.code == "subscription_sharing_unsupported_capability")
         return {Problem::Unsupported, tr("%1 can't do this with a ChatGPT plan. Pick another model in Settings.").arg(model())};
-    if (m_options.plan && (error.status == 401 || error.code.startsWith("chatpass_")))
-        return {Problem::SignIn, tr("ChatGPT doesn't accept your sign-in any more. Sign in again in Settings.")};
+    if (m_options.plan && (error.status == 401 || error.code.startsWith("chatpass_"))) {
+        // A new token may do where this one doesn't, without a new sign-in.
+        const bool again = error.status == 401 && m_refused && m_turnedDown != m_given;
+        if (again) {
+            m_turnedDown = m_given;
+            m_refused(m_given);
+        }
+        return {Problem::SignIn, tr("ChatGPT doesn't accept your sign-in any more. Sign in again in Settings."), again};
+    }
     // Without a code this is a policy, of which the region is the usual one.
     if (m_options.plan && error.status == 403)
         return {Problem::Refused, tr("ChatGPT doesn't allow this from your account or your country. Pick another AI in "

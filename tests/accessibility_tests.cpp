@@ -181,6 +181,9 @@ public:
         if (delay)
             QThread::msleep(delay);
         const QVariant answer = this->answer(message, question);
+        // Then QtDBus answers for it, as it does in a real Qt app.
+        if (refused.contains(question) && refused[question].isEmpty())
+            return false;
         if (refused.contains(question))
             bus.send(message.createErrorReply(refused[question], "Not today"));
         else if (answer.isValid())
@@ -351,6 +354,8 @@ private slots:
     void knowsAPasswordInEveryLanguage();
     void readsNoFieldThatWontSayWhatItIs_data();
     void readsNoFieldThatWontSayWhatItIs();
+    void readsWhatOnlyLooksLikeAPassword();
+    void saysWhenItLeftSomethingOut();
     void skipsWhatIsHidden();
     void dropsRepeats();
     void namesRowsByTheirContents();
@@ -578,6 +583,7 @@ void AccessibilityTests::readsNoFieldThatWontSayWhatItIs_data() {
     QTest::newRow("goes wrong") << "org.freedesktop.DBus.Error.Failed" << "";
     // Then none of its fields can say it, and most of them hold no secret.
     QTest::newRow("has no way to say it") << "org.freedesktop.DBus.Error.UnknownMethod" << "Elm Lane";
+    QTest::newRow("is an older Qt app") << "" << "Elm Lane";
 }
 
 void AccessibilityTests::readsNoFieldThatWontSayWhatItIs() {
@@ -590,6 +596,32 @@ void AccessibilityTests::readsNoFieldThatWontSayWhatItIs() {
     const auto elements = m_reader->read(m_window).elements;
     QCOMPARE(elements.size(), 1);
     QCOMPARE(elements[0].value, value);
+}
+
+void AccessibilityTests::readsWhatOnlyLooksLikeAPassword() {
+    int y = 10;
+    for (const char *label : {"Parola chiave", "암호화 방식", "암호화폐"}) {
+        Object field{Entry, QString::fromUtf8(label), QRect(10, y += 40, 300, 30), usual | editable | focusable};
+        field.text = "WPA2";
+        m_app->add(m_frame, field);
+    }
+    const auto elements = m_reader->read(m_window).elements;
+    QCOMPARE(elements.size(), 3);
+    for (const Element &element : elements)
+        QVERIFY2(!element.password && element.value == "WPA2", qPrintable(element.name));
+}
+
+void AccessibilityTests::saysWhenItLeftSomethingOut() {
+    const QString page = m_app->add(m_frame, {Panel, {}, QRect(0, 0, 800, 600)});
+    m_app->add(page, {Button, "Send", QRect(10, 10, 80, 30)});
+    for (int i = 0; i < 1990; ++i)
+        m_app->add(page, {Button, "Far away", QRect(10, 5000 + i * 30, 80, 24)});
+    const auto all = m_reader->read(m_window, 2000);
+    QCOMPARE(names(all.elements), QStringList{"Send"});
+    QVERIFY(all.complete);
+    for (int i = 0; i < 20; ++i)
+        m_app->add(page, {Button, "Send", QRect(10, 100, 80, 30)});
+    QVERIFY(!m_reader->read(m_window, 2000).complete);
 }
 
 void AccessibilityTests::skipsWhatIsHidden() {

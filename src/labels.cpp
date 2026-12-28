@@ -759,7 +759,7 @@ const char *const trashWords =
     "|المهملات|אשפה";
 const char *const searchWords =
     "search|find|filter|query|address|address bar|url|zoek|zoeken|zoekbalk|adres|adresbalk|suche|suchen|adresse|recherche|rechercher|buscar"
-    "|búsqueda|pesquisar|pesquisa|cerca|ricerca|søg|sök|søk|haku|etsi|szukaj|hledat|vyhledat|ara|поиск|искать|пошук|検索|검색"
+    "|búsqueda|pesquisar|pesquisa|cerca|ricerca|parola chiave|søg|sök|søk|haku|etsi|szukaj|hledat|vyhledat|ara|поиск|искать|пошук|検索|검색"
     "|搜索|搜尋|بحث|חיפוש|חפש";
 const char *const messageWords =
     "message|messages|comment|reply|chat|compose|tweet|ask|prompt|whats happening|write a|write something|say something"
@@ -1496,7 +1496,8 @@ bool Labels::saysMessage(const QString &label) {
 
 bool Labels::saysPassword(const QString &label) {
     static const Index index = indexOf(passwordWords);
-    return isAny(index, label, false);
+    // "Encryption" in Korean has the word for a password in it.
+    return isAny(index, QString(label).remove(QStringLiteral("암호화")), false);
 }
 
 bool Labels::saysCode(const QString &label) {

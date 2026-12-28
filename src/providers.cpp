@@ -960,13 +960,21 @@ double Providers::Private::videoMemory() const {
     if (omarchy > 0)
         return omarchy * (1 << 30);
     double most = 0;
+    bool unknown = false;
     const QDir cards(places.graphicsCards);
     for (const QString &card : cards.entryList({"card*"}, QDir::Dirs)) {
+        // "card1-DP-1" is where a screen is plugged in.
+        if (card.contains('-'))
+            continue;
         QFile file(cards.filePath(card + "/device/mem_info_vram_total"));
         if (file.open(QIODevice::ReadOnly))
             most = qMax(most, file.readAll().trimmed().toDouble());
+        else
+            unknown = true;
     }
-    return most;
+    // A processor's own graphics say how little they have, and the NVIDIA card
+    // next to them says nothing.
+    return unknown && most < kLargeCard ? 0 : most;
 }
 
 void Providers::Private::dropModels(Entry &entry) {
@@ -990,7 +998,9 @@ void Providers::Private::saveKey(const QString &id, const QString &key, const st
     if (!secrets)
         return;
     auto refuse = [this, id, told](const QString &why) {
-        finish(id, ++this->entry(id)->round, {"key", why, {}, {}, {}, false});
+        // OpenRouter gives a key to who signs in, so there that is the way to try again.
+        const char *state = id == "openrouter" && !keySaved(id) ? "signin" : "key";
+        finish(id, ++this->entry(id)->round, {state, why, {}, {}, {}, false});
         if (told)
             told(false, why);
     };
@@ -1080,7 +1090,11 @@ Engine *Providers::Private::build(const ProviderPlaces::Recipe &recipe) {
                                        std::function<void(const QString &, const QString &)> done) {
                                        if (login)
                                            login->token(done);
-                                   }, q);
+                                   }, q,
+                                   [login = QPointer<ChatGptLogin>(chatGpt)](const QString &token) {
+                                       if (login)
+                                           login->refused(token);
+                                   });
     if (recipe.provider == "openai")
         return new ResponsesEngine({address, recipe.model, false},
                                    [key = recipe.key](std::function<void(const QString &, const QString &)> done) {

@@ -118,7 +118,7 @@ private:
         // Where these end depends on a ")" that closes nothing.
         static const QRegularExpression unclear("(^|[\\s;|&(])(#|case\\s)");
         // In a text, such as "Fix #12", they are only words.
-        static const QRegularExpression fixed("\\\\.|'[^']*'|\"(\\\\.|[^\"\\\\])*\"|<<-?\\s*'?(\\w+)'?\\n[^()]*?\\n\\s*\\2(?=\\n|$)");
+        static const QRegularExpression fixed("\\\\.|'[^']*'|\"(\\\\.|[^\"\\\\])*\"|<<-?\\s*'?(\\w+)'?\\n([^()]|\\([^()]*\\))*?\\n\\s*\\2(?=\\n|$)");
         m_line.history |= unclear.match(QString(text).replace(fixed, "_")).hasMatch();
         m_line.inside << text;
         m_word.expands = true;
@@ -135,9 +135,11 @@ private:
         } else if (c == '{') {
             const qsizetype end = closing(m_text, m_at + 2, '}', quoted);
             const QString name = m_text.mid(m_at + 2, end - m_at - 2);
+            static const QRegularExpression escaped("\\\\.");
+            const QString bare = QString(name).remove(escaped);
             // ${x:-$(…)}. Refused is what nobody can read: one inside the other
             // without end, or with an end that depends on which quote counts.
-            if (m_depth > 8 || end >= m_text.size() || (quoted && name.contains('\'') && name.contains('"'))) {
+            if (m_depth > 8 || end >= m_text.size() || (quoted && bare.contains('\'') && bare.contains('"'))) {
                 inside(QStringLiteral("!!"));
             } else if (name.contains('$') || name.contains('`')) {
                 for (const QString &code : Lexer(quoted ? QString(name).remove('\'') : name, m_depth + 1).read().inside)
@@ -251,6 +253,10 @@ private:
             // same, without its quotes: not every shell has comments on a typed
             // line.
             m_inWord = true;
+        } else if (m_comment && (c == '`' || ((c == '$' || c == '<' || c == '>') && (next() == '(' || next() == '\'')))) {
+            // The same goes for these: what follows is read as a command of its
+            // own, up to the end of the line.
+            endCommand(false);
         } else if (c == '\\') {
             if (m_at + 1 >= m_text.size()) {
                 m_line.open = true;
@@ -778,7 +784,14 @@ CommandLine::Problem CommandLine::check(const QString &text) {
     if (QString(line).remove(QChar(unknown)).trimmed().isEmpty())
         return None;
     int left = 15000;
-    const Problem problem = checkLine(line, {0, &left});
+    Problem problem = checkLine(line, {0, &left});
+    // What stands between <<EOF and EOF is text: a quote in it opens nothing,
+    // and doesn't hide the commands after it.
+    static const QRegularExpression body("<<-?[ \\t]*['\"\\\\]?(\\w+)[^\\n]*\\n\\K.*?\\n[ \\t]*\\1(?=\\n|$)",
+                                         QRegularExpression::DotMatchesEverythingOption);
+    if ((problem == None || problem == Hides) && line.contains(body))
+        if (const Problem around = checkLine(QString(line).remove(body), {0, &left}); around != None && around != Hides)
+            problem = around;
     return problem == None && hides ? Hides : problem;
 }
 

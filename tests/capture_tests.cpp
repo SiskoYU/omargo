@@ -1,5 +1,6 @@
 // Pictures of the desktop, from a pretend compositor that can misbehave.
 
+#include <QPainter>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -243,6 +244,40 @@ private slots:
         // Nor without knowing which windows there are.
         desktop.answer("j/clients", "");
         QVERIFY(inspectNow(eyes, seen, point).crop.isNull());
+    }
+
+    // A window that closes fades out, and is on no list by then.
+    void aPrivateWindowThatHasJustClosedIsLeftOut() {
+        QImage screen = plain({2000, 1000}, Qt::white);
+        QPainter(&screen).fillRect(1210, 190, 100, 60, Qt::red);
+        FakeCompositor compositor(screen);
+        FakeHyprland desktop;
+        const QByteArray without = desktop.answers["j/clients"];
+        const auto open = [&] {
+            desktop.addWindow(R"({"address":"0x4","stableId":"d","pid":14,"mapped":true,"hidden":false,"at":[1210,690],"size":[100,60],
+                "workspace":{"name":"1"},"monitor":0,"class":"vault","title":"Keys","floating":true,"fullscreen":0,"focusHistoryID":3})");
+        };
+        Hyprland hyprland(desktop.directory.path());
+        Eyes eyes(&hyprland);
+        Eyes::Request request;
+        request.privateApps = QStringList{"vault"};
+        open();
+        {
+            const QMutexLocker locker(&desktop.lock);
+            desktop.afterwards = without;
+        }
+        const Observation seen = lookNow(eyes, request);
+        QVERIFY(seen.isValid());
+        QVERIFY(desktop.afterwards.isEmpty());
+        QCOMPARE(seen.full.pixelColor(1250, 220), QColor(Qt::black));
+        // Before a click as well.
+        desktop.answer("j/clients", without);
+        open();
+        const Observation again = lookNow(eyes, request);
+        QCOMPARE(again.windows.size(), 4);
+        desktop.answer("j/clients", without);
+        const QImage crop = inspectNow(eyes, again, QPoint(1200, 700)).crop;
+        QCOMPARE(crop.pixelColor(crop.rect().center() + QPoint(50, 10)), QColor(Qt::black));
     }
 
     void withoutACurtainThereIsNoPicture() {

@@ -207,9 +207,10 @@ struct Eyes::Camera : QObject {
             shot.error = Eyes::tr("The screen is zoomed in, so Omargo can't tell what is where. Zoom out first.");
             return shot;
         }
-        QList<Window> now = windows;
+        QList<Window> now = windows, gone;
         for (int attempt = 0;; ++attempt) {
-            const QList<Window> hidden = only ? QList<Window>() : privateOnes(now, request.privateApps);
+            // One that has just closed can still be fading out.
+            const QList<Window> there = only ? QList<Window>() : privateOnes(now, request.privateApps), hidden = there + gone;
             bool covered = true;
             {
                 const Curtain curtain(hyprland, hidden);
@@ -223,8 +224,9 @@ struct Eyes::Camera : QObject {
             }
             // One that came up or moved in the meantime isn't covered.
             bool known = true;
-            if (only || (samePlaces(hidden, privateOnes(now = hyprland->windows(hyprland->monitors(), &known), request.privateApps)) && known && covered))
+            if (only || (samePlaces(there, privateOnes(now = hyprland->windows(hyprland->monitors(), &known), request.privateApps)) && known && covered))
                 break;
+            gone = hidden;
             if (attempt == 5) {
                 shot.full = {};
                 shot.error = covered ? Eyes::tr("A private window kept moving, so Omargo didn't look.")
@@ -239,7 +241,7 @@ struct Eyes::Camera : QObject {
         shot.full = shot.full.convertToFormat(QImage::Format_RGB32);
         if (!only) {
             uncover(&shot.full, whole, request.cover, now);
-            mask(&shot.full, whole, now, request.privateApps);
+            mask(&shot.full, whole, now + gone, request.privateApps);
         }
         if (region != whole)
             shot.full = shot.full.copy(pixels(region, whole, shot.full.size()));
@@ -253,12 +255,14 @@ struct Eyes::Camera : QObject {
         // Not having looked is no reason to think that all is well.
         inspection->same = false;
         QImage now = hyprland->zoom() == 1 ? capture.monitor(monitor.name).convertToFormat(QImage::Format_RGB32) : QImage();
-        // A private window may have come up since the last look.
+        // A private window may have come up since the last look, or have closed
+        // a moment ago and still be fading out.
         bool known = false;
         const QList<Window> windows = hyprland->windows(hyprland->monitors(), &known);
         if (now.isNull() || !known)
             return;
         uncover(&now, monitor.geometry, cover, windows);
+        mask(&now, monitor.geometry, seen.windows, privateApps);
         inspection->crop = now.copy(pixels(around(point, cropSize), monitor.geometry, now.size()));
         // The buttons of a dialog are at the bottom of it.
         QRect dialog = QRect(point - QPoint(dialogSize.width() / 2, dialogSize.height() - 60), dialogSize) & monitor.geometry;

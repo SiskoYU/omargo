@@ -1258,6 +1258,8 @@ private slots:
         QTest::newRow("the space bar") << int(Qt::Key_Space) << int(Qt::MetaModifier) << "SUPER + SPACE";
         QTest::newRow("Tab with Shift") << int(Qt::Key_Backtab) << int(Qt::MetaModifier | Qt::ShiftModifier) << "SUPER + SHIFT + TAB";
         QTest::newRow("Enter with the digits") << int(Qt::Key_Enter) << int(Qt::MetaModifier | Qt::KeypadModifier) << "SUPER + KP_ENTER";
+        QTest::newRow("a digit on the keypad") << int(Qt::Key_5) << int(Qt::ControlModifier | Qt::AltModifier | Qt::KeypadModifier) << "CTRL + ALT + KP_5";
+        QTest::newRow("a digit above the letters") << int(Qt::Key_5) << int(Qt::ControlModifier | Qt::AltModifier) << "CTRL + ALT + 5";
         QTest::newRow("what closes this window") << int(Qt::Key_W) << int(Qt::ControlModifier) << "CTRL + W";
         QTest::newRow("Escape") << int(Qt::Key_Escape) << 0 << "SUPER + ALT + O";
     }
@@ -1572,6 +1574,60 @@ private slots:
         QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
         QCOMPARE(ui.providers.calls, QStringList{"setAddress custom http://192.168.1.20:8000/v1"});
         QVERIFY(!ui.settings.consented("custom"));
+    }
+
+    void anEmptyAddressGoesBackToThisPc() {
+        Ui ui("ollama");
+        QVERIFY(ui.openSettings());
+        ui.providers.change("ollama", {{"address", "http://10.0.0.5:11434"}, {"state", "ready"}});
+        QQuickItem *address = ui.inCard("ollama", "address");
+        QVERIFY(address);
+        ui.providers.calls.clear();
+        Ui::reach(address);
+        QMetaObject::invokeMethod(address, "clear");
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
+        QCOMPARE(ui.providers.calls, QStringList{"setAddress ollama "});
+        // Once is enough.
+        ui.inSettings("header-ollama")->forceActiveFocus();
+        QCOMPARE(ui.providers.calls.size(), 1);
+    }
+
+    void theOldAddressCanBeTypedAgain() {
+        Ui ui("custom");
+        QVERIFY(ui.openSettings());
+        const QString old = "http://localhost:8000/v1";
+        ui.providers.change("custom", {{"address", old}, {"state", "ready"}});
+        QQuickItem *address = ui.inCard("custom", "address");
+        ui.providers.calls.clear();
+        // The real one keeps the address when what was typed is none.
+        ui.providers.keepsAddress = true;
+        for (const QString &typed : {QString("local host"), old}) {
+            Ui::reach(address);
+            QMetaObject::invokeMethod(address, "clear");
+            Ui::type(ui.settingsWindow(), typed);
+            QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
+            ui.providers.change("custom", {{"state", "missing"}});
+        }
+        QCOMPARE(ui.providers.calls, QStringList({"setAddress custom local host", "setAddress custom " + old}));
+    }
+
+    void whatASignInSaidGoesWithIt() {
+        Ui ui("chatgpt");
+        QVERIFY(ui.openSettings());
+        ui.settings.setConsented("chatgpt", true);
+        ui.providers.change("chatgpt", {{"state", "ready"}, {"account", "sam@example.com"}});
+        emit ui.providers.signInFinished("chatgpt", true, made("You're signed in."));
+        QTRY_VERIFY(ui.inCard("chatgpt", "outcome")->isVisible());
+        QMetaObject::invokeMethod(ui.inCard("chatgpt", "signOut"), "clicked");
+        QVERIFY(!ui.inCard("chatgpt", "outcome")->isVisible());
+
+        QMetaObject::invokeMethod(ui.inSettings("header-anthropic"), "clicked");
+        ui.settings.setConsented("anthropic", true);
+        ui.providers.change("anthropic", {{"state", "ready"}, {"hasKey", true}});
+        emit ui.providers.tested("anthropic", true, made("It works."));
+        QTRY_VERIFY(ui.inCard("anthropic", "outcome")->isVisible());
+        QMetaObject::invokeMethod(ui.inCard("anthropic", "removeKey"), "clicked");
+        QVERIFY(!ui.inCard("anthropic", "outcome")->isVisible());
     }
 
     void theAddressFieldSaysWhichServerIsInUse() {

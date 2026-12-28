@@ -471,6 +471,8 @@ struct Accessibility::Private {
     std::deque<QDBusPendingCall> underWay;
     // An answer that didn't come in time, since the last start().
     bool late = false;
+    // There was more than it is worth looking at.
+    bool cut = false;
 
     // Which apps on the bus belong to a process, and where each window's tree
     // starts. Names on a bus are never used twice, so these only go stale by
@@ -482,7 +484,7 @@ struct Accessibility::Private {
 
     void start(int budget) {
         deadline = QDeadlineTimer(budget, Qt::PreciseTimer);
-        late = false;
+        late = cut = false;
     }
     // QtDBus's timers may be five percent late, so ask for a little less.
     int timeLeft() const { return qMax(1, int(deadline.remainingTime() * 95 / 100)); }
@@ -795,6 +797,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
         child.around.web |= node.role == DocumentWeb;
         if (scrolls(node) && !node.box.isEmpty())
             child.around.clip = node.shown();
+        cut |= children.size() > mostChildren;
         for (const Ref &ref : children.mid(0, mostChildren)) {
             child.ref = ref;
             todo.push_back({child, children.size() > manyChildren && !holdsRows(node.role)});
@@ -924,6 +927,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
         if (next.calls())
             send(std::move(next));
     }
+    cut |= nodes.size() >= mostNodes;
     return nodes;
 }
 
@@ -1141,7 +1145,10 @@ void Accessibility::Private::describe(const QList<Node *> &nodes) {
             || (Labels::saysPassword(node.name) && !Labels::saysSearch(node.name));
         // Without its attributes nobody knows whether this may be read, unless
         // the app has none for anything.
-        const bool told = holds(reply, "a{ss}") || reply.errorName() == "org.freedesktop.DBus.Error.UnknownMethod";
+        // QtDBus says that of a Qt app with the name of another error.
+        static const QStringList unknown{"org.freedesktop.DBus.Error.UnknownMethod", "org.freedesktop.DBus.Error.UnknownInterface",
+                                         "org.freedesktop.DBus.Error.UnknownObject"};
+        const bool told = holds(reply, "a{ss}") || unknown.contains(reply.errorName());
         if (!node.password && node.value.isEmpty() && told)
             question.text.push_back(call(node.ref, textInterface, "GetText", {0, longestValue + 1}));
     }
@@ -1351,7 +1358,7 @@ Accessibility::Result Accessibility::read(const Window &window, int budget, int 
     sortForReading(result.elements);
     for (qsizetype i = 0; i < result.elements.size(); ++i)
         result.elements[i].id = int(i) + 1;
-    result.complete = fits && !d->late;
+    result.complete = fits && !d->late && !d->cut;
     if (stopped && result.elements.isEmpty())
         result.note = tr("This app didn't say in time what is in its window, so Omargo goes by the picture alone.");
     d->finish();

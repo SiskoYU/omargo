@@ -267,6 +267,10 @@ QString Instant::pressed(const QString &request) {
         return {};
     const auto match = form.match(plainRequest(request));
     const QString name = match.captured(2);
+    // "Click the link" is about a link, and not about a button called "Link".
+    static const QRegularExpression kind("^(link|button|knop)$", QRegularExpression::CaseInsensitiveOption);
+    if (kind.match(name).hasMatch())
+        return {};
     return match.capturedLength(1) > 0 && keys.match(name).hasMatch() ? QString() : name;
 }
 

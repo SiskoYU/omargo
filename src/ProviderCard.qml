@@ -28,7 +28,7 @@ Rectangle {
     property bool testing: false
     readonly property string address: info.address || ""
     // Sent, and not in the list yet: leaving the field doesn't send it twice.
-    property string sentAddress
+    property var sentAddress: null
     // Also what is no use anymore can be taken off this PC.
     readonly property bool canSignOut: ai === "chatgpt" && (ready || !!info.account)
     readonly property bool canRemoveKey: info.hasKey === true || (info.kind === "key" && ready)
@@ -52,7 +52,7 @@ Rectangle {
 
     // What was typed may come back tidied up.
     onAddressChanged: {
-        sentAddress = "";
+        sentAddress = null;
         addressBox.text = address;
     }
     onInfoChanged: showAddress()
@@ -89,18 +89,19 @@ Rectangle {
 
     function saveAddress() {
         const typed = addressBox.text.trim();
-        if (typed === address || typed === sentAddress)
+        if (typed === (sentAddress === null ? address : sentAddress))
             return;
         sentAddress = typed;
+        outcome = null;
         providers.setAddress(ai, typed);
     }
 
     // What was typed may be no address at all, or another way to write the one
     // there was. Once there is a server to use, the field says which.
     function showAddress() {
-        if (info.state !== "ready" || sentAddress === "" || addressBox.activeFocus)
+        if (info.state !== "ready" || sentAddress === null || addressBox.activeFocus)
             return;
-        sentAddress = "";
+        sentAddress = null;
         addressBox.text = info.address || "";
     }
 
@@ -554,14 +555,20 @@ Rectangle {
                     visible: card.canSignOut
                     look: "quiet"
                     text: qsTr("Sign out")
-                    onClicked: providers.signOut(card.ai)
+                    onClicked: {
+                        card.outcome = null;
+                        providers.signOut(card.ai);
+                    }
                 }
                 PushButton {
                     objectName: "removeKey"
                     visible: card.canRemoveKey
                     look: "quiet"
                     text: qsTr("Remove the key")
-                    onClicked: providers.removeKey(card.ai)
+                    onClicked: {
+                        card.outcome = null;
+                        providers.removeKey(card.ai);
+                    }
                 }
             }
         }

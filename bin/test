@@ -6,9 +6,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 "$root/bin/build"
 
 # With a bus and a runtime folder of its own, a test can't reach the desktop it is
-# run on: not its compositor, its keyring or the Omargo that is running there.
+# run on: not its compositor, its keyring or the Omargo that is running there. The
+# desktop's Qt theme would start services of its own, which stay when the tests are done.
 away="$(mktemp -d)"
 trap 'rm -rf "${away:?}"' EXIT
-env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS \
+env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS -u QT_QPA_PLATFORMTHEME \
     XDG_RUNTIME_DIR="$away" QT_QPA_PLATFORM=offscreen \
     dbus-run-session -- ctest --test-dir "$root/build" --output-on-failure --no-tests=error -j"$(nproc)" "$@"

@@ -35,14 +35,17 @@ ColumnLayout {
         return [Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta, Qt.Key_Super_L, Qt.Key_Super_R].includes(key);
     }
 
-    function take(key: int, modifiers: int) {
+    function take(key: int, pressed: int) {
+        const modifiers = pressed & ~Qt.KeypadModifier;
         if (isModifier(key))
             return;
         if (key === Qt.Key_Escape && modifiers === Qt.NoModifier) {
             recording = false;
             return;
         }
-        const name = keyName(key);
+        // To Hyprland the 5 on the keypad is another key than the one above the letters.
+        const onKeypad = pressed & Qt.KeypadModifier && key >= Qt.Key_0 && key <= Qt.Key_9;
+        const name = (onKeypad ? "KP_" : "") + keyName(key);
         const held = [[Qt.MetaModifier, "SUPER"], [Qt.ControlModifier, "CTRL"], [Qt.AltModifier, "ALT"], [Qt.ShiftModifier, "SHIFT"]]
             .filter(modifier => modifiers & modifier[0]).map(modifier => modifier[1]);
         if (name === "") {
@@ -90,7 +93,7 @@ ColumnLayout {
             Keys.onPressed: event => {
                 event.accepted = field.recording || event.isAutoRepeat;
                 if (field.recording && !event.isAutoRepeat)
-                    field.take(event.key, event.modifiers & ~Qt.KeypadModifier);
+                    field.take(event.key, event.modifiers);
             }
             // The button gets the keyboard back when the key is up again, or
             // that same key would press it.
