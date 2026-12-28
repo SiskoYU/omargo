@@ -24,6 +24,7 @@ T.Button {
     rightPadding: 10
     hoverEnabled: true
     text: chosen ? chosen.name : value !== "" ? value : placeholder
+    Accessible.role: Accessible.ComboBox
     onClicked: popup.open()
 
     Keys.onPressed: event => {
@@ -127,6 +128,7 @@ T.Button {
                 boundsBehavior: Flickable.StopAtBounds
                 model: picker.matching
                 highlightMoveDuration: 0
+                Accessible.role: Accessible.List
                 T.ScrollBar.vertical: ScrollLine {}
 
                 delegate: Rectangle {
@@ -138,6 +140,11 @@ T.Button {
                     height: lines.height + 14
                     radius: Look.smallRadius
                     color: ListView.isCurrentItem ? Look.hovered : Look.surface
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: [name.text, note.text].filter(text => text !== "").join(", ")
+                    Accessible.selectable: true
+                    Accessible.selected: tick.visible
+                    Accessible.onPressAction: popup.contentItem.take(row.index)
 
                     Icon {
                         id: tick
@@ -158,11 +165,13 @@ T.Button {
                         spacing: 1
 
                         Words {
+                            id: name
                             width: parent.width
                             text: row.modelData.name || row.modelData.id
                             color: row.modelData.fits === false ? Look.quiet : Look.text
                         }
                         Words {
+                            id: note
                             width: parent.width
                             visible: text !== ""
                             text: row.modelData.note || ""

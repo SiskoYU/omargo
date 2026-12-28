@@ -15,6 +15,8 @@ class Learned : public QObject {
     Q_OBJECT
     // {name, opens}, by name; what isn't sure enough yet isn't among them.
     Q_PROPERTY(QVariantList names READ names NOTIFY changed)
+    // Whether anything is kept at all, sure enough or not.
+    Q_PROPERTY(bool any READ any NOTIFY changed)
 
 public:
     explicit Learned(const QString &file = {}, QObject *parent = nullptr);
@@ -32,6 +34,7 @@ public:
     static bool lasts(const QString &name);
 
     QVariantList names() const;
+    bool any() const { return !m_meanings.isEmpty(); }
     Q_INVOKABLE void forget(const QString &name);
     Q_INVOKABLE void clear();
 

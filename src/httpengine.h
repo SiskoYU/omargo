@@ -15,9 +15,9 @@
 class QNetworkReply;
 
 // What the engines that speak HTTP have in common: the conversation, the turn
-// with its tool calls, and a request that is given up on, tried
-// once more, or explained in words the user understands. Each of them only
-// knows how its own provider wants a request written and an answer read.
+// with its tool calls, and a request that is given up on, tried once more, or
+// explained in words the user understands. Each of them only knows how its own
+// provider wants a request written and an answer read.
 //
 // Nothing is emitted from within send() or answerTool(), only later.
 class HttpEngine : public Engine {

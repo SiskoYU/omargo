@@ -39,9 +39,11 @@ public:
     // be, or from the bottom when it is low.
     Q_INVOKABLE void locate(QQuickWindow *window, const QString &scope, int margin, bool low = false);
 
-    // Links in the given colour, bold no heavier than the rest of the panel has
-    // it, and lists a little in from the edge instead of a lot.
-    Q_INVOKABLE void dress(QQuickTextDocument *answer, const QColor &link) const;
+    // Fills a document with an answer, which is Markdown, made fit for a small
+    // panel: a heading is a bold line, tags show as the text they are, links
+    // have the given colour, and a picture is a link to it and is never opened,
+    // not even one on this PC.
+    Q_INVOKABLE void write(QQuickTextDocument *page, const QString &answer, const QColor &link) const;
 
     bool eventFilter(QObject *watched, QEvent *event) override;
 
@@ -57,7 +59,7 @@ private:
     QRegion m_input;
     bool m_applied = false;
     QPoint m_position;
-    QString m_monitor;
+    int m_asked = 0;
     // Where it was last time on each monitor: right until the answer is in.
     QHash<QString, QPoint> m_known;
 };

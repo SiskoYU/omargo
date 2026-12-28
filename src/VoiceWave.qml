@@ -6,7 +6,6 @@ Item {
     id: wave
 
     property bool live: false
-    property real level: 0
     property var heard: []
     readonly property int bars: 32
 

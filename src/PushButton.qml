@@ -31,7 +31,7 @@ T.Button {
     background: Rectangle {
         radius: Look.smallRadius
         color: button.look === "main"
-               ? Look.mix(theme.accent, theme.accentForeground, button.down ? 0.2 : button.hovered ? 0.1 : 0)
+               ? button.down ? Look.accentPressed : button.hovered ? Look.accentHovered : theme.accent
                : button.down ? Look.pressed : button.hovered ? Look.hovered
                : button.look === "plain" ? Look.raised : Qt.alpha(Look.raised, 0)
         border.width: button.look === "plain" ? 1 : 0

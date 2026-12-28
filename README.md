@@ -29,7 +29,7 @@ sudo pacman -U omargo-*.pkg.tar.zst
 From the sources:
 
 ```bash
-sudo pacman -S --needed base-devel cmake wayland-protocols qt6-base qt6-declarative qt6-svg qt6-wayland layer-shell-qt libxkbcommon libsecret xdg-utils
+sudo pacman -S --needed base-devel cmake wayland-protocols qt6-base qt6-declarative qt6-svg qt6-wayland layer-shell-qt libxkbcommon libsecret xdg-utils gtk3 at-spi2-core
 bin/test
 cmake --install build --prefix ~/.local
 ```

@@ -49,16 +49,22 @@ Window {
         return holds(mark.x + (mark.width || 0) / 2, mark.y + (mark.height || 0) / 2);
     }
 
+    // Written out field by field: a mark that comes back from its item has them
+    // in another order.
+    function written(mark: var): string {
+        return JSON.stringify([mark.shape, mark.x, mark.y, mark.width, mark.height, mark.label, mark.number]);
+    }
+
     function arrange() {
         const items = [];
         for (let i = 0; i < repeater.count; ++i)
             items.push(repeater.itemAt(i));
         const places = Marks.arrange(marks, items.map(item => item.plateSize), { width: width, height: height });
         items.forEach((item, i) => {
-            item.fresh = known.indexOf(JSON.stringify(item.mark)) < 0;
+            item.fresh = known.indexOf(written(item.mark)) < 0;
             item.place = places[i];
         });
-        known = marks.map(mark => JSON.stringify(mark));
+        known = marks.map(written);
     }
 
     onMarksChanged: Qt.callLater(arrange)

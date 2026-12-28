@@ -39,7 +39,8 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           source packaging/PKGBUILD
-          pacman -S --noconfirm --needed "${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}"
+          deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
+          pacman -S --noconfirm --needed "${deps[@]%%[<>=]*}"
           useradd -m builder
           git config --global --add safe.directory "$PWD"
           git archive --prefix="omargo-$version/" -o "packaging/omargo-$version.tar.gz" HEAD

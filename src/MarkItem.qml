@@ -30,6 +30,8 @@ Item {
         from: 0
         to: 1
         duration: 160
+        // Arranged anew halfway, it is no longer fresh, and still has to get there.
+        alwaysRunToEnd: true
     }
 
     Rectangle {
@@ -61,6 +63,7 @@ Item {
             to: 1
             duration: 180
             easing.type: Easing.OutCubic
+            alwaysRunToEnd: true
         }
     }
 

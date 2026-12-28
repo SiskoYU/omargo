@@ -16,11 +16,13 @@
 #include <QQmlComponent>
 #include <QQuickItem>
 #include <QQuickStyle>
+#include <QQuickTextDocument>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QTcpServer>
 #include <QTemporaryDir>
+#include <QTextBlock>
 #include <QtTest>
 #include <cmath>
 
@@ -130,6 +132,7 @@ struct Ui {
     QQuickItem *inCard(const QString &ai, const QString &name) const { return item(inSettings("card-" + ai), name); }
     bool shows(const QString &name) const { return find(name) && find(name)->isVisible(); }
     QString text(const QString &name) const { return find(name)->property("text").toString(); }
+    static QString focus(QQuickWindow *in) { return in->activeFocusItem() ? in->activeFocusItem()->objectName() : QString(); }
 
     void set(const char *name, const QVariant &value) { assistant.setProperty(name, value); }
     bool open(const QString &state = "ready") {
@@ -296,6 +299,56 @@ private slots:
         ui.fakes.voice.setProperty("available", false);
         QVERIFY(ui.open());
         QVERIFY(!talk->isVisible());
+    }
+
+    // A hand that holds a button down is never quite still.
+    void lettingGoEndsTheTalking_data() {
+        QTest::addColumn<QPoint>("moved");
+        QTest::newRow("dead still") << QPoint();
+        QTest::newRow("one pixel") << QPoint(1, 0);
+        QTest::newRow("far away") << QPoint(-200, 150);
+    }
+    void lettingGoEndsTheTalking() {
+        QFETCH(QPoint, moved);
+        Ui ui;
+        QVERIFY(ui.open());
+        const QPoint at = Ui::middle(ui.find("talk"));
+        QTest::mousePress(ui.panel(), Qt::LeftButton, {}, at);
+        QTest::qWait(400);
+        QTest::mouseMove(ui.panel(), at + moved);
+        QTest::mouseRelease(ui.panel(), Qt::LeftButton, {}, at + moved);
+        QCOMPARE(ui.taken(), QStringList({"startListening", "finishListening"}));
+    }
+
+    void aSecondClickOnTheSameSpotSends() {
+        Ui ui;
+        QVERIFY(ui.open());
+        const QPoint at = Ui::middle(ui.find("talk"));
+        QTest::mouseClick(ui.panel(), Qt::LeftButton, {}, at);
+        QTRY_VERIFY(!ui.shows("field"));
+        // Drawn, it also has everything in its new place.
+        ui.panel()->grabWindow();
+        QTest::mouseClick(ui.panel(), Qt::LeftButton, {}, at);
+        QCOMPARE(ui.taken(), QStringList({"startListening", "finishListening"}));
+    }
+
+    void talkingByKeyboard_data() {
+        QTest::addColumn<int>("key");
+        QTest::newRow("Return") << int(Qt::Key_Return);
+        QTest::newRow("Enter") << int(Qt::Key_Enter);
+        QTest::newRow("Space") << int(Qt::Key_Space);
+    }
+    void talkingByKeyboard() {
+        QFETCH(int, key);
+        Ui ui;
+        QVERIFY(ui.open());
+        QTRY_VERIFY(ui.find("field")->hasActiveFocus());
+        QTest::keyClick(ui.panel(), Qt::Key_Tab);
+        QTest::keyClick(ui.panel(), Qt::Key(key));
+        QCOMPARE(ui.taken(), QStringList{"startListening"});
+        QCOMPARE(ui.text("hearing"), QString("Listening… click again to send"));
+        QTest::keyClick(ui.panel(), Qt::Key(key));
+        QCOMPARE(ui.taken(), QStringList{"finishListening"});
     }
 
     void whileItWorks() {
@@ -473,14 +526,83 @@ private slots:
         Ui::type(ui.panel(), "why");
         QCOMPARE(ui.text("field"), QString("why"));
 
-        // The marks go when they are asked to.
+        // The marks go when they are asked to, also after coming back to them.
         ui.taken();
         QVERIFY(!ui.shows("clearMarks"));
-        ui.set("marks", QVariantList{mark("box", QRect(10, 10, 50, 50), "Here")});
-        QTRY_VERIFY(ui.shows("clearMarks"));
-        QTest::qWait(200);
-        Ui::click(ui.find("clearMarks"));
-        QCOMPARE(ui.taken(), QStringList{"clearMarks"});
+        ui.set("marks", QVariantList{mark("box", QRect(10, 600, 50, 50), "Here")});
+        for (const QString state : {"done", "ready"}) {
+            QVERIFY(ui.open(state));
+            QTRY_VERIFY(ui.shows("clearMarks"));
+            QTest::qWait(200);
+            Ui::click(ui.find("clearMarks"));
+            QCOMPARE(ui.taken(), QStringList{"clearMarks"});
+            ui.assistant.hide();
+            QVERIFY(ui.overlay("left")->isVisible());
+            ui.taken();
+        }
+    }
+
+    // Links as [words](address), and a picture that is one still as !(address).
+    void whatAnAnswerShows_data() {
+        QTest::addColumn<QString>("answer");
+        QTest::addColumn<QString>("shown");
+        const QString picture = "file:///nowhere/x.png", tag = "<img src=\"" + picture + "\">", link = "[x](" + picture + ")";
+        QTest::newRow("a tag") << "Fill in <name> and press <Enter>." << "Fill in <name> and press <Enter>.";
+        QTest::newRow("a tag after a backslash") << "Fill in \\<name> and press Enter.\n\nThen click Save." << "Fill in <name> and press Enter.\nThen click Save.";
+        QTest::newRow("a list after it") << "Press \\<Tab>, then \\<Enter>.\n\n1. One\n2. Two" << "Press <Tab>, then <Enter>.\nOne\nTwo";
+        QTest::newRow("tags that mean something") << "<h1>Big</h1> <b>x</b> <a href=\"https://example.org\">y</a><br>z"
+                                                  << "<h1>Big</h1> <b>x</b> <a href=\"https://example.org\">y</a><br>z";
+        QTest::newRow("a comment") << "a <!-- b --> c" << "a <!-- b --> c";
+        QTest::newRow("a picture as a tag") << "a " + tag + " b" << "a " + tag + " b";
+        QTest::newRow("after a backslash") << "a \\<img src=\"" + picture + "\"/> b" << "a <img src=\"" + picture + "\"/> b";
+        QTest::newRow("two ticks and one") << "a ``" + tag + "` b" << "a ``" + tag + "` b";
+        QTest::newRow("escaped ticks") << "a \\`" + tag + "\\` b" << "a `" + tag + "` b";
+        QTest::newRow("a picture") << "a !" + link + " b" << "a " + link + " b";
+        QTest::newRow("by a name") << "a ![x][it] ![it] b\n\n[it]: " + picture << "a " + link + " [it](" + picture + ") b";
+        QTest::newRow("in a link") << "[!" + link + "](https://example.org)" << link;
+        QTest::newRow("in a table") << "| a | b |\n|---|---|\n| !" + link + " | c |" << "\na\nb\n" + link + "\nc\n";
+        QTest::newRow("a tick in what looks like a fence") << "```a`\n\n!" + link + "\n\n# Big\n\nb" << "```a`\n" + link + "\nBig\nb";
+        QTest::newRow("a fence in a list") << "- ```\n  a\n\n!" + link << "a\n\n" + link;
+        QTest::newRow("a tick over lines") << "`a\n!" + link + "\nb` c" << "a !" + link + " b c";
+        QTest::newRow("code") << "```\n# a <b>\n!" + link + "\n```\n\nb `<i>` c" << "# a <b>\n!" + link + "\nb <i> c";
+        QTest::newRow("headings") << "# One\ntwo\n\n### Three ###\n\nFour\n===\n\n> # Five" << "One\ntwo\nThree\nFour\nFive";
+        QTest::newRow("links") << "[here](https://example.org/a) and https://example.org/b" << "[here](https://example.org/a) and [https://example.org/b](https://example.org/b)";
+    }
+    void whatAnAnswerShows() {
+        QFETCH(QString, answer);
+        QFETCH(QString, shown);
+        Ui ui;
+        ui.set("answer", answer);
+        QVERIFY(ui.open("done"));
+        const QTextDocument *document = ui.find("answer")->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        QStringList lines;
+        for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+            QString line;
+            // One size for all of it: a heading is a bold line.
+            QCOMPARE(block.blockFormat().headingLevel(), 0);
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextCharFormat format = it.fragment().charFormat();
+                QCOMPARE(format.intProperty(QTextFormat::FontSizeAdjustment), 0);
+                QVERIFY(format.fontWeight() <= QFont::DemiBold);
+                line += format.isImageFormat() ? "!(" + format.toImageFormat().name() + ")"
+                    : format.isAnchor() ? "[" + it.fragment().text() + "](" + format.anchorHref() + ")" : it.fragment().text();
+            }
+            lines << line;
+        }
+        QCOMPARE(lines.join('\n'), shown);
+        // A picture that was looked for has left a complaint by now, see cleanup().
+    }
+
+    void aHeadingLooksLikeABoldLine() {
+        Ui ui;
+        QVERIFY(ui.open("done"));
+        const auto html = [&](const QString &answer) {
+            ui.set("answer", answer);
+            return ui.find("answer")->property("textDocument").value<QQuickTextDocument *>()->textDocument()->toHtml();
+        };
+        const QString bold = html("**The `foo` of [it](https://example.org)**\n\nText");
+        QVERIFY(bold.contains("font-weight:600"));
+        QCOMPARE(html("## The `foo` of [it](https://example.org)\n\nText"), bold);
     }
 
     void aLongAnswerScrolls() {
@@ -492,9 +614,64 @@ private slots:
         QVERIFY(view->height() <= ui.panel()->screen()->geometry().height() * .4 + 1);
         QTRY_VERIFY(ui.find("field")->hasActiveFocus());
         QTest::keyClick(ui.panel(), Qt::Key_PageDown);
-        QVERIFY(view->property("contentY").toReal() > 100);
+        const auto scrolled = [&] { return -ui.find("answer")->mapToItem(view, QPointF()).y(); };
+        QVERIFY(scrolled() > 100);
+        // More of it coming in leaves the reader where he was.
+        const qreal was = scrolled();
+        ui.set("answer", ui.assistant.answer + "And one more.");
+        QCOMPARE(scrolled(), was);
         // Everything still fits in the window it is drawn in.
         QTRY_COMPARE(ui.find("box")->height(), std::min(ui.find("box")->height(), qreal(ui.panel()->height())));
+    }
+
+    void thePanelFitsASmallMonitor() {
+        Ui ui;
+        ui.panel()->resize(344, 400);
+        ui.set("answer", QString("A line of the answer.\n\n").repeated(200));
+        ui.set("marks", QVariantList{mark("box", QRect(10, 600, 50, 50), "Here")});
+        QVERIFY(ui.open("done"));
+        ui.find("field")->setProperty("text", "one\ntwo\nthree\nfour\nfive\nsix");
+        QTRY_VERIFY(ui.find("answerView")->height() < 200);
+        QTRY_VERIFY(ui.find("box")->height() <= 400);
+        QVERIFY(ui.find("answerView")->height() > 50);
+        const QQuickItem *foot = ui.find("ai");
+        QVERIFY(foot->mapToScene(QPointF(0, foot->height())).y() < 400);
+        // Out of the way it is narrower, never wider than the panel.
+        ui.assistant.become("acting");
+        QVERIFY(ui.panel()->property("slim").toBool());
+        QCOMPARE(ui.panel()->property("boxTarget").toRectF().width(), 344.);
+    }
+
+    void theKeyboardIsSeenWhereItIs() {
+        Ui ui;
+        ui.set("answer", "A page about birds.");
+        QVERIFY(ui.open("done"));
+        QTRY_VERIFY(ui.find("field")->hasActiveFocus());
+        const auto picture = [&](QQuickWindow *window, const QQuickItem *around) {
+            return window->grabWindow().copy(around->mapRectToScene(QRectF(0, 0, around->width(), around->height())).toRect().adjusted(-6, -6, 6, 6));
+        };
+        const QQuickItem *view = ui.find("answerView");
+        QTest::qWait(200);
+        const QImage without = picture(ui.panel(), view);
+        for (int i = 0; i < 4 && Ui::focus(ui.panel()) != "answer"; ++i)
+            QTest::keyClick(ui.panel(), Qt::Key_Tab);
+        QCOMPARE(Ui::focus(ui.panel()), QString("answer"));
+        QVERIFY(picture(ui.panel(), view) != without);
+        // Not when a click put it there.
+        ui.find("field")->forceActiveFocus();
+        Ui::click(ui.find("answer"));
+        QCOMPARE(Ui::focus(ui.panel()), QString("answer"));
+        QCOMPARE(picture(ui.panel(), view), without);
+
+        ui.fakes.history.fill();
+        QVERIFY(ui.openSettings());
+        ui.settingsWindow()->setProperty("section", 3);
+        QTRY_VERIFY(ui.inSettings("historyList"));
+        QQuickItem *list = ui.inSettings("historyList");
+        QTRY_VERIFY(list->height() > 100);
+        const QImage quiet = picture(ui.settingsWindow(), list);
+        list->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(picture(ui.settingsWindow(), list) != quiet);
     }
 
     void anAnswerFetchesNothing() {
@@ -610,6 +787,44 @@ private slots:
         QCOMPARE(asked, QByteArray("j/layers"));
     }
 
+    void whereItWasIsNotWhereItIs() {
+        QTemporaryDir hyprland;
+        QLocalServer server;
+        QVERIFY(server.listen(hyprland.filePath(".socket.sock")));
+        QList<QLocalSocket *> asked;
+        connect(&server, &QLocalServer::newConnection, &server, [&] {
+            QLocalSocket *client = server.nextPendingConnection();
+            connect(client, &QLocalSocket::readyRead, client, [&, client] {
+                client->readAll();
+                asked << client;
+            });
+        });
+        const auto answer = [&](QLocalSocket *client, int y) {
+            const QJsonObject layer{{"namespace", "omargo-panel"}, {"pid", QCoreApplication::applicationPid()}, {"x", 680}, {"y", y}};
+            const QJsonObject levels{{"3", QJsonArray{layer}}};
+            client->write(QJsonDocument(QJsonObject{{"left", QJsonObject{{"levels", levels}}}}).toJson());
+            client->flush();
+            QSignalSpy gone(client, &QLocalSocket::disconnected);
+            client->disconnectFromServer();
+            QVERIFY(!gone.isEmpty() || gone.wait());
+        };
+        PanelWindow place(hyprland.path());
+        QQuickWindow window;
+        window.setScreen(QGuiApplication::screens().first());
+        window.resize(560, 700);
+        place.locate(&window, "omargo-panel", 10);
+        QTRY_COMPARE(asked.size(), 1);
+        // It moves down to make room, and only then hears where it was.
+        place.locate(&window, "omargo-panel", 10, true);
+        QTRY_COMPARE(asked.size(), 2);
+        QCOMPARE(place.position(), QPoint(680, 370));
+        QSignalSpy moved(&place, &PanelWindow::positionChanged);
+        answer(asked[0], 42);
+        answer(asked[1], 365);
+        QTRY_COMPARE(place.position(), QPoint(680, 365));
+        QCOMPARE(moved.size(), 1);
+    }
+
     void itFollowsTheMonitor() {
         Ui ui;
         ui.set("screen", "left");
@@ -662,6 +877,33 @@ private slots:
         QCOMPARE(item(right->contentItem(), "ring")->position(), QPointF(30 - 11.5, 40 - 11.5));
         ui.set("marks", QVariantList());
         QVERIFY(!right->isVisible());
+    }
+
+    void marksThatWereThereStayAsTheyAre() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left");
+        const QVariantMap one = mark("circle", QRect(500, 400, 40, 30), "There"), two = mark("box", QRect(900, 700, 40, 30), "And there");
+        const auto first = [&] { return item(left->contentItem(), "ring"); };
+        ui.set("marks", QVariantList{one});
+        QTRY_VERIFY(first() && first()->scale() > 1);
+        // The monitor changes while the ring closes in: it still gets there.
+        left->resize(1921, 1080);
+        QTRY_COMPARE(first()->scale(), 1.);
+        QTRY_COMPARE(first()->parentItem()->opacity(), 1.);
+
+        ui.set("marks", QVariantList{one, two});
+        QTRY_VERIFY(first() && first()->parentItem()->opacity() > 0);
+        QCOMPARE(first()->scale(), 1.);
+        QCOMPARE(first()->parentItem()->opacity(), 1.);
+        // The new one does come in.
+        const auto *repeated = first()->parentItem()->parentItem();
+        QList<QQuickItem *> rings;
+        walk(repeated, [&](QQuickItem *ring) {
+            if (ring->objectName() == "ring")
+                rings << ring;
+        });
+        QCOMPARE(rings.size(), 2);
+        QVERIFY(rings[1]->scale() > 1);
     }
 
     void labelsKeepToTheScreenAndApart() {
@@ -749,6 +991,37 @@ private slots:
         QTest::keyPress(window, Qt::Key_W, Qt::ControlModifier);
         QTRY_VERIFY(!closing);
         QVERIFY(ui.openSettings());
+        // Also when that is asked in the same breath.
+        ui.settingsWindow()->close();
+        emit ui.assistant.settingsRequested();
+        QCoreApplication::sendPostedEvents();
+        QCoreApplication::processEvents();
+        QVERIFY(ui.settingsWindow() && ui.settingsWindow()->isVisible());
+    }
+
+    void theHelpFitsALowWindow() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->resize(880, 360);
+        QObject *help = window->findChild<QObject *>("help");
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        auto *body = help->property("contentItem").value<QQuickItem *>();
+        QVERIFY(body->clip());
+        QVERIFY(body->mapRectToScene(QRectF(0, 0, body->width(), body->height())).bottom() < 360);
+        const auto lowest = [&] {
+            qreal bottom = 0;
+            walk(body, [&](QQuickItem *one) {
+                if (one->inherits("QQuickText"))
+                    bottom = std::max(bottom, one->mapRectToItem(body, QRectF(0, 0, one->width(), one->height())).bottom());
+            });
+            return bottom;
+        };
+        QVERIFY(lowest() > body->height());
+        for (int i = 0; i < 5; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QVERIFY(lowest() <= body->height());
     }
 
     void nothingLeavesThePcBeforeItIsAgreedTo() {
@@ -837,6 +1110,11 @@ private slots:
         QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
         QTest::qWait(100);
         QTest::keyClick(ui.settingsWindow(), Qt::Key_Down);
+        // What a screen reader hears of it.
+        QCOMPARE(QAccessible::queryAccessibleInterface(language)->role(), QAccessible::ComboBox);
+        QAccessibleInterface *row = QAccessible::queryAccessibleInterface(ui.settingsWindow()->activeFocusItem());
+        QCOMPARE(row->role(), QAccessible::ListItem);
+        QCOMPARE(row->text(QAccessible::Name), QString("Dutch, Nederlands"));
         QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
         QCOMPARE(ui.settings.speechLanguage(), QString("nl"));
         QCOMPARE(language->property("text").toString(), QString("Dutch"));
@@ -971,6 +1249,71 @@ private slots:
         QVERIFY(!catcher->isVisible() && window->isVisible());
     }
 
+    void aNewShortcutGivesTheKeyboardBack_data() {
+        QTest::addColumn<int>("key");
+        QTest::addColumn<int>("modifiers");
+        QTest::addColumn<QString>("chosen");
+        QTest::newRow("a letter") << int(Qt::Key_K) << int(Qt::MetaModifier) << "SUPER + K";
+        // Letting go of these would press the button that gets the keyboard, or move on from it.
+        QTest::newRow("the space bar") << int(Qt::Key_Space) << int(Qt::MetaModifier) << "SUPER + SPACE";
+        QTest::newRow("Tab with Shift") << int(Qt::Key_Backtab) << int(Qt::MetaModifier | Qt::ShiftModifier) << "SUPER + SHIFT + TAB";
+        QTest::newRow("Enter with the digits") << int(Qt::Key_Enter) << int(Qt::MetaModifier | Qt::KeypadModifier) << "SUPER + KP_ENTER";
+        QTest::newRow("what closes this window") << int(Qt::Key_W) << int(Qt::ControlModifier) << "CTRL + W";
+        QTest::newRow("Escape") << int(Qt::Key_Escape) << 0 << "SUPER + ALT + O";
+    }
+    void aNewShortcutGivesTheKeyboardBack() {
+        QFETCH(int, key);
+        QFETCH(int, modifiers);
+        QFETCH(QString, chosen);
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("changeShortcut"));
+        QQuickItem *change = ui.inSettings("changeShortcut"), *catcher = ui.inSettings("shortcutCatcher");
+        Ui::reach(change);
+        QVERIFY(catcher->hasActiveFocus());
+        QTest::keyPress(window, Qt::Key(key), Qt::KeyboardModifiers(modifiers));
+        QCOMPARE(ui.settings.shortcut(), chosen);
+        // Held a little long, it repeats.
+        QKeyEvent again(QEvent::KeyPress, key, Qt::KeyboardModifiers(modifiers), QString(), true);
+        QCoreApplication::sendEvent(window, &again);
+        QTest::keyRelease(window, Qt::Key(key), Qt::KeyboardModifiers(modifiers));
+        QVERIFY(change->hasActiveFocus() && !catcher->isVisible());
+        QVERIFY(window->isVisible());
+
+        QPointer<QQuickWindow> closing(window);
+        QTest::keyPress(window, Qt::Key_W, Qt::ControlModifier);
+        QCOMPARE(ui.settings.shortcut(), chosen);
+        QTRY_VERIFY(!closing);
+    }
+
+    void whatWasWrongWithAnotherShortcutGoes() {
+        Ui ui;
+        ui.fakes.shortcut.taken = "SUPER + K";
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("changeShortcut"));
+        QQuickItem *problem = ui.inSettings("shortcutProblem");
+        Ui::reach(ui.inSettings("changeShortcut"));
+        for (const Qt::KeyboardModifiers held : {Qt::KeyboardModifiers(Qt::MetaModifier), Qt::KeyboardModifiers()}) {
+            QTest::keyClick(window, Qt::Key_K, held);
+            QVERIFY(problem->isVisible());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QVERIFY(!problem->isVisible());
+            QTest::keyClick(window, Qt::Key_Return);
+        }
+        // What is wrong with the one in use stays.
+        QTest::keyClick(window, Qt::Key_Escape);
+        ui.settings.setShortcut("SUPER + K");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_K, Qt::MetaModifier);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(problem->property("text").toString(), QString("The desktop already uses that one."));
+        QVERIFY(problem->isVisible());
+    }
+
     void overlaysStartOnTheirMonitor() {
         Ui ui;
         for (QWindow *window : QGuiApplication::topLevelWindows())
@@ -992,6 +1335,12 @@ private slots:
         QVERIFY(!panel->property("low").toBool());
         mark(screen.y() + 60);
         QVERIFY(panel->property("low").toBool() && panel->isVisible());
+        ui.fakes.assistant.become("hidden");
+        ui.fakes.assistant.become("thinking");
+        QVERIFY(!panel->property("low").toBool());
+        // A note has a place and no size.
+        ui.set("marks", QVariantList{::mark("note", QRect(screen.center().x(), screen.y() + 60, 0, 0), "Look here")});
+        QVERIFY(panel->property("low").toBool());
         QTRY_VERIFY(!ui.fakes.assistant.box.isEmpty());
         QVERIFY2(ui.fakes.assistant.box.y() > screen.center().y(), qPrintable(QString::number(ui.fakes.assistant.box.y())));
         ui.fakes.assistant.become("done");
@@ -1016,6 +1365,11 @@ private slots:
         QMetaObject::invokeMethod(ui.inSettings("forgetNames"), "clicked");
         QVERIFY(ui.fakes.learned.names().isEmpty());
         QTRY_VERIFY(!ui.inSettings("learnedNames")->isVisible() && !ui.inSettings("forgetNames")->isVisible());
+        // One that isn't sure enough to be used is there all the same.
+        QVERIFY(!ui.fakes.learned.learn("the tracker", "https://tracker.example.org/"));
+        QTRY_VERIFY(ui.inSettings("forgetNames")->isVisible());
+        QMetaObject::invokeMethod(ui.inSettings("forgetNames"), "clicked");
+        QVERIFY(!ui.fakes.learned.any());
         QMetaObject::invokeMethod(ui.inSettings("learns"), "click");
         QVERIFY(!ui.settings.learns());
     }
@@ -1055,6 +1409,7 @@ private slots:
         Ui::reach(ui.inSettings("clearHistory"));
         QCOMPARE(ui.fakes.history.entries.size(), 0);
         QVERIFY(ui.inSettings("noHistory")->isVisible());
+        QVERIFY(window->activeFocusItem()->isVisible());
 
         emit ui.settings.saveFailed("No space left");
         QVERIFY(ui.inSettings("trouble")->isVisible());
@@ -1144,6 +1499,7 @@ private slots:
         component.setData("import QtQuick\nQtObject {\n"
                           "property color text: Look.text; property color quiet: Look.quiet; property color accent: Look.accentText\n"
                           "property color surface: Look.surface; property color raised: Look.raised; property color hovered: Look.hovered\n"
+                          "property color accentHovered: Look.accentHovered; property color accentPressed: Look.accentPressed\n"
                           "}", QUrl("qrc:/Probe.qml"));
         std::unique_ptr<QObject> probe(component.create());
         QVERIFY2(probe != nullptr, qPrintable(component.errorString()));
@@ -1153,7 +1509,9 @@ private slots:
                 QVERIFY2(contrast(colour(ink), colour(paper)) >= 4.5,
                          qPrintable(QString("%1 on %2: %3").arg(ink, paper).arg(contrast(colour(ink), colour(paper)))));
         QVERIFY(contrast(colour("accent"), colour("surface")) >= 4.5);
-        QVERIFY(contrast(theme.accentForeground(), theme.accent()) >= 4.5);
+        for (const QColor &ground : {theme.accent(), colour("accentHovered"), colour("accentPressed")})
+            QVERIFY(contrast(theme.accentForeground(), ground) >= 4.5);
+        QVERIFY(contrast(theme.accent(), colour("accentPressed")) > 1.05);
     }
 
     void aModelIsNamedWhereThereIsNoList() {

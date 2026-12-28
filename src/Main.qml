@@ -22,7 +22,8 @@ QtObject {
     readonly property var settingsWindow: settingsLoader.item
     readonly property Connections closing: Connections {
         target: main.settingsWindow
-        function onClosing() { Qt.callLater(() => main.settingsLoader.active = false); }
+        // By then it may have been asked for again.
+        function onClosing() { Qt.callLater(() => main.settingsLoader.active = main.settingsWindow?.visible ?? false); }
     }
 
     readonly property Connections requests: Connections {

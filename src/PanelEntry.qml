@@ -165,7 +165,7 @@ RowLayout {
 
         onPressed: entry.mode === "listening" ? entry.finished() : begin()
         onReleased: letGo()
-        // Also with the pointer beside it by then.
+        // Also when the pointer has moved off it by then.
         onCanceled: letGo()
 
         function letGo() {
@@ -177,7 +177,8 @@ RowLayout {
                 latched = true;
             since = 0;
         }
-        // From the keyboard there is no holding on to it.
+        // From the keyboard there is no holding on to it. Enter is a click
+        // already, see IconButton.
         Keys.onPressed: event => {
             if (event.key !== Qt.Key_Space)
                 return;
@@ -197,7 +198,7 @@ RowLayout {
         id: gear
         objectName: "gear"
         Layout.alignment: Qt.AlignTop
-        // Its place stays, or the microphone would move from under the pointer.
+        // It keeps its place, or the microphone would move from under the pointer.
         visible: entry.canSetUp || entry.mode === "listening"
         enabled: entry.mode === "typing"
         opacity: enabled ? 1 : 0

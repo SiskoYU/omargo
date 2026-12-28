@@ -56,7 +56,18 @@ Item {
         function onChanged() { page.entries = history.recent(200); }
     }
 
+    // Around the list, which fills the rest of the column: inside, it would be
+    // cut off.
+    FocusRing {
+        anchors.fill: column
+        anchors.margins: -8
+        anchors.topMargin: list.y - 4
+        anchors.bottomMargin: 4
+        visible: list.activeFocus
+    }
+
     ColumnLayout {
+        id: column
         x: Math.round((page.width - width) / 2)
         y: 28
         width: Math.min(page.width - 56, 620)
@@ -87,10 +98,13 @@ Item {
                 visible: page.entries.length > 0
                 text: qsTr("Clear")
                 onClicked: {
-                    if (page.clearing)
+                    if (page.clearing) {
                         history.clear();
-                    else
+                        // There is nothing here any more to have the keyboard.
+                        nextItemInFocusChain().forceActiveFocus(focusReason);
+                    } else {
                         keep.forceActiveFocus(Qt.TabFocusReason);
+                    }
                     page.clearing = !page.clearing;
                 }
             }

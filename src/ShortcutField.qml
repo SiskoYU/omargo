@@ -10,7 +10,8 @@ ColumnLayout {
     property string objection
 
     readonly property var names: ({
-        [Qt.Key_Space]: "SPACE", [Qt.Key_Return]: "RETURN", [Qt.Key_Tab]: "TAB", [Qt.Key_Backspace]: "BACKSPACE",
+        [Qt.Key_Space]: "SPACE", [Qt.Key_Return]: "RETURN", [Qt.Key_Enter]: "KP_ENTER", [Qt.Key_Tab]: "TAB",
+        [Qt.Key_Backtab]: "TAB", [Qt.Key_Backspace]: "BACKSPACE",
         [Qt.Key_Delete]: "DELETE", [Qt.Key_Insert]: "INSERT", [Qt.Key_Home]: "HOME", [Qt.Key_End]: "END",
         [Qt.Key_PageUp]: "PRIOR", [Qt.Key_PageDown]: "NEXT", [Qt.Key_Print]: "PRINT", [Qt.Key_Pause]: "PAUSE",
         [Qt.Key_Up]: "UP", [Qt.Key_Down]: "DOWN", [Qt.Key_Left]: "LEFT", [Qt.Key_Right]: "RIGHT",
@@ -30,8 +31,12 @@ ColumnLayout {
         return names[key] || "";
     }
 
+    function isModifier(key: int): bool {
+        return [Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta, Qt.Key_Super_L, Qt.Key_Super_R].includes(key);
+    }
+
     function take(key: int, modifiers: int) {
-        if ([Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta, Qt.Key_Super_L, Qt.Key_Super_R].includes(key))
+        if (isModifier(key))
             return;
         if (key === Qt.Key_Escape && modifiers === Qt.NoModifier) {
             recording = false;
@@ -49,6 +54,14 @@ ColumnLayout {
             if (shortcut.set(held.concat(name).join(" + ")))
                 recording = false;
         }
+    }
+
+    onRecordingChanged: {
+        objection = "";
+        // What was wrong with another one says nothing about the one that
+        // stays, so have a new look at that.
+        if (!recording && shortcut.problem !== "")
+            shortcut.set(settings.shortcut);
     }
 
     RowLayout {
@@ -73,13 +86,25 @@ ColumnLayout {
             border.color: Look.accentText
 
             // Even the keys that are shortcuts of this window.
-            Keys.onShortcutOverride: event => event.accepted = true
+            Keys.onShortcutOverride: event => event.accepted = field.recording || event.isAutoRepeat
             Keys.onPressed: event => {
-                event.accepted = true;
-                if (!event.isAutoRepeat)
+                event.accepted = field.recording || event.isAutoRepeat;
+                if (field.recording && !event.isAutoRepeat)
                     field.take(event.key, event.modifiers & ~Qt.KeypadModifier);
             }
-            onActiveFocusChanged: if (!activeFocus) field.recording = false
+            // The button gets the keyboard back when the key is up again, or
+            // that same key would press it.
+            Keys.onReleased: event => {
+                if (!field.recording && !event.isAutoRepeat && !field.isModifier(event.key))
+                    change.forceActiveFocus(Qt.TabFocusReason);
+            }
+            onActiveFocusChanged: {
+                if (activeFocus)
+                    return;
+                field.recording = false;
+                if (focus)
+                    change.forceActiveFocus(Qt.TabFocusReason);
+            }
 
             Words {
                 id: prompt
@@ -96,10 +121,12 @@ ColumnLayout {
             text: field.recording ? qsTr("Cancel") : qsTr("Change")
             focusPolicy: field.recording ? Qt.NoFocus : Qt.StrongFocus
             onClicked: {
-                field.objection = "";
-                field.recording = !field.recording;
-                if (field.recording)
+                if (field.recording) {
+                    forceActiveFocus(Qt.MouseFocusReason);
+                } else {
+                    field.recording = true;
                     catcher.forceActiveFocus();
+                }
             }
         }
     }
