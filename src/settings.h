@@ -26,6 +26,14 @@ class Settings : public QObject {
     Q_PROPERTY(QString cookies READ cookies WRITE setCookies NOTIFY changed)
     // The language the user speaks, such as "nl"; empty for what Voxtype is set to.
     Q_PROPERTY(QString speechLanguage READ speechLanguage WRITE setSpeechLanguage NOTIFY changed)
+    // "always": a tap on the shortcut, and Omargo listens until the next one;
+    // "held": only while the shortcut is held down, and a tap is for typing.
+    Q_PROPERTY(QString talking READ talking WRITE setTalking NOTIFY changed)
+    // "ai": an AI that hears gets the sound of what is said; "here": it only gets
+    // the text that is made of it on this PC.
+    Q_PROPERTY(QString hearing READ hearing WRITE setHearing NOTIFY changed)
+    // Whoever talks gets the answer aloud, if there is a voice for that.
+    Q_PROPERTY(bool speaks READ speaks WRITE setSpeaks NOTIFY changed)
     Q_PROPERTY(bool startAtLogin READ startAtLogin WRITE setStartAtLogin NOTIFY changed)
     Q_PROPERTY(bool keepLog READ keepLog WRITE setKeepLog NOTIFY changed)
     Q_PROPERTY(bool learns READ learns WRITE setLearns NOTIFY changed)
@@ -54,6 +62,12 @@ public:
     void setCookies(const QString &value) { set("cookies", value); }
     QString speechLanguage() const { return text("speechLanguage"); }
     void setSpeechLanguage(const QString &value) { set("speechLanguage", value); }
+    QString talking() const { return text("talking"); }
+    void setTalking(const QString &value) { set("talking", value); }
+    QString hearing() const { return text("hearing"); }
+    void setHearing(const QString &value) { set("hearing", value); }
+    bool speaks() const { return value("speaks").toBool(); }
+    void setSpeaks(bool value) { set("speaks", value); }
     bool startAtLogin() const { return value("startAtLogin").toBool(); }
     void setStartAtLogin(bool value) { set("startAtLogin", value); }
     bool keepLog() const { return value("keepLog").toBool(); }

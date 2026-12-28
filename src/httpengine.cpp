@@ -136,9 +136,9 @@ void HttpEngine::send(const Message &message) {
     request();
 }
 
-void HttpEngine::steer(const QString &text) {
-    if (!text.trimmed().isEmpty())
-        m_steered.append(text);
+void HttpEngine::steer(const Message &message) {
+    if (!message.text.trimmed().isEmpty())
+        m_steered.append(message.text);
 }
 
 void HttpEngine::answerTool(const QString &callId, const Message &result, bool ok) {

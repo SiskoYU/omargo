@@ -15,6 +15,7 @@
 #include "apps.h"
 #include "assistant.h"
 #include "autostart.h"
+#include "baricon.h"
 #include "binds.h"
 #include "cli.h"
 #include "english.h"
@@ -24,11 +25,13 @@
 #include "hyprland.h"
 #include "learned.h"
 #include "panelwindow.h"
+#include "pipewiremicrophone.h"
 #include "providers.h"
 #include "reader.h"
 #include "secrets.h"
 #include "settings.h"
 #include "shortcut.h"
+#include "speaker.h"
 #include "takeover.h"
 #include "theme.h"
 #include "voice.h"
@@ -99,36 +102,47 @@ int main(int argc, char *argv[]) {
     Providers providers(&settings, &secrets);
     Apps apps;
     Reader reader;
-    Voice voice;
+    PipeWireMicrophone microphone;
+    Voice voice(&microphone);
+    Speaker speaker;
     History history;
     history.setEnabled(settings.keepLog());
     Learned learned;
     learned.setEnabled(settings.learns());
     voice.setLanguage(settings.speechLanguage());
+    speaker.setLanguage(settings.speechLanguage());
+    QObject::connect(&speaker, &Speaker::speakingChanged, &microphone, [&] { microphone.expectSound(speaker.speaking()); });
     Eyes eyes(&hyprland);
     Hands hands([] { return std::make_unique<WaylandInput>(); });
     Takeover takeover(&hyprland);
     Shortcut shortcut(&hyprland, &settings);
     Binds binds(&hyprland);
-    Assistant assistant({&settings, &providers, &hyprland, &eyes, &hands, &takeover, &apps, &reader, &voice, &history, &learned, &binds});
+    Assistant assistant({&settings, &providers, &hyprland, &eyes, &hands, &takeover, &apps, &reader, &voice, &history, &learned, &binds, &speaker});
 
+    BarIcon barIcon;
     const Autostart autostart;
     settings.setStartAtLogin(autostart.enabled());
     QObject::connect(&settings, &Settings::changed, &app, [&] {
         history.setEnabled(settings.keepLog());
         learned.setEnabled(settings.learns());
         voice.setLanguage(settings.speechLanguage());
+        speaker.setLanguage(settings.speechLanguage());
         if (QString problem; !autostart.set(settings.startAtLogin(), &problem))
             qWarning("omargo: %s", qPrintable(problem));
     });
 
     QObject::connect(&shortcut, &Shortcut::down, &assistant, [&assistant] { assistant.press(true); });
     QObject::connect(&shortcut, &Shortcut::up, &assistant, [&assistant] { assistant.press(false); });
+    // Voices and the icon can come and go outside of Omargo.
+    QObject::connect(&assistant, &Assistant::settingsRequested, &app, [&] {
+        speaker.lookAgain();
+        barIcon.refresh();
+    });
     hyprland.follow();
 
     QQmlApplicationEngine engine;
     const QHash<QString, QObject *> shown{{"theme", &theme},         {"settings", &settings},
-                                          {"providers", &providers},   {"voice", &voice},         {"history", &history},
+                                          {"providers", &providers},   {"voice", &voice},         {"history", &history},     {"speaker", &speaker},     {"barIcon", &barIcon},
                                           {"shortcut", &shortcut},     {"assistant", &assistant}, {"learned", &learned}};
     for (auto object = shown.cbegin(); object != shown.cend(); ++object)
         engine.rootContext()->setContextProperty(object.key(), object.value());
@@ -142,6 +156,8 @@ int main(int argc, char *argv[]) {
             assistant.toggle();
         else if (command.name == "open")
             assistant.show();
+        else if (command.name == "listen")
+            assistant.listen(!assistant.listening());
         else if (command.name == "talk")
             assistant.startListening();
         else if (command.name == "talk-end")
@@ -160,6 +176,20 @@ int main(int argc, char *argv[]) {
                            {"shortcut", settings.shortcut()}, {"shortcutProblem", shortcut.problem()}};
     });
 
+    // The icon in the bar. How loud it is changes 25 times a second, which is
+    // more than an icon can show.
+    cli.setWatched([&] {
+        return QJsonObject{{"state", assistant.state()}, {"listening", assistant.listening()}, {"speaking", voice.speaking()},
+                           {"talking", speaker.speaking()}, {"obstacle", voice.obstacle()}, {"level", qRound(voice.level() * 8) / 8.0}};
+    });
+    QObject::connect(&assistant, &Assistant::stateChanged, &cli, &Cli::tellWatchers);
+    QObject::connect(&assistant, &Assistant::listeningChanged, &cli, &Cli::tellWatchers);
+    QObject::connect(&voice, &Voice::speakingChanged, &cli, &Cli::tellWatchers);
+    QObject::connect(&voice, &Voice::levelChanged, &cli, &Cli::tellWatchers);
+    QObject::connect(&voice, &Voice::obstacleChanged, &cli, &Cli::tellWatchers);
+    QObject::connect(&speaker, &Speaker::speakingChanged, &cli, &Cli::tellWatchers);
+    QObject::connect(&cli, &Cli::watchersChanged, &assistant, [&] { assistant.setIndicated(cli.watchers() > 0); });
+
     // `omarchy agent look app` sees an app by its window, and the one Omargo
     // has is for its settings.
     if (!shot.isEmpty()) {
@@ -175,6 +205,8 @@ int main(int argc, char *argv[]) {
 
     if (arguments.value(1) == "settings")
         emit assistant.settingsRequested();
+    else if (arguments.value(1) == "listen")
+        assistant.listen(true);
     else if (!Cli::startsHidden(arguments))
         assistant.show();
     else if (auto *panel = engine.rootObjects().constFirst()->property("panel").value<QObject *>())

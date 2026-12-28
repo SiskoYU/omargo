@@ -43,4 +43,19 @@ public:
     // What to press in "press Save", "click on the Undo button" and "klik op
     // Opslaan". Nothing when that is a key, such as Enter.
     static QString pressed(const QString &request);
+
+    // What is said to Omargo while it listens or works, and nothing else with it.
+    enum class Word {
+        None,
+        Stop, // What it is doing.
+        Deaf, // Listening.
+        Wait,
+        GoOn,
+        Yes,
+        No,
+        Filler, // "Okay", "thanks": nothing to do anything with.
+    };
+    static Word word(const QString &said);
+    // The end of it promises more: "open the browser and", "put it in the".
+    static bool isUnfinished(const QString &said);
 };

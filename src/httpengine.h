@@ -31,7 +31,7 @@ public:
     void warmUp() override;
     void send(const Message &message) override;
     void answerTool(const QString &callId, const Message &result, bool ok) override;
-    void steer(const QString &text) override;
+    void steer(const Message &message) override;
     void interrupt() override;
     void reset() override;
     bool busy() const override { return m_busy; }

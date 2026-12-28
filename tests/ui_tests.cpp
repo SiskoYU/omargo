@@ -269,6 +269,7 @@ private slots:
 
     void talking() {
         Ui ui;
+        ui.settings.setTalking("held");
         QVERIFY(ui.open());
         QQuickItem *talk = ui.find("talk");
         // Held down, it listens until it is let go.
@@ -322,6 +323,7 @@ private slots:
 
     void aSecondClickOnTheSameSpotSends() {
         Ui ui;
+        ui.settings.setTalking("held");
         QVERIFY(ui.open());
         const QPoint at = Ui::middle(ui.find("talk"));
         QTest::mouseClick(ui.panel(), Qt::LeftButton, {}, at);
@@ -330,6 +332,83 @@ private slots:
         ui.panel()->grabWindow();
         QTest::mouseClick(ui.panel(), Qt::LeftButton, {}, at);
         QCOMPARE(ui.taken(), QStringList({"startListening", "finishListening"}));
+    }
+
+    // The microphone can also stay on. One click for that, and one to end it.
+    void aClickKeepsListening() {
+        Ui ui;
+        QVERIFY(ui.open());
+        QQuickItem *talk = ui.find("talk");
+        const QPoint at = Ui::middle(talk);
+        QTest::mouseClick(ui.panel(), Qt::LeftButton, {}, at);
+        QCOMPARE(ui.taken(), QStringList({"startListening", "listen"}));
+        QVERIFY(!ui.shows("entry"));
+        QCOMPARE(ui.text("listens"), QString("Listening. Just say it."));
+
+        // Held down, it is for one thing that is said.
+        QVERIFY(ui.open());
+        QCOMPARE(talk->property("text").toString(), QString("Stop listening"));
+        QTest::mousePress(ui.panel(), Qt::LeftButton, {}, at);
+        QTest::qWait(400);
+        QTest::mouseRelease(ui.panel(), Qt::LeftButton, {}, at);
+        QCOMPARE(ui.taken(), QStringList({"startListening", "finishListening"}));
+
+        QVERIFY(ui.open());
+        QTRY_VERIFY(ui.find("field")->hasActiveFocus());
+        QTest::keyClick(ui.panel(), Qt::Key_Tab);
+        QTest::keyClick(ui.panel(), Qt::Key_Space);
+        QCOMPARE(ui.taken(), QStringList{"don't listen"});
+    }
+
+    void whileItListens() {
+        Ui ui;
+        ui.assistant.listen(true);
+        QTRY_VERIFY(ui.panel()->isVisible());
+        QTRY_VERIFY(ui.shows("hearingLine"));
+        QVERIFY(!ui.shows("entry"));
+        QTest::qWait(300);
+        QVERIFY(ui.find("box")->width() <= 320);
+        QVERIFY(ui.find("box")->height() < 70);
+        // What it hears, instead of the words.
+        ui.fakes.voice.setProperty("speaking", true);
+        QVERIFY(!ui.shows("listens"));
+        ui.fakes.voice.hear(.5);
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty()) {
+            for (int i = 0; i < 30; ++i)
+                ui.fakes.voice.hear(.1 + .5 * (i * 7 % 11) / 11);
+            QTest::qWait(100);
+            ui.panel()->grabWindow().save(path + "/hearing.png");
+        }
+        ui.fakes.voice.setProperty("speaking", false);
+        // Why it might not hear anything.
+        ui.fakes.voice.setProperty("obstacle", "taken");
+        QCOMPARE(ui.text("listens"), QString("Another app uses the microphone"));
+        ui.fakes.voice.setProperty("obstacle", "muted");
+        QCOMPARE(ui.text("listens"), QString("I hear nothing. Is your microphone on?"));
+        ui.fakes.voice.setProperty("obstacle", "");
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+            ui.panel()->grabWindow().save(path + "/listens.png");
+        ui.taken();
+        Ui::click(ui.find("deaf"));
+        QCOMPARE(ui.taken(), QStringList{"don't listen"});
+        QTRY_VERIFY(!ui.panel()->isVisible());
+    }
+
+    // The icon in the bar shows it, so the panel doesn't have to.
+    void somethingElseShowsIt() {
+        Ui ui;
+        ui.assistant.setAway(true);
+        ui.assistant.listen(true);
+        QTest::qWait(100);
+        QVERIFY(!ui.panel()->isVisible());
+        ui.assistant.become("acting");
+        QTest::qWait(100);
+        QVERIFY(!ui.panel()->isVisible());
+        ui.assistant.away = false;
+        ui.assistant.become("confirming");
+        QTRY_VERIFY(ui.panel()->isVisible());
+        ui.assistant.setAway(true);
+        QTRY_VERIFY(!ui.panel()->isVisible());
     }
 
     void talkingByKeyboard_data() {
@@ -341,6 +420,7 @@ private slots:
     void talkingByKeyboard() {
         QFETCH(int, key);
         Ui ui;
+        ui.settings.setTalking("held");
         QVERIFY(ui.open());
         QTRY_VERIFY(ui.find("field")->hasActiveFocus());
         QTest::keyClick(ui.panel(), Qt::Key_Tab);
@@ -1245,7 +1325,7 @@ private slots:
         QCOMPARE(ui.settings.view(), QString("screen"));
         QVERIFY(ui.inSettings("choice-screen")->property("checked").toBool());
         QVERIFY(!ui.inSettings("choice-window")->property("checked").toBool());
-        Ui::reach(ui.inSettings("choice-always"));
+        Ui::reach(item(ui.inSettings("confirm"), "choice-always"));
         QCOMPARE(ui.settings.confirm(), QString("always"));
         Ui::reach(ui.inSettings("choice-calm"));
         QCOMPARE(ui.settings.speed(), QString("calm"));
@@ -1256,6 +1336,14 @@ private slots:
             window->grabWindow().save(path + "/settings-general.png");
         QMetaObject::invokeMethod(ui.inSettings("choice-refuse"), "click");
         QCOMPARE(ui.settings.cookies(), QString("refuse"));
+        QCOMPARE(ui.settings.talking(), QString("always"));
+        QMetaObject::invokeMethod(ui.inSettings("choice-held"), "click");
+        QCOMPARE(ui.settings.talking(), QString("held"));
+        QVERIFY(ui.settings.speaks());
+        QMetaObject::invokeMethod(ui.inSettings("speaks"), "click");
+        QVERIFY(!ui.settings.speaks());
+        QMetaObject::invokeMethod(ui.inSettings("barIcon"), "click");
+        QVERIFY(ui.fakes.barIcon.shown);
         QVERIFY(ui.inSettings("choice-refuse")->property("checked").toBool());
         QMetaObject::invokeMethod(ui.inSettings("startAtLogin"), "click");
         QVERIFY(ui.settings.startAtLogin());

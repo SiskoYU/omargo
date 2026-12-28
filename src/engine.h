@@ -26,6 +26,8 @@ public:
     struct Message {
         QString text;
         QList<Picture> pictures;
+        // What the user said, as WAV files. Only for an AI that hears().
+        QList<QByteArray> sounds = {};
     };
     enum class Problem {
         NotSetUp, // The program or key is missing: the user has to do something in Settings.
@@ -53,12 +55,15 @@ public:
     virtual void answerTool(const QString &callId, const Message &result, bool ok) = 0;
     // More from the user while a turn runs. An engine that can't pass it on at
     // once adds it to the next tool answer, or the next request.
-    virtual void steer(const QString &text) = 0;
+    virtual void steer(const Message &message) = 0;
     // Ends the turn; nothing more is emitted for it, not even failed().
     virtual void interrupt() = 0;
     // Forgets the conversation, and keeps what warmUp() did.
     virtual void reset() = 0;
     virtual bool busy() const = 0;
+    // Whether it understands speech by itself, which beats what a small program
+    // on this PC makes of it.
+    virtual bool hears() const { return false; }
 
 signals:
     void toolCall(const QString &callId, const QString &name, const QJsonObject &arguments);

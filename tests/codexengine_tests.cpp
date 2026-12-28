@@ -231,11 +231,11 @@ private slots:
     void steersARunningTurn() {
         Talk talk(program());
         talk.engine.send({"slow", {}});
-        talk.engine.steer("the blue one"); // Before Codex has even started.
+        talk.engine.steer({"the blue one", {}}); // Before Codex has even started.
         QTRY_COMPARE(received("turn/start").size(), 1);
         QCOMPARE(received("turn/start")[0]["input"][0]["text"], "slow\n\nthe blue one");
         QTest::qWait(50);
-        talk.engine.steer("no, the red one");
+        talk.engine.steer({"no, the red one", {}});
         QTRY_COMPARE(talk.finished.size(), 1);
         QCOMPARE(talk.finished[0][0].toString(), "Noted.");
         const QJsonValue steered = received("turn/steer").value(0);
@@ -243,12 +243,30 @@ private slots:
         QCOMPARE(steered["input"][0]["text"], "no, the red one");
     }
 
+    void passesOnWhatWasSaid() {
+        Talk talk(program());
+        const QString url = "data:audio/wav;base64,UklGRg==";
+        talk.engine.send({"slow", {{"jpeg", "image/jpeg"}}, {"RIFF"}});
+        QTRY_COMPARE(received("turn/start").size(), 1);
+        const QJsonValue input = received("turn/start")[0]["input"];
+        QCOMPARE(input[0]["text"], "slow");
+        QCOMPARE(input[1]["type"], "audio");
+        QCOMPARE(input[1]["url"], url);
+        QCOMPARE(input[2]["type"], "image");
+        QTest::qWait(50);
+        talk.engine.steer({"More", {}, {"RIFF"}});
+        QTRY_COMPARE(talk.finished.size(), 1);
+        const QJsonValue steered = received("turn/steer").value(0)["input"];
+        QCOMPARE(steered[0]["text"], "More");
+        QCOMPARE(steered[1]["url"], url);
+    }
+
     void steersATurnThatHasNoNameYet() {
         Talk talk(program());
         talk.engine.warmUp();
         QTRY_COMPARE(talk.ready.size(), 1);
         talk.engine.send({"late", {}});
-        talk.engine.steer("and quickly");
+        talk.engine.steer({"and quickly", {}});
         QTRY_COMPARE(talk.finished.size(), 1);
         QCOMPARE(received("turn/steer").value(0)["input"][0]["text"], "and quickly");
     }
@@ -258,7 +276,7 @@ private slots:
         talk.engine.send({"slow", {}});
         QTRY_COMPARE(received("turn/start").size(), 1);
         QTest::qWait(50);
-        talk.engine.steer("too late");
+        talk.engine.steer({"too late", {}});
         QTRY_COMPARE(talk.finished.size(), 1);
         QTest::qWait(50);
         talk.engine.send({"hello", {}});
@@ -580,6 +598,7 @@ private slots:
         QVERIFY(models[0].pictures && models[0].isDefault);
         QVERIFY(!models[1].pictures && !models[1].isDefault);
         QVERIFY(models[0].fast && !models[1].fast);
+        QVERIFY(models[0].hears && !models[1].hears);
     }
 
     void goesFastOnlyWhenAsked() {

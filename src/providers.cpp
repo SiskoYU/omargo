@@ -252,6 +252,7 @@ struct Providers::Private {
 
     ProviderPlaces::Recipe recipe(const Entry &entry) const;
     bool canBeFast(const Entry &entry) const;
+    bool hears(const Entry &entry) const;
     bool ready(const Entry &entry, QString *why) const;
     Engine *build(const ProviderPlaces::Recipe &recipe);
     void settle();
@@ -314,7 +315,7 @@ QString Providers::Private::privacyOf(const QString &id, const QString &address)
     if (id == "chatgpt" || id == "openai")
         return tr("Pictures of your screen go to OpenAI.");
     if (id == "codex")
-        return tr("Pictures of your screen go to OpenAI, through Codex.");
+        return tr("Pictures of your screen go to OpenAI, through Codex, and so does the sound of what you say to Omargo.");
     if (id == "anthropic")
         return tr("Pictures of your screen go to Anthropic.");
     if (id == "gemini")
@@ -413,6 +414,7 @@ QVariantMap Providers::Private::map(const Entry &entry) const {
             {"link", kind.link},
             {"command", now.command},
             {"account", entry.id == "chatgpt" ? chatGpt->account() : QString()},
+            {"hears", hears(entry)},
             {"canBeFast", canBeFast(entry)},
             {"fast", settings->providerOption(entry.id, "fast") == "yes"}};
 }
@@ -939,7 +941,7 @@ void Providers::Private::lookCodex(int round) {
             for (const CodexEngine::Model &model : all) {
                 if (!model.pictures)
                     continue;
-                const AiModel found{model.id, model.name.isEmpty() ? model.id : model.name, model.note, 0, false, {}, {}, model.fast};
+                const AiModel found{model.id, model.name.isEmpty() ? model.id : model.name, model.note, 0, false, {}, {}, model.fast, model.hears};
                 if (model.isDefault)
                     models.prepend(found);
                 else
@@ -1057,7 +1059,13 @@ ProviderPlaces::Recipe Providers::Private::recipe(const Entry &entry) const {
             : entry.id == "gemini" ? places.gemini : entry.id == "mistral" ? places.mistral : places.openRouter;
     }
     recipe.fast = canBeFast(entry) && settings->providerOption(entry.id, "fast") == "yes";
+    recipe.hears = hears(entry);
     return recipe;
+}
+
+bool Providers::Private::hears(const Entry &entry) const {
+    const QString model = chosen(entry);
+    return std::any_of(entry.models.cbegin(), entry.models.cend(), [&](const AiModel &one) { return one.id == model && one.hears; });
 }
 
 // Only with a plan: on a key, fast mode is billed at twice the price.
@@ -1103,7 +1111,7 @@ Engine *Providers::Private::build(const ProviderPlaces::Recipe &recipe) {
     if (recipe.provider == "anthropic")
         return new AnthropicEngine({address, recipe.model, recipe.key}, q);
     if (recipe.provider == "codex")
-        return new CodexEngine({places.codex, recipe.model, recipe.fast}, q);
+        return new CodexEngine({places.codex, recipe.model, recipe.fast, recipe.hears}, q);
     return new ChatEngine({address, recipe.model, recipe.key, recipe.provider, recipe.local}, q);
 }
 

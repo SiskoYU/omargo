@@ -12,13 +12,14 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 
 constexpr int longest = 64 * 1024; // Of a line, in bytes.
 
 const QStringList &names() {
-    static const QStringList all{"open", "toggle", "talk", "talk-end", "ask", "stop", "settings", "status", "quit"};
+    static const QStringList all{"open", "toggle", "listen", "talk", "talk-end", "ask", "stop", "settings", "status", "quit"};
     return all;
 }
 
@@ -90,8 +91,9 @@ QString help() {
         {"omargo", Cli::tr("Start Omargo, or open its panel when it is running")},
         {"omargo start --hidden", Cli::tr("Start without opening the panel, for when you log in")},
         {"omargo toggle", Cli::tr("Open or close the panel")},
-        {"omargo talk", Cli::tr("Start listening")},
-        {"omargo talk-end", Cli::tr("Stop listening, and do what was said")},
+        {"omargo listen", Cli::tr("Listen to everything you say from now on, or stop that")},
+        {"omargo talk", Cli::tr("Listen to one thing")},
+        {"omargo talk-end", Cli::tr("Do what was said since then")},
         {"omargo ask <text>", Cli::tr("Ask for something, as if you typed it")},
         {"omargo stop", Cli::tr("Stop what Omargo is doing")},
         {"omargo settings", Cli::tr("Open the settings")},
@@ -169,8 +171,8 @@ std::optional<int> Cli::run(const QStringList &arguments, QTextStream &out, QTex
     Connection connection(socket);
     if (connection.state() == Connection::Absent) {
         // The settings are in the launcher too, where nobody would see it say
-        // that Omargo isn't running.
-        if (starting || command.name == "settings")
+        // that Omargo isn't running. And the icon in the bar starts it.
+        if (starting || command.name == "settings" || command.name == "listen")
             return std::nullopt;
         if (command.json)
             out << line({{"running", false}});
@@ -228,7 +230,48 @@ void Cli::welcome(QLocalSocket *client) {
     client->setReadBufferSize(longest);
     connect(client, &QLocalSocket::readyRead, this, [this, client] { answer(client); });
     // Nobody keeps a connection open for nothing.
-    QTimer::singleShot(5000, client, &QLocalSocket::abort);
+    QTimer::singleShot(5000, client, [this, client] {
+        if (!m_watchers.contains(client))
+            client->abort();
+    });
+}
+
+void Cli::watch(QLocalSocket *client) {
+    m_watchers << client;
+    connect(client, &QLocalSocket::disconnected, this, [this, client] {
+        if (m_watchers.removeAll(client))
+            emit watchersChanged();
+    });
+    client->write(line(m_watched ? m_watched() : QJsonObject()));
+    const auto read = [this, client] {
+        while (client->canReadLine()) {
+            const Command command{QJsonDocument::fromJson(client->readLine()).object().value("command").toString(), {}, false};
+            if (names().contains(command.name) && command.name != "ask" && command.name != "status")
+                emit received(command);
+        }
+        if (client->bytesAvailable() >= longest)
+            client->abort();
+    };
+    connect(client, &QLocalSocket::readyRead, this, read);
+    emit watchersChanged();
+    // A click may have come right behind it.
+    QTimer::singleShot(0, client, read);
+}
+
+void Cli::tellWatchers() {
+    if (m_watchers.isEmpty() || !m_watched)
+        return;
+    const QByteArray now = line(m_watched());
+    if (now == std::exchange(m_told, now))
+        return;
+    const QList<QLocalSocket *> all = m_watchers;
+    for (QLocalSocket *client : all) {
+        // One that stopped reading isn't waited for.
+        if (client->bytesToWrite() > longest)
+            client->abort();
+        else
+            client->write(now);
+    }
 }
 
 void Cli::answer(QLocalSocket *client) {
@@ -237,6 +280,10 @@ void Cli::answer(QLocalSocket *client) {
         return;
     client->disconnect(this); // One line each.
     const QJsonObject request = whole ? QJsonDocument::fromJson(client->readLine()).object() : QJsonObject();
+    if (request.value("command") == "watch") {
+        watch(client);
+        return;
+    }
     const Command command{request.value("command").toString(), request.value("text").toString(), false};
     const bool known = names().contains(command.name) && (command.name == "ask") == !command.text.trimmed().isEmpty();
 

@@ -21,6 +21,7 @@ class Learned;
 class Providers;
 class Reader;
 class Settings;
+class Speaker;
 class Takeover;
 class Voice;
 
@@ -31,7 +32,8 @@ class Assistant : public QObject {
     Q_OBJECT
     // hidden        nothing on screen but, perhaps, marks
     // ready         open, waiting for a request
-    // listening     the microphone is open
+    // hearing       the microphone stays open, and nothing else is going on
+    // listening     one thing is being said, between startListening() and finishListening()
     // transcribing  turning speech into text
     // thinking      waiting for the AI
     // acting        doing a step
@@ -42,6 +44,11 @@ class Assistant : public QObject {
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
     // A task is under way, also while the user talks or types to add to it.
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
+    // Omargo hears everything that is said, until it is told to stop: see listen().
+    Q_PROPERTY(bool listening READ listening NOTIFY listeningChanged)
+    // Whether the panel belongs on screen. While Omargo listens, that is only
+    // when there is something to read or to answer.
+    Q_PROPERTY(bool shown READ shown NOTIFY shownChanged)
     // What the user asked, and what the AI says, growing as it is written.
     Q_PROPERTY(QString request READ request NOTIFY requestChanged)
     Q_PROPERTY(QString answer READ answer NOTIFY answerChanged)
@@ -50,7 +57,7 @@ class Assistant : public QObject {
     Q_PROPERTY(int stepCount READ stepCount NOTIFY stepChanged)
     // No sign of progress for a while: say so, rather than seem stuck.
     Q_PROPERTY(bool slow READ slow NOTIFY slowChanged)
-    // {title, detail, kind, seconds}: seconds counts down to 0, which is a no.
+    // {title, detail, kind, seconds, note}: seconds counts down to 0, which is a no.
     Q_PROPERTY(QVariantMap confirmation READ confirmation NOTIFY confirmationChanged)
     // {message, action}: action is "settings", "retry", "repair" or empty.
     Q_PROPERTY(QVariantMap problem READ problem NOTIFY problemChanged)
@@ -89,6 +96,7 @@ public:
         History *history = nullptr;
         Learned *learned = nullptr;
         Binds *binds = nullptr;
+        Speaker *speaker = nullptr;
         // Seconds a question stays open; no answer is a no.
         int answerWithin = 45;
     };
@@ -96,6 +104,8 @@ public:
     ~Assistant() override;
 
     QString state() const { return m_state; }
+    bool listening() const { return m_listening; }
+    bool shown() const { return m_shown; }
     bool busy() const;
     QString request() const { return m_request; }
     QString answer() const { return m_answer; }
@@ -112,8 +122,13 @@ public:
     bool clickThrough() const { return m_clickThrough; }
     bool needsRepair() const { return m_needsRepair; }
 
-    // The shortcut went down or up: a tap opens or closes, holding it talks.
+    // The shortcut went down or up. A tap starts and stops listening, or opens
+    // and closes the panel, as Settings has it. Holding it down is for saying
+    // one thing.
     void press(bool down);
+    // Something else on screen, such as the icon in the bar, shows what Omargo
+    // is doing, so the panel isn't needed for that.
+    void setIndicated(bool indicated);
 
     // Opens the panel ready to type in, or closes it. A task that is under way goes on.
     Q_INVOKABLE void toggle();
@@ -123,12 +138,16 @@ public:
     Q_INVOKABLE void ask(const QString &text);
     // The user started typing: get the picture and the connection ready.
     Q_INVOKABLE void prepare();
+    // Listens to all that is said from now on, or no longer.
+    Q_INVOKABLE void listen(bool on);
+    // For one thing to say, from the one to the other.
     Q_INVOKABLE void startListening();
     Q_INVOKABLE void finishListening();
     // Ends the task at once, whatever it is doing.
     Q_INVOKABLE void stop();
     Q_INVOKABLE void resume();
-    // The answer to confirmation. Only ever from the user's own click or key.
+    // The answer to confirmation. Only ever from the user's own click or key, or
+    // from what they say; see Private::answered() for when that counts.
     Q_INVOKABLE void confirm(bool yes);
     Q_INVOKABLE void retry();
     Q_INVOKABLE void repair();
@@ -141,6 +160,8 @@ public:
 
 signals:
     void stateChanged();
+    void listeningChanged();
+    void shownChanged();
     void requestChanged();
     void answerChanged();
     void stepChanged();
@@ -163,6 +184,7 @@ private:
     Private *d = nullptr;
 
     QString m_state = "hidden";
+    bool m_listening = false, m_shown = false;
     QString m_request, m_answer, m_step;
     int m_stepCount = 0;
     bool m_slow = false;

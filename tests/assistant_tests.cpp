@@ -8,6 +8,7 @@
 #include "binds.h"
 #include "engine.h"
 #include "eyes.h"
+#include "fakemicrophone.h"
 #include "fakes.h"
 #include "hands.h"
 #include "history.h"
@@ -16,6 +17,7 @@
 #include "reader.h"
 #include "secrets.h"
 #include "settings.h"
+#include "speaker.h"
 #include "takeover.h"
 #include "voice.h"
 
@@ -29,6 +31,8 @@ public:
         bool ok;
     };
     QStringList sent, steered;
+    QList<qsizetype> sounds; // How many came with each request.
+    QList<QByteArray> heard;
     QList<Answer> answers;
     int interrupted = 0, setUps = 0, warm = 0, resets = 0;
 
@@ -38,9 +42,12 @@ public:
         instructions = told;
     }
     void warmUp() override { ++warm; }
-    void send(const Message &message) override { sent << message.text; }
+    void send(const Message &message) override {
+        sent << message.text;
+        sounds << message.sounds.size();
+    }
     void answerTool(const QString &id, const Message &result, bool ok) override { answers << Answer{id, result.text, int(result.pictures.size()), ok}; }
-    void steer(const QString &text) override { steered << text; }
+    void steer(const Message &message) override { steered << message.text; heard << message.sounds; }
     void interrupt() override { ++interrupted; }
     void reset() override { ++resets; }
     bool busy() const override { return false; }
@@ -51,30 +58,12 @@ public:
     void call(const QString &tool, const QJsonObject &arguments) { emit toolCall("1", tool, arguments); }
 };
 
-// Pretend programs for the microphone: one that says something out loud at
-// once, and one that needs a moment to write it down.
-QString program(const QTemporaryDir &directory, const QString &name, bool wanted) {
+// A program that isn't there, or one that pretends.
+QString program(const QTemporaryDir &directory, const QString &name, const QByteArray &body) {
     const QString path = directory.path() + '/' + name;
-    if (!wanted)
-        return "/nonexistent/" + name;
-    QByteArray body = "#!/bin/bash\n";
-    if (name == "record") {
-        constexpr int rate = 16000;
-        QByteArray sound(24 + rate * 2, Qt::Uninitialized);
-        const quint32 header[] = {0x2e736e64, 24, 0xffffffff, 3, rate, 1};
-        qToBigEndian<quint32>(header, 6, sound.data());
-        for (int i = 0; i < rate; ++i)
-            qToBigEndian(qint16(7000 * (0.6 + 0.4 * qSin(2 * M_PI * 4 * i / rate)) * qSin(2 * M_PI * 180 * i / rate)), sound.data() + 24 + i * 2);
-        QFile clip(path + ".au");
-        if (clip.open(QIODevice::WriteOnly))
-            clip.write(sound);
-        body += "cat '" + path.toUtf8() + ".au'\ntouch '" + path.toUtf8() + ".played'\nexec sleep 60\n";
-    } else {
-        body += "sleep 0.3\nprintf 'Loading audio file: \"x\"\\nProcessing 35001 samples (2.19s)...\\n\\nsend that mail\\n'\n";
-    }
     QFile file(path);
     if (file.open(QIODevice::WriteOnly))
-        file.write(body);
+        file.write("#!/bin/bash\ncd '" + directory.path().toUtf8() + "'\n" + body);
     file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     return path;
 }
@@ -103,7 +92,8 @@ class FakeProviders : public Providers {
 public:
     FakeProviders(Settings *settings, Secrets *secrets) : Providers(settings, secrets, nowhere()) {}
     FakeEngine fake;
-    bool ready = true;
+    bool ready = true, takesSound = false;
+    bool hears() const override { return takesSound; }
     Engine *engine(QString *why) override {
         if (!ready && why)
             *why = "Not ready.";
@@ -198,7 +188,9 @@ struct Desk {
     Takeover takeover{&hyprland};
     FakeApps apps{directory.path()};
     Reader reader{directory.path() + "/tesseract"}; // Which isn't there, unless reads() puts it there.
-    Voice voice;
+    FakeMicrophone microphone;
+    Voice voice{&microphone, directory.path() + "/transcribe", FakeMicrophone::detect};
+    Speaker speaker{{{}, directory.path() + "/espeak", "pw-play", {}}};
     History history{directory.path() + "/history.jsonl"};
     Learned learned{directory.path() + "/learned.json"};
     Binds binds{&hyprland};
@@ -206,14 +198,42 @@ struct Desk {
     FakeEngine &ai = providers.fake;
 
     explicit Desk(int answerWithin = 45, bool talks = false)
-        : voice(program(directory, "record", talks), program(directory, "transcribe", talks)), assistant([&] {
-              Assistant::Parts parts{&settings, &providers, &hyprland, &eyes, &hands, &takeover, &apps, &reader, &voice, &history, &learned, &binds};
+        : assistant([&] {
+              Assistant::Parts parts{&settings, &providers, &hyprland, &eyes, &hands, &takeover, &apps, &reader, &voice, &history, &learned, &binds, &speaker};
               parts.answerWithin = answerWithin;
               return parts;
           }()) {
         settings.setProvider("ollama");
         settings.setSpeed("fast");
+        settings.setTalking("held");
+        if (talks)
+            hears("send that mail");
         hyprland.follow();
+    }
+    // What this PC makes of the next thing that is said.
+    void hears(const QByteArray &text) { program(directory, "transcribe", "sleep 0.05\necho '" + text + "'\n"); }
+    // Listens all the time from now on, with something else to show it.
+    void listens() {
+        settings.setTalking("always");
+        hears("");
+        assistant.setIndicated(true);
+        assistant.listen(true);
+    }
+    // Something is said to the open microphone, and it is quiet for long enough.
+    void says(const QByteArray &text) {
+        hears(text);
+        microphone.play(FakeMicrophone::hiss(0.2) + FakeMicrophone::voice(1) + FakeMicrophone::hiss(0.32));
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        microphone.play(FakeMicrophone::hiss(1.6));
+    }
+    // Gives answers aloud from now on; each takes as long as asked for.
+    void speaks(const QByteArray &seconds = "0.05") {
+        program(directory, "espeak", "cat >> spoken\nexec sleep " + seconds + "\n");
+        speaker.lookAgain();
+    }
+    QString spoken() const {
+        QFile file(directory.path() + "/spoken");
+        return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).trimmed() : QString();
     }
 
     static Element button(const QString &name, const QString &role = "button") {
@@ -232,9 +252,8 @@ struct Desk {
     }
     // Talks for as long as the clip takes.
     void talk() {
-        QFile::remove(directory.path() + "/record.played");
         assistant.startListening();
-        QTRY_VERIFY(QFile::exists(directory.path() + "/record.played"));
+        microphone.say();
     }
     void terminal() { desktop.answers["j/clients"].replace("\"class\":\"browser\"", "\"class\":\"foot\""); }
     void install(const QByteArray &name) {
@@ -2162,10 +2181,6 @@ private slots:
 
     void theQuestionKeepsTheKeyboardWhenNothingWasHeard() {
         Desk desk(45, true);
-        QFile silent(desk.directory.path() + "/record");
-        QVERIFY(silent.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        silent.write("#!/bin/bash\nexec sleep 60\n");
-        silent.close();
         desk.assistant.ask("close this window");
         QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
         desk.assistant.press(true);
@@ -2253,6 +2268,433 @@ private slots:
         QVERIFY(desk.assistant.problem().value("message").toString().contains("stays out"));
         for (const QByteArray &line : desk.desktop.received())
             QVERIFY2(!line.contains("fullscreen") && !line.contains("window.close"), line.constData());
+    }
+
+    // — Listening all the time —
+
+    void listensUntilToldNotTo() {
+        Desk desk;
+        QSignalSpy keyboard(&desk.assistant, &Assistant::wantsKeyboardChanged);
+        desk.listens();
+        QVERIFY(desk.assistant.listening() && desk.microphone.isOpen);
+        QCOMPARE(desk.assistant.state(), QString("hearing"));
+        QVERIFY(!desk.assistant.shown());
+        // Somebody starts to talk, so everything is made ready.
+        desk.microphone.play(FakeMicrophone::voice(0.3));
+        QCOMPARE(desk.ai.warm, 1);
+        desk.says("What is this page about?");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QCOMPARE(desk.assistant.state(), QString("thinking"));
+        QCOMPARE(desk.assistant.request(), QString("What is this page about?"));
+        QVERIFY(!desk.assistant.shown());
+        QVERIFY(desk.ai.sent[0].startsWith("What is this page about?"));
+        QVERIFY(desk.ai.sent[0].contains("a word may be wrong") && desk.ai.sent[0].contains("[not for me]"));
+        QCOMPARE(desk.ai.sounds, QList<qsizetype>{0});
+        // Something to read is worth the panel.
+        emit desk.ai.textDelta("It is about birds.");
+        QVERIFY(desk.assistant.shown());
+        emit desk.ai.turnFinished("It is about birds.");
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.assistant.shown());
+
+        desk.says("And who wrote it?");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        emit desk.ai.turnFinished("Somebody.");
+        // The user was typing somewhere all this time.
+        QCOMPARE(keyboard.size(), 0);
+        desk.says("Stop listening.");
+        QVERIFY(!desk.assistant.listening() && !desk.microphone.isOpen);
+        QCOMPARE(desk.ai.sent.size(), 2);
+    }
+
+    void withNothingElseToShowItThePanelDoes() {
+        Desk desk;
+        desk.listens();
+        desk.assistant.setIndicated(false);
+        QCOMPARE(desk.assistant.state(), QString("hearing"));
+        QVERIFY(desk.assistant.shown());
+        desk.assistant.setIndicated(true);
+        QVERIFY(!desk.assistant.shown());
+        desk.assistant.listen(false);
+        QCOMPARE(desk.assistant.state(), QString("hidden"));
+        desk.assistant.setIndicated(false);
+        QVERIFY(!desk.assistant.shown());
+        // And one who types has the panel for it, whatever else there is.
+        desk.assistant.setIndicated(true);
+        desk.assistant.listen(true);
+        desk.assistant.show();
+        QCOMPARE(desk.assistant.state(), QString("ready"));
+        QVERIFY(desk.assistant.shown() && desk.assistant.listening());
+        desk.assistant.hide();
+        QCOMPARE(desk.assistant.state(), QString("hearing"));
+        QVERIFY(desk.assistant.listening() && desk.microphone.isOpen);
+    }
+
+    void aSingleWordIsForOmargo_data() {
+        QTest::addColumn<QByteArray>("word");
+        QTest::addColumn<QString>("when");
+        QTest::addColumn<QString>("state");
+        QTest::newRow("stop") << QByteArray("Stop!") << "busy" << "hearing";
+        QTest::newRow("in Dutch") << QByteArray("Stop maar.") << "busy" << "hearing";
+        QTest::newRow("wait") << QByteArray("Wacht even.") << "busy" << "paused";
+        QTest::newRow("thanks, while it works") << QByteArray("Okay.") << "busy" << "acting";
+        QTest::newRow("go on") << QByteArray("Ga door.") << "paused" << "thinking";
+        QTest::newRow("go on, nicely") << QByteArray("Ga maar door alsjeblieft.") << "paused" << "thinking";
+        QTest::newRow("no") << QByteArray("Nee.") << "paused" << "hearing";
+        QTest::newRow("never mind") << QByteArray("Never mind.") << "paused" << "hearing";
+        QTest::newRow("thanks") << QByteArray("Dank je wel!") << "idle" << "hearing";
+        QTest::newRow("yes, to somebody") << QByteArray("Ja.") << "idle" << "hearing";
+    }
+    void aSingleWordIsForOmargo() {
+        QFETCH(QByteArray, word);
+        QFETCH(QString, when);
+        QFETCH(QString, state);
+        Desk desk;
+        desk.listens();
+        if (when != "idle") {
+            desk.says("do two things here");
+            QTRY_COMPARE(desk.ai.sent.size(), 1);
+            desk.ai.act(R"([{"do":"wait","amount":4000}])");
+            QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+        }
+        if (when == "paused") {
+            desk.user("mouse");
+            QTRY_COMPARE(desk.assistant.state(), QString("paused"));
+            QVERIFY(desk.assistant.shown());
+        }
+        const qsizetype sent = desk.ai.sent.size();
+        desk.says(word);
+        QCOMPARE(desk.assistant.state(), state);
+        QVERIFY(desk.assistant.listening());
+        QCOMPARE(desk.ai.sent.size(), sent);
+        QVERIFY(desk.ai.steered.isEmpty());
+    }
+
+    void aWordAnswersTheQuestionOfTheAi() {
+        Desk desk;
+        desk.listens();
+        desk.says("open that document");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        emit desk.ai.turnFinished("There are two. Do you mean the newest?");
+        desk.says("Ja.");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY(desk.ai.sent[1].startsWith("Ja."));
+        // And "go on" is about what was stopped.
+        desk.assistant.stop();
+        desk.says("Ga door.");
+        QTRY_COMPARE(desk.ai.sent.size(), 3);
+    }
+
+    void moreIsSaidWhileItWorks() {
+        Desk desk;
+        desk.listens();
+        desk.says("make a list of these");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(R"([{"do":"wait","amount":3000}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+        desk.says("and sort them by name");
+        QCOMPARE(desk.ai.steered.size(), 1);
+        QVERIFY(desk.ai.steered[0].startsWith("and sort them by name"));
+        QVERIFY(desk.ai.steered[0].contains("as if it wasn't said") && !desk.ai.steered[0].contains("[not for me]"));
+        QCOMPARE(desk.assistant.state(), QString("acting"));
+    }
+
+    void whatIsForSomebodyElseLeavesNothing() {
+        Desk desk;
+        desk.listens();
+        desk.assistant.show();
+        ASKED(desk, "where is the button?");
+        desk.eyes.elements = {Desk::button("Send")};
+        desk.ai.call("mark", {{"marks", QJsonArray{QJsonObject{{"shape", "box"}, {"x", 10}, {"y", 10}, {"width", 50}, {"height", 20}, {"label", "Here"}}}}});
+        QTRY_COMPARE(desk.assistant.marks().size(), 1);
+        emit desk.ai.turnFinished("Up there.");
+        desk.assistant.hide();
+        desk.assistant.show();
+        emit desk.ai.turnFinished("");
+        desk.assistant.hide();
+        desk.says("what is this?");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        emit desk.ai.turnFinished("A page.");
+        QVERIFY(desk.assistant.shown());
+        const qsizetype known = desk.history.recent().size();
+
+        desk.says("did you feed the cat yet?");
+        QTRY_COMPARE(desk.ai.sent.size(), 3);
+        for (const char *piece : {"[not", " for", " me", "]"}) {
+            emit desk.ai.textDelta(piece);
+            QCOMPARE(desk.assistant.answer(), QString("A page."));
+        }
+        emit desk.ai.turnFinished("[not for me]");
+        // The answer from before is there again, with its request.
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.assistant.answer(), QString("A page."));
+        QCOMPARE(desk.assistant.request(), QString("what is this?"));
+        QCOMPARE(desk.history.recent().size(), known);
+        QVERIFY(!desk.assistant.busy() && desk.assistant.listening());
+
+        // One that begins like it is an answer after all.
+        desk.says("what does it say there?");
+        QTRY_COMPARE(desk.ai.sent.size(), 4);
+        emit desk.ai.textDelta("[not");
+        emit desk.ai.textDelta(" found]");
+        QCOMPARE(desk.assistant.answer(), QString("[not found]"));
+        emit desk.ai.turnFinished("[not found]");
+        QCOMPARE(desk.assistant.answer(), QString("[not found]"));
+        QCOMPARE(desk.history.recent().size(), known + 2);
+    }
+
+    // A conversation is going on that is none of anybody's business.
+    void stopsListeningToAConversation() {
+        Desk desk;
+        desk.listens();
+        for (int i = 1; i <= 8; ++i) {
+            QVERIFY(desk.assistant.listening());
+            desk.says("and then I told her that");
+            QTRY_COMPARE(desk.ai.sent.size(), i);
+            emit desk.ai.turnFinished("[not for me]");
+        }
+        QVERIFY(!desk.assistant.listening() && !desk.microphone.isOpen);
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.assistant.answer().contains("stopped listening"));
+        QVERIFY(desk.assistant.shown());
+        QCOMPARE(desk.history.recent().size(), 0);
+    }
+
+    void aQuestionCanBeAnsweredAloud_data() {
+        QTest::addColumn<QByteArray>("word");
+        QTest::addColumn<bool>("playing");
+        QTest::addColumn<QString>("comes");
+        QTest::newRow("yes") << QByteArray("Yes.") << false << "yes";
+        QTest::newRow("yes, in Dutch") << QByteArray("Ja, doe maar.") << false << "yes";
+        QTest::newRow("go on") << QByteArray("Ga door.") << false << "yes";
+        QTest::newRow("no") << QByteArray("Nee!") << false << "no";
+        QTest::newRow("something else") << QByteArray("Close the other one instead") << false << "more";
+        QTest::newRow("a word or two") << QByteArray("The window") << false << "";
+        QTest::newRow("a yes among more") << QByteArray("Yes I told her") << false << "more";
+        // A video could say it as well.
+        QTest::newRow("yes, while something plays") << QByteArray("Yes.") << true << "note";
+        QTest::newRow("no, while something plays") << QByteArray("No.") << true << "no";
+        QTest::newRow("thanks") << QByteArray("Okay.") << false << "";
+    }
+    void aQuestionCanBeAnsweredAloud() {
+        QFETCH(QByteArray, word);
+        QFETCH(bool, playing);
+        QFETCH(QString, comes);
+        Desk desk;
+        desk.listens();
+        desk.says("tidy this up for me");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(R"([{"do":"close_window","window":"w1"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QVERIFY(desk.assistant.shown());
+        const QString note = desk.assistant.confirmation().value("note").toString();
+        QVERIFY(note.contains("Say yes or no"));
+        // One that was on its way before the question was there is no answer.
+        desk.says("Yes.");
+        QCOMPARE(desk.assistant.state(), QString("confirming"));
+        QTest::qWait(3700);
+        desk.microphone.others = playing;
+        desk.says(word);
+        const auto closed = [&] {
+            for (const QByteArray &line : desk.desktop.received())
+                if (line.contains("window.close"))
+                    return true;
+            return false;
+        };
+        if (comes == "yes") {
+            QTRY_VERIFY(closed());
+            return;
+        }
+        QTest::qWait(100);
+        QVERIFY(!closed());
+        if (comes.isEmpty() || comes == "note") {
+            QCOMPARE(desk.assistant.state(), QString("confirming"));
+            QCOMPARE(desk.assistant.confirmation().value("note").toString() != note, comes == "note");
+            QVERIFY(desk.ai.steered.isEmpty());
+        } else {
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+            QVERIFY(desk.ai.answers[0].text.contains("said no"));
+            QCOMPARE(desk.ai.steered.size(), comes == "more" ? 1 : 0);
+        }
+    }
+
+    void theAiHearsItItself() {
+        Desk desk;
+        desk.providers.takesSound = true;
+        desk.listens();
+        desk.says("Maak een en pee vee sheet");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QCOMPARE(desk.ai.sounds, QList<qsizetype>{1});
+        // Not what this PC made of it: that would only lead it astray.
+        QVERIFY(!desk.ai.sent[0].contains("pee vee") && desk.ai.sent[0].contains("in the sound"));
+        QCOMPARE(desk.assistant.request(), QString("Maak een en pee vee sheet"));
+        desk.ai.act(R"([{"do":"wait","amount":3000}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+        desk.says("with three years in it");
+        QCOMPARE(desk.ai.heard.size(), 1);
+        QVERIFY(desk.ai.heard[0].startsWith("RIFF"));
+        desk.assistant.stop();
+
+        // Unless the user wants what they say to stay here.
+        desk.settings.setHearing("here");
+        desk.says("what is this?");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QCOMPARE(desk.ai.sounds.last(), 0);
+        QVERIFY(desk.ai.sent[1].startsWith("what is this?"));
+        desk.assistant.stop();
+
+        // What needs no AI doesn't go to one.
+        desk.settings.setHearing("ai");
+        desk.says("Volume up.");
+        QTRY_VERIFY(desk.log.contains("key XF86AudioRaiseVolume"));
+        QCOMPARE(desk.ai.sent.size(), 2);
+        // Without Voxtype there is still the sound.
+        QFile::remove(desk.directory.path() + "/transcribe");
+        desk.assistant.listen(false);
+        desk.assistant.listen(true);
+        QVERIFY(desk.assistant.listening());
+        desk.microphone.say();
+        QTRY_COMPARE(desk.ai.sent.size(), 3);
+        QCOMPARE(desk.ai.sounds.last(), 1);
+        QCOMPARE(desk.assistant.request(), QString("What you just said"));
+    }
+
+    void answersAloud() {
+        Desk desk;
+        desk.speaks("1");
+        desk.listens();
+        desk.says("what is this?");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        emit desk.ai.textDelta("A **page** about");
+        QVERIFY(!desk.assistant.shown());
+        emit desk.ai.turnFinished("A **page** about birds.");
+        QTRY_COMPARE(desk.spoken(), QString("A page about birds."));
+        QVERIFY(desk.speaker.speaking());
+        // Heard, so it needn't be read; but it is there for who opens the panel.
+        QCOMPARE(desk.assistant.state(), QString("hearing"));
+        QVERIFY(!desk.assistant.shown());
+        // Its own voice isn't an order.
+        desk.says("page about birds");
+        QTest::qWait(50);
+        QCOMPARE(desk.ai.sent.size(), 1);
+        QVERIFY(desk.speaker.speaking());
+        // Somebody else's is, and gets the word.
+        desk.says("and who wrote it?");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY(!desk.speaker.speaking());
+        const QString answer = "Three people:\n\n| Name | Year |\n|---|---|\n| A | 1 |";
+        emit desk.ai.turnFinished(answer);
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.assistant.shown());
+        desk.assistant.show();
+        QCOMPARE(desk.assistant.answer(), answer);
+
+        // Escape is enough to have it quiet.
+        QCOMPARE(desk.takeover.watching(), Takeover::Clicks);
+        desk.user("escape");
+        QTRY_VERIFY(!desk.speaker.speaking());
+
+        // Who types reads.
+        const QString before = desk.spoken();
+        desk.assistant.ask("what is this again?");
+        QTRY_COMPARE(desk.ai.sent.size(), 3);
+        emit desk.ai.turnFinished("Still that page.");
+        QVERIFY(!desk.speaker.speaking());
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.assistant.shown());
+        // And it can be turned off.
+        desk.settings.setSpeaks(false);
+        desk.assistant.hide();
+        desk.says("what is this again?");
+        QTRY_COMPARE(desk.ai.sent.size(), 4);
+        emit desk.ai.turnFinished("Still that page.");
+        QVERIFY(!desk.speaker.speaking() && desk.assistant.shown());
+        QCOMPARE(desk.spoken(), before);
+    }
+
+    void aTapStartsAndStopsListening() {
+        Desk desk(45, true);
+        desk.settings.setTalking("always");
+        desk.assistant.setIndicated(true);
+        desk.assistant.press(true);
+        desk.assistant.press(false);
+        QVERIFY(desk.assistant.listening() && !desk.assistant.wantsKeyboard() && !desk.assistant.shown());
+        // Held down by accident, that means nothing.
+        desk.assistant.press(true);
+        QTest::qWait(350);
+        desk.assistant.press(false);
+        QVERIFY(desk.assistant.listening());
+        desk.assistant.press(true);
+        desk.assistant.press(false);
+        QVERIFY(!desk.assistant.listening() && !desk.microphone.isOpen);
+        QCOMPARE(desk.assistant.state(), QString("hidden"));
+
+        // For one thing, it can still be held down.
+        desk.assistant.press(true);
+        QTRY_COMPARE(desk.assistant.state(), QString("listening"));
+        desk.microphone.say();
+        desk.assistant.press(false);
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QVERIFY(!desk.assistant.listening() && !desk.microphone.isOpen);
+        QVERIFY(!desk.ai.sent[0].contains("[not for me]"));
+
+        // Without anything to listen with, a tap is for typing.
+        desk.assistant.stop();
+        desk.assistant.hide();
+        QFile::remove(desk.directory.path() + "/transcribe");
+        desk.assistant.press(true);
+        desk.assistant.press(false);
+        QVERIFY(desk.assistant.wantsKeyboard() && !desk.assistant.listening());
+    }
+
+    void oneThingSaidOnPurposeEndsNothing() {
+        Desk desk(45, true);
+        desk.listens();
+        emit desk.microphone.shared(true);
+        QCOMPARE(desk.voice.obstacle(), QString("taken"));
+        desk.hears("write that down");
+        desk.assistant.press(true);
+        QTRY_COMPARE(desk.assistant.state(), QString("listening"));
+        desk.microphone.say();
+        desk.assistant.press(false);
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QVERIFY(desk.assistant.listening() && desk.microphone.isOpen);
+        desk.assistant.stop();
+        // Nor does saying nothing, or thinking better of it.
+        desk.assistant.startListening();
+        desk.assistant.finishListening();
+        QTRY_COMPARE(desk.assistant.state(), QString("hearing"));
+        desk.assistant.startListening();
+        desk.assistant.hide();
+        QCOMPARE(desk.assistant.state(), QString("hearing"));
+        desk.says("and what is this?");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+    }
+
+    void nobodyIsHeardAtALockedScreen() {
+        Desk desk;
+        desk.listens();
+        desk.desktop.answers["j/locked"] = R"({"locked":true})";
+        desk.says("what is this?");
+        desk.says("volume up");
+        QTest::qWait(50);
+        QVERIFY(desk.ai.sent.isEmpty() && desk.log.isEmpty());
+        QCOMPARE(desk.assistant.state(), QString("hearing"));
+    }
+
+    void saysWhyItCantListen() {
+        Desk desk;
+        desk.assistant.listen(true);
+        QVERIFY(!desk.assistant.listening());
+        QCOMPARE(desk.assistant.state(), QString("problem"));
+        QVERIFY(desk.assistant.problem().value("message").toString().contains("voxtype"));
+
+        desk.hears("");
+        desk.assistant.listen(true);
+        QVERIFY(desk.assistant.listening());
+        emit desk.voice.failed("The microphone is gone.");
+        QVERIFY(!desk.assistant.listening());
+        QCOMPARE(desk.assistant.problem().value("message").toString(), QString("The microphone is gone."));
     }
 };
 

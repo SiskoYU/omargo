@@ -20,6 +20,7 @@
         <file>PanelAnswer.qml</file>
         <file>PanelEntry.qml</file>
         <file>PanelHead.qml</file>
+        <file>PanelHearing.qml</file>
         <file>PanelNotice.qml</file>
         <file>PanelQuestion.qml</file>
         <file>Picker.qml</file>

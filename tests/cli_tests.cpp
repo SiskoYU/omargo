@@ -139,7 +139,7 @@ private slots:
         QTest::addColumn<QString>("text");
         QTest::newRow("nothing") << QStringList{} << "open" << "";
         QTest::newRow("start") << QStringList{"start"} << "open" << "";
-        for (const char *name : {"toggle", "talk", "talk-end", "stop", "settings", "quit"})
+        for (const char *name : {"toggle", "listen", "talk", "talk-end", "stop", "settings", "quit"})
             QTest::newRow(name) << QStringList{name} << name << "";
         QTest::newRow("ask") << QStringList{"ask", "open", "my downloads"} << "ask" << "open my downloads";
         QTest::newRow("ask about an option") << QStringList{"ask", "--help", "me"} << "ask" << "--help me";
@@ -300,6 +300,67 @@ private slots:
         QCOMPARE(client.readAll(), "{\"ok\":true}\n");
         QCOMPARE(received.size(), 1);
         QCOMPARE(received[0][0].value<Cli::Command>().name, "toggle");
+    }
+
+    // The icon in the bar.
+    void aWatcherHearsOfEveryChange() {
+        Cli cli;
+        QVERIFY(cli.listen());
+        QString state = "hidden";
+        cli.setWatched([&] { return QJsonObject{{"state", state}}; });
+        QSignalSpy received(&cli, &Cli::received), watchers(&cli, &Cli::watchersChanged);
+        cli.tellWatchers(); // Nobody there yet.
+        QLocalSocket one, other;
+        const auto next = [](QLocalSocket &from) {
+            return QTest::qWaitFor([&] { return from.canReadLine(); }, 2000)
+                ? QJsonDocument::fromJson(from.readLine())["state"].toString() : QString("nothing");
+        };
+        one.connectToServer(socket());
+        // A click may come right behind it.
+        one.write("{\"command\":\"watch\"}\n{\"command\":\"listen\"}\n");
+        QCOMPARE(next(one), QString("hidden"));
+        QTRY_COMPARE(received.size(), 1);
+        QCOMPARE(received[0][0].value<Cli::Command>().name, QString("listen"));
+        other.connectToServer(socket());
+        other.write("{\"command\":\"watch\"}\n");
+        QCOMPARE(next(other), QString("hidden"));
+        QCOMPARE(cli.watchers(), 2);
+
+        state = "hearing";
+        cli.tellWatchers();
+        QCOMPARE(next(one), state);
+        QCOMPARE(next(other), state);
+        // Only what is new.
+        cli.tellWatchers();
+        QTest::qWait(30);
+        QVERIFY(!one.canReadLine());
+
+        // Its clicks, and nothing it has no business with.
+        one.write("{\"command\":\"stop\"}\nnonsense\n{\"command\":\"confirm\"}\n{\"command\":\"ask\",\"text\":\"x\"}\n{\"command\":\"toggle\"}\n");
+        QTRY_COMPARE(received.size(), 3);
+        QCOMPARE(received[1][0].value<Cli::Command>().name, QString("stop"));
+        QCOMPARE(received[2][0].value<Cli::Command>().name, QString("toggle"));
+        QCOMPARE(one.state(), QLocalSocket::ConnectedState);
+
+        other.abort();
+        QTRY_COMPARE(cli.watchers(), 1);
+        QCOMPARE(watchers.size(), 3);
+        one.write(QByteArray(70000, 'a'));
+        QTRY_COMPARE(one.state(), QLocalSocket::UnconnectedState);
+        QTRY_COMPARE(cli.watchers(), 0);
+    }
+
+    // Other connections don't stay open for nothing.
+    void aWatcherStays() {
+        Cli cli;
+        QVERIFY(cli.listen());
+        QLocalSocket idle, watcher;
+        idle.connectToServer(socket());
+        watcher.connectToServer(socket());
+        watcher.write("{\"command\":\"watch\"}\n");
+        QTest::qWait(5300);
+        QCOMPARE(idle.state(), QLocalSocket::UnconnectedState);
+        QCOMPARE(watcher.state(), QLocalSocket::ConnectedState);
     }
 
     // As main() does it: a process of its own, with no application yet.

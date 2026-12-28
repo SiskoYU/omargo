@@ -619,7 +619,7 @@ private slots:
         Listener heard(engine.get());
         engine->send({"Go", {}});
         QTRY_COMPARE(heard.calls.size(), 1);
-        engine->steer("The blue one, please");
+        engine->steer({"The blue one, please", {}});
         engine->answerTool("callDDDD1", {"Seen", {picture}}, true);
         QTRY_COMPARE(heard.finished.size(), 1);
         QCOMPARE(server.requests.size(), 2);
@@ -636,7 +636,7 @@ private slots:
                           whole(kind, stream(kind, "And the right one."))};
         const auto engine = make(kind, server);
         Listener heard(engine.get());
-        connect(engine.get(), &Engine::textDelta, engine.get(), [&] { engine->steer("And the other?"); },
+        connect(engine.get(), &Engine::textDelta, engine.get(), [&] { engine->steer({"And the other?", {}}); },
                 Qt::SingleShotConnection);
         engine->send({"Which?", {}});
         QTRY_COMPARE(heard.finished.size(), 1);
@@ -655,7 +655,7 @@ private slots:
         const auto engine = make(kind, server);
         Listener heard(engine.get());
         engine->send({"Mail Anna", {}});
-        engine->steer("And say it's urgent");
+        engine->steer({"And say it's urgent", {}});
         QTRY_COMPARE(heard.failed.size(), 1);
         engine->send({"What time is it?", {}});
         QTRY_COMPARE(heard.finished.size(), 1);

@@ -102,6 +102,15 @@ QString dataUrl(const Engine::Picture &picture) {
     return "data:" + picture.mimeType + ";base64," + QString::fromLatin1(picture.data.toBase64());
 }
 
+QString dataUrl(const QByteArray &sound) { return "data:audio/wav;base64," + QString::fromLatin1(sound.toBase64()); }
+
+QJsonArray heard(const Engine::Message &message) {
+    QJsonArray all;
+    for (const QByteArray &sound : message.sounds)
+        all.append(QJsonObject{{"type", "audio"}, {"url", dataUrl(sound)}});
+    return all;
+}
+
 // What Codex may not do by itself. The isolated thread already leaves all of
 // it out; these keep it off should a later Codex read that more loosely.
 QJsonObject everythingOff() {
@@ -318,7 +327,7 @@ void CodexEngine::models(const QString &program, QObject *context, std::function
                 models.append({entry["model"].toString(), entry["displayName"].toString(),
                                // Left out by a Codex from before models without pictures.
                                !takes.isArray() || takes.toArray().contains("image"), entry["isDefault"].toBool(),
-                               entry["description"].toString(), fast});
+                               entry["description"].toString(), fast, takes.toArray().contains("audio")});
             }
             answer(models);
         });
@@ -467,8 +476,16 @@ void CodexEngine::startTurn() {
     m_lastError = {};
     m_threadUsed = true;
 
-    const QString text = (QStringList(message.text) + std::exchange(m_later, {})).join("\n\n");
-    QJsonArray input{QJsonObject{{"type", "text"}, {"text", text}}};
+    QStringList text(message.text);
+    QJsonArray sounds = heard(message);
+    for (const Message &more : std::exchange(m_later, {})) {
+        text << more.text;
+        for (const QJsonValue &sound : heard(more))
+            sounds.append(sound);
+    }
+    QJsonArray input{QJsonObject{{"type", "text"}, {"text", text.join("\n\n")}}};
+    for (const QJsonValue &sound : std::as_const(sounds))
+        input.append(sound);
     for (const Picture &picture : message.pictures)
         input.append(QJsonObject{{"type", "image"}, {"url", dataUrl(picture)}});
     // Low effort: what Omargo asks is one small step at a time, and the user is
@@ -499,22 +516,23 @@ void CodexEngine::adoptTurn(const QString &id) {
     if (!m_turn.isEmpty())
         return;
     m_turn = id;
-    for (const QString &text : std::exchange(m_later, {}))
-        steer(text);
+    for (const Message &message : std::exchange(m_later, {}))
+        steer(message);
 }
 
-void CodexEngine::steer(const QString &text) {
+void CodexEngine::steer(const Message &message) {
     if (m_turn.isEmpty()) {
-        m_later.append(text);
+        m_later.append(message);
         return;
     }
-    m_server->request("turn/steer",
-                      {{"threadId", m_thread}, {"expectedTurnId", m_turn},
-                       {"input", QJsonArray{QJsonObject{{"type", "text"}, {"text", text}}}}},
-                      [this, text, serial = m_serial](const QJsonObject &, const QJsonObject &error) {
+    QJsonArray input{QJsonObject{{"type", "text"}, {"text", message.text}}};
+    for (const QJsonValue &sound : heard(message))
+        input.append(sound);
+    m_server->request("turn/steer", {{"threadId", m_thread}, {"expectedTurnId", m_turn}, {"input", input}},
+                      [this, message, serial = m_serial](const QJsonObject &, const QJsonObject &error) {
                           // It was just done. Keep it, unless the user stopped it.
                           if (!error.isEmpty() && serial == m_serial && serial != m_settling)
-                              m_later.append(text);
+                              m_later.append(message);
                       });
 }
 
@@ -522,8 +540,16 @@ void CodexEngine::answerTool(const QString &callId, const Message &result, bool 
     const QJsonValue request = m_calls.take(callId);
     if (request.isUndefined() || request.isNull() || !m_server)
         return;
-    const QString text = (QStringList(result.text) + std::exchange(m_later, {})).join("\n\n");
-    QJsonArray content{QJsonObject{{"type", "inputText"}, {"text", text}}};
+    QStringList text(result.text);
+    QJsonArray sounds;
+    for (const Message &more : std::exchange(m_later, {})) {
+        text << more.text;
+        for (const QByteArray &sound : more.sounds)
+            sounds.append(QJsonObject{{"type", "inputAudio"}, {"audioUrl", dataUrl(sound)}});
+    }
+    QJsonArray content{QJsonObject{{"type", "inputText"}, {"text", text.join("\n\n")}}};
+    for (const QJsonValue &sound : std::as_const(sounds))
+        content.append(sound);
     for (const Picture &picture : result.pictures)
         content.append(QJsonObject{{"type", "inputImage"}, {"imageUrl", dataUrl(picture)}});
     m_server->send({{"id", request}, {"result", QJsonObject{{"success", ok}, {"contentItems", content}}}});

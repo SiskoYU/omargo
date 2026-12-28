@@ -19,6 +19,23 @@ SettingsPage {
         about: providers.current.privacy || qsTr("Nowhere yet: you haven't picked an AI.")
     }
     SettingRow {
+        title: qsTr("What understands your voice")
+        about: (settings.hearing === "ai" && providers.current.hears
+                ? qsTr("%1 gets the sound of what you say, and understands it better than this PC does.").arg(providers.current.name)
+                : qsTr("Voxtype turns what you say into text on this PC, and the AI gets only the text."))
+               + " " + qsTr("While Omargo listens, anything that sounds like speech goes to the AI with a picture of the screen, also what you say to somebody else. After a while of that it stops listening by itself.")
+        visible: voice.available
+        Choice {
+            objectName: "hearing"
+            Layout.fillWidth: true
+            visible: providers.current.hears || false
+            label: qsTr("What understands your voice")
+            options: [{ value: "ai", text: qsTr("The AI") }, { value: "here", text: qsTr("This PC") }]
+            value: settings.hearing
+            onPicked: value => settings.hearing = value
+        }
+    }
+    SettingRow {
         title: qsTr("Apps it never looks at")
         about: qsTr("Omargo doesn't see, read or touch these, whatever you or an AI ask. Add an app by its window class.")
 

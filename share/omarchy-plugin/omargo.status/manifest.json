@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "omargo.status",
+  "name": "Omargo",
+  "version": "1.0.0",
+  "author": "omargo",
+  "description": "Shows whether Omargo listens and what it is doing. Click to have it listen or not.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Omargo",
+    "description": "Shows whether Omargo listens and what it is doing. Click to have it listen or not.",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

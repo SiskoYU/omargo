@@ -1,19 +1,21 @@
 #include <QDir>
 #include <QFile>
 #include <QProcess>
-#include <QRandomGenerator>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtEndian>
-#include <QtMath>
 #include <QtTest>
 
+#include "fakemicrophone.h"
 #include "voice.h"
 
 namespace {
 
-constexpr int rate = 16000;
+constexpr int rate = 16000; // Of what comes out.
+using Sound = FakeMicrophone::Sound;
+Sound hiss(qreal seconds, int amplitude = 20) { return FakeMicrophone::hiss(seconds, amplitude); }
+constexpr auto voice = FakeMicrophone::voice;
 
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
@@ -36,78 +38,46 @@ bool alive(const QByteArray &pid) {
     return !QByteArray("ZX").contains(line.mid(line.lastIndexOf(')') + 2, 1));
 }
 
-// The hiss of a quiet room, in seconds.
-QList<qint16> hiss(qreal seconds, int amplitude = 20) {
-    QRandomGenerator random(7);
-    QList<qint16> samples(qRound(seconds * rate));
-    for (qint16 &sample : samples)
-        sample = random.bounded(-amplitude, amplitude + 1);
-    return samples;
-}
-
-// Something as loud as a voice, going up and down four times a second as
-// syllables do.
-QList<qint16> voice(qreal seconds) {
-    QList<qint16> samples(qRound(seconds * rate));
-    for (int i = 0; i < samples.size(); ++i)
-        samples[i] = 7000 * (0.6 + 0.4 * qSin(2 * M_PI * 4 * i / rate)) * qSin(2 * M_PI * 180 * i / rate);
-    return samples;
-}
-
-QByteArray au(const QList<qint16> &samples) {
-    QByteArray file(24 + samples.size() * 2, Qt::Uninitialized);
-    const quint32 header[] = {0x2e736e64, 24, 0xffffffff, 3, rate, 1};
-    qToBigEndian<quint32>(header, 6, file.data());
-    qToBigEndian<qint16>(samples.constData(), samples.size(), file.data() + 24);
-    return file;
-}
-
-// Voice with programs that only pretend: the recorder plays clip.au back, and
-// the transcriber keeps what it was given and answers with answer.
+// Voice with a microphone and a transcriber that only pretend: the transcriber
+// keeps what it was given and answers with answer.
 struct Studio {
     QTemporaryDir directory;
     QByteArray runtimeDirectory = qgetenv("XDG_RUNTIME_DIR");
-    QString recorder = path("record"), transcriber = path("transcribe");
+    QString transcriber = path("transcribe");
+    FakeMicrophone microphone;
 
-    explicit Studio(const QList<qint16> &sound = {}, const QByteArray &answer = "Open the settings.") {
+    explicit Studio(const QByteArray &answer = "Open the settings.") {
         QDir(directory.path()).mkdir("runtime");
         qputenv("XDG_RUNTIME_DIR", path("runtime").toUtf8());
-        write(path("clip.au"), au(sound));
         hears(answer);
-        script(recorder, "echo $$ > recorder.pid\necho \"$@\" > recorder.arguments\ncat clip.au\ntouch played\nexec sleep 60\n");
-        script(transcriber, "echo $$ > transcriber.pid\necho \"$@\" > transcriber.arguments\n"
-                            "stat -Lc '%a %h' \"${@: -1}\" > given.stat\ncat \"${@: -1}\" > given.wav\n"
-                            "cat answer\n");
+        script("echo $$ > transcriber.pid\necho \"$@\" > transcriber.arguments\necho >> times\n"
+               "stat -Lc '%a %h' \"${@: -1}\" > given.stat\ncat \"${@: -1}\" > given.wav\ncat answer\n");
     }
     ~Studio() { qputenv("XDG_RUNTIME_DIR", runtimeDirectory); }
 
     QString path(const QString &name) const { return directory.filePath(name); }
-    void script(const QString &file, const QByteArray &body) {
-        write(file, "#!/bin/bash\ncd '" + directory.path().toUtf8() + "'\n" + body);
-        QFile::setPermissions(file, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    void script(const QByteArray &body) {
+        write(transcriber, "#!/bin/bash\ncd '" + directory.path().toUtf8() + "'\n" + body);
+        QFile::setPermissions(transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     }
     // As voxtype 1.4 prints it.
     void hears(const QByteArray &text) {
         write(path("answer"), "Loading audio file: \"/proc/self/fd/9\"\nAudio format: 16000 Hz, 1 channel(s), Int\n"
                               "Processing 35001 samples (2.19s)...\n\n" + text + "\n");
     }
-    QByteArray pid(const QString &program) const { return read(path(program + ".pid")).trimmed(); }
+    QByteArray pid() const { return read(path("transcriber.pid")).trimmed(); }
+    // How often it was asked.
+    int times() const { return read(path("times")).size(); }
     // How long the clip was that the transcriber got; the header is 44 bytes.
-    qreal given() const { return qreal(read(path("given.wav")).size() - 44) / 2 / rate; }
+    qreal given() const { return seconds(read(path("given.wav"))); }
+    static qreal seconds(const QByteArray &wav) { return qreal(wav.size() - 44) / 2 / rate; }
     bool leftNothing() const {
-        return !alive(pid("recorder")) && !alive(pid("transcriber"))
+        return !alive(pid()) && !microphone.isOpen
             && QDir(path("runtime")).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
     }
 };
 
-// Talks until the recorder has played its clip, or has given up.
-void talk(Voice &voice, const Studio &studio) {
-    const QString played = studio.path("played");
-    QFile::remove(played);
-    voice.start();
-    QVERIFY(QTest::qWaitFor([&] { return QFile::exists(played) || !voice.listening(); }));
-    voice.finish();
-}
+Voice::Said said(const QSignalSpy &heard, int which = 0) { return heard.value(which).value(0).value<Voice::Said>(); }
 
 } // namespace
 
@@ -116,23 +86,24 @@ class VoiceTests : public QObject {
 
 private slots:
     void hearsWhatIsSaid() {
-        Studio studio(hiss(1) + voice(1) + hiss(1.5));
-        Voice voice(studio.recorder, studio.transcriber);
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
         QVERIFY(voice.available());
         QVERIFY(voice.missing().isEmpty());
 
         voice.start();
-        QVERIFY(voice.listening());
-        QTest::qWait(300);
+        QVERIFY(voice.listening() && studio.microphone.isOpen);
+        const qint64 before = Voice::now();
+        studio.microphone.play(hiss(1) + ::voice(1) + hiss(1.5));
         voice.finish();
-        QVERIFY(!voice.listening());
+        QVERIFY(!voice.listening() && !studio.microphone.isOpen);
         QTRY_COMPARE(heard.size(), 1);
-        QCOMPARE(heard[0][0].toString(), "Open the settings.");
+        QCOMPARE(said(heard).text, "Open the settings.");
+        QCOMPARE(said(heard).sound, read(studio.path("given.wav")));
+        QVERIFY(said(heard).alone);
+        QVERIFY(said(heard).began <= Voice::now() && said(heard).began > before - 3000);
         QCOMPARE(failed.size(), 0);
-
-        QCOMPARE(read(studio.path("recorder.arguments")).trimmed(),
-                 "--rate 16000 --channels 1 --format s16 --latency 40ms -");
         QVERIFY(read(studio.path("transcriber.arguments")).startsWith("--quiet --source local transcribe /proc/self/fd/"));
         QVERIFY(studio.leftNothing());
     }
@@ -147,8 +118,8 @@ private slots:
     void tellsVoxtypeTheLanguage() {
         QFETCH(QString, code);
         QFETCH(QString, told);
-        Studio studio(hiss(0.5) + ::voice(1) + hiss(0.5));
-        Voice voice(studio.recorder, studio.transcriber);
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         voice.setLanguage(code);
         QSignalSpy heard(&voice, &Voice::heard);
         talk(voice, studio);
@@ -157,61 +128,103 @@ private slots:
     }
 
     void givesTheTranscriberOnlyTheSpeech() {
-        Studio studio(hiss(1) + voice(1) + hiss(1.5));
-        Voice voice(studio.recorder, studio.transcriber);
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         QSignalSpy heard(&voice, &Voice::heard);
-        talk(voice, studio);
+        voice.start();
+        studio.microphone.play(hiss(1) + ::voice(1) + hiss(1.5));
+        voice.finish();
         QTRY_COMPARE(heard.size(), 1);
 
-        // A second of speech, with a fifth of a second on either side.
-        QVERIFY2(qAbs(studio.given() - 1.4) < 0.03, qPrintable(QString::number(studio.given())));
+        // A second of speech, with some room on either side.
+        QVERIFY2(qAbs(studio.given() - 1.5) < 0.05, qPrintable(QString::number(studio.given())));
         const QByteArray wav = read(studio.path("given.wav"));
         QCOMPARE(wav.left(4), "RIFF");
         QCOMPARE(qFromLittleEndian<quint32>(wav.constData() + 4), quint32(wav.size() - 8));
         QCOMPARE(wav.mid(8, 8), "WAVEfmt ");
         QCOMPARE(qFromLittleEndian<quint32>(wav.constData() + 24), quint32(rate));
         QCOMPARE(qFromLittleEndian<quint32>(wav.constData() + 40), quint32(wav.size() - 44));
-        // In the middle it is the voice, sample for sample.
-        const QList<qint16> said = ::voice(1);
-        const int from = 44 + 2 * (rate / 5 + 5000);
-        QCOMPARE(qFromLittleEndian<qint16>(wav.constData() + from), said[5000]);
+        // In the middle it is as loud as the voice.
+        int loudest = 0;
+        for (int i = 0; i < rate / 4; ++i)
+            loudest = qMax(loudest, qAbs(int(qFromLittleEndian<qint16>(wav.constData() + 44 + 2 * (rate / 2 + i)))));
+        QVERIFY2(qAbs(loudest - 7000) < 150, qPrintable(QString::number(loudest)));
         // Only this user can open it, and it has no name to find it by.
         QCOMPARE(read(studio.path("given.stat")).trimmed(), "600 0");
     }
 
+    // What 16000 samples a second can't hold would come out as something else.
+    void leavesOutWhatIsTooHigh() {
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        Sound whistle(Microphone::rate);
+        for (int i = 0; i < whistle.size(); ++i)
+            whistle[i] = 8000 * qSin(2 * M_PI * 12000 * i / Microphone::rate);
+        voice.start();
+        studio.microphone.play(whistle);
+        voice.finish();
+        QTRY_COMPARE(heard.size(), 1);
+        const QByteArray wav = said(heard).sound;
+        for (int i = rate / 4; i < rate / 2; ++i)
+            QVERIFY(qAbs(int(qFromLittleEndian<qint16>(wav.constData() + 44 + 2 * i))) < 80);
+    }
+
     void refusesSilence_data() {
-        QTest::addColumn<QList<qint16>>("sound");
-        QList<qint16> click = hiss(2);
-        for (int i = 0; i < rate / 50; ++i)
-            click[2000 + i] = click[28000 + i] = i % 2 ? 12000 : -12000;
-        QTest::newRow("a quiet room") << hiss(2);
+        QTest::addColumn<Sound>("sound");
+        Sound click = hiss(2);
+        for (int i = 0; i < Microphone::rate / 50; ++i)
+            click[6000 + i] = click[80000 + i] = i % 2 ? 12000 : -12000;
+        QTest::newRow("a quiet room") << hiss(2, 20);
         QTest::newRow("a noisy one") << hiss(2, 500);
         QTest::newRow("the click of a key") << click;
-        QTest::newRow("too short") << voice(0.25);
-        QTest::newRow("nothing yet") << QList<qint16>();
+        QTest::newRow("too short") << voice(0.08);
+        QTest::newRow("nothing yet") << Sound();
     }
     void refusesSilence() {
-        QFETCH(QList<qint16>, sound);
-        Studio studio(sound, "Thank you.");
-        Voice voice(studio.recorder, studio.transcriber);
+        QFETCH(Sound, sound);
+        Studio studio("Thank you.");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
-        talk(voice, studio);
+        voice.start();
+        studio.microphone.play(sound);
+        voice.finish();
         QTRY_COMPARE(failed.size(), 1);
-        QCOMPARE(failed[0][0].toString(), "I didn't hear anything.");
+        QVERIFY(failed[0][0].toString().startsWith("I didn't hear anything."));
         QCOMPARE(heard.size(), 0);
-        QVERIFY(studio.pid("transcriber").isEmpty());
+
+        // With the microphone open there is nobody waiting to be told.
+        voice.start(Voice::Always);
+        studio.microphone.play(sound + hiss(2));
+        QTest::qWait(50);
+        QCOMPARE(heard.size(), 0);
+        QCOMPARE(failed.size(), 1);
+        QVERIFY(voice.listening());
+        voice.cancel();
+        QVERIFY(studio.pid().isEmpty());
         QVERIFY(studio.leftNothing());
     }
 
     void suspectsAMutedMicrophone() {
-        Studio studio(QList<qint16>(2 * rate, 0));
-        Voice voice(studio.recorder, studio.transcriber);
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         QSignalSpy failed(&voice, &Voice::failed);
         voice.start();
-        QTest::qWait(1100);
+        studio.microphone.play(Sound(2 * Microphone::rate, 0));
         voice.finish();
         QTRY_COMPARE(failed.size(), 1);
         QVERIFY(failed[0][0].toString().contains("switched on"));
+
+        voice.start(Voice::Always);
+        QCOMPARE(voice.obstacle(), "");
+        studio.microphone.play(Sound(2 * Microphone::rate, 0));
+        QCOMPARE(voice.obstacle(), "muted");
+        studio.microphone.play(hiss(0.1));
+        QCOMPARE(voice.obstacle(), "");
+        // And one that gives nothing at all any more.
+        QTRY_COMPARE_WITH_TIMEOUT(voice.obstacle(), "muted", 3000);
+        voice.cancel();
+        QCOMPARE(voice.obstacle(), "");
     }
 
     void leavesOutWhatWasNotSaid_data() {
@@ -229,97 +242,313 @@ private slots:
     void leavesOutWhatWasNotSaid() {
         QFETCH(QByteArray, answer);
         QFETCH(QString, text);
-        Studio studio(hiss(0.5) + voice(1), answer);
-        Voice voice(studio.recorder, studio.transcriber);
+        Studio studio(answer);
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
         talk(voice, studio);
         QTRY_COMPARE(heard.size() + failed.size(), 1);
         if (text.isEmpty())
             QCOMPARE(failed.value(0).value(0).toString(), "I didn't hear anything.");
         else
-            QCOMPARE(heard.value(0).value(0).toString(), text);
+            QCOMPARE(said(heard).text, text);
     }
+
+    // Whisper learned from films, and hears their credits in a hum.
+    void leavesOutWhatIsMadeUp_data() {
+        QTest::addColumn<QByteArray>("answer");
+        QTest::addColumn<bool>("made");
+        for (const char *text : {"Thanks for watching!", "Thank you very much for watching.", "Ondertitels ingediend door de Amara.org gemeenschap", "TV GELDERLAND 2021", "you",
+                                 "Untertitelung des ZDF, 2020", "Subtitles by the community"})
+            QTest::newRow(text) << QByteArray(text) << true;
+        for (const char *text : {"Thanks, now open the settings.", "You can close it", "Turn on subtitles", "Close the subtitles window"})
+            QTest::newRow(text) << QByteArray(text) << false;
+    }
+    void leavesOutWhatIsMadeUp() {
+        QFETCH(QByteArray, answer);
+        QFETCH(bool, made);
+        Studio studio(answer);
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        voice.start(Voice::Always);
+        studio.microphone.say();
+        QTRY_COMPARE(studio.times(), 1);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        QCOMPARE(heard.size(), made ? 0 : 1);
+        QVERIFY(voice.listening());
+
+        // Whoever holds the key down and says thank you, says thank you.
+        talk(voice, studio);
+        QTRY_COMPARE(heard.size(), made ? 1 : 2);
+    }
+
+    // — With the microphone open —
+
+    void goesOnListening() {
+        Studio studio("Open the browser.");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed), speaking(&voice, &Voice::speakingChanged);
+        voice.start(Voice::Always);
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 1);
+        QCOMPARE(speaking.size(), 2);
+        QVERIFY(voice.listening() && studio.microphone.isOpen);
+        studio.hears("And now the notes.");
+        studio.microphone.say(2);
+        QTRY_COMPARE(heard.size(), 2);
+        QCOMPARE(said(heard, 1).text, "And now the notes.");
+        QVERIFY(qAbs(Studio::seconds(said(heard, 1).sound) - 2.5) < 0.05);
+        voice.cancel();
+        QVERIFY(!voice.listening());
+        QCOMPARE(failed.size(), 0);
+        QVERIFY(studio.leftNothing());
+    }
+
+    void waitsForTheRestOfASentence() {
+        Studio studio("Open the");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QStringList asked;
+        voice.setPatience([&](const QString &text) {
+            asked << text;
+            return text == "Stop." ? 300 : text == "Open the" ? 1800 : 800;
+        });
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        studio.microphone.play(hiss(0.2) + ::voice(1) + hiss(0.4));
+        QTRY_COMPARE(asked, QStringList{"Open the"});
+        studio.hears("Open the browser.");
+        // A pause that is longer than usual, and still the same sentence.
+        studio.microphone.play(hiss(1));
+        QCOMPARE(heard.size(), 0);
+        studio.microphone.play(::voice(1) + hiss(0.4));
+        QTRY_COMPARE(asked.size(), 2);
+        QCOMPARE(heard.size(), 0);
+        studio.microphone.play(hiss(0.5));
+        QTRY_COMPARE(heard.size(), 1);
+        QCOMPARE(said(heard).text, "Open the browser.");
+        QVERIFY(Studio::seconds(said(heard).sound) > 3.4);
+
+        // Nobody has to wait for more of "stop".
+        studio.hears("Stop.");
+        studio.microphone.play(::voice(0.4) + hiss(0.34));
+        QTRY_COMPARE(asked.size(), 3);
+        studio.microphone.play(hiss(0.04));
+        QTRY_COMPARE(heard.size(), 2);
+    }
+
+    void aSlowTranscriberHoldsNothingUp() {
+        Studio studio;
+        studio.script("n=$(cat n || echo 0); echo $((n + 1)) > n\nif [ $n = 0 ]; then sleep 0.4; echo first; else echo second; fi\n");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        studio.microphone.say(1, 1);
+        QTRY_COMPARE(read(studio.path("n")).trimmed(), "1");
+        studio.microphone.say(1, 1);
+        QTRY_COMPARE(heard.size(), 2);
+        // In the order in which it was said.
+        QCOMPARE(said(heard, 0).text, "first");
+        QCOMPARE(said(heard, 1).text, "second");
+    }
+
+    void nobodyTalksForever() {
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        studio.microphone.play(::voice(70));
+        QTRY_COMPARE(heard.size(), 1);
+        QVERIFY(qAbs(Studio::seconds(said(heard).sound) - 60) < 0.1);
+        QVERIFY(voice.listening());
+    }
+
+    void makesWayForAnotherApp() {
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        studio.microphone.play(::voice(0.5));
+        QVERIFY(voice.speaking());
+        emit studio.microphone.shared(true);
+        QCOMPARE(voice.obstacle(), "taken");
+        QVERIFY(!voice.speaking());
+        studio.microphone.say();
+        QTest::qWait(50);
+        QCOMPARE(heard.size(), 0);
+        emit studio.microphone.shared(false);
+        QCOMPARE(voice.obstacle(), "");
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 1);
+
+        // Holding the key down is meant for Omargo, whatever else records.
+        voice.start();
+        emit studio.microphone.shared(true);
+        studio.microphone.say();
+        voice.finish();
+        QTRY_COMPARE(heard.size(), 2);
+    }
+
+    void tellsWhetherAnythingElseWasPlaying() {
+        Studio studio("Yes.");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        studio.microphone.others = true;
+        studio.microphone.play(hiss(1) + ::voice(0.2));
+        studio.microphone.others = false;
+        studio.microphone.say(0.5);
+        QTRY_COMPARE(heard.size(), 1);
+        QVERIFY(!said(heard).alone);
+        // What played long before it doesn't matter.
+        studio.microphone.others = true;
+        studio.microphone.play(hiss(1));
+        studio.microphone.others = false;
+        studio.microphone.play(hiss(1));
+        studio.microphone.say(0.5);
+        QTRY_COMPARE(heard.size(), 2);
+        QVERIFY(said(heard, 1).alone);
+    }
+
+    void comesBackWhenTheMicrophoneDoes() {
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        voice.start(Voice::Always);
+        studio.microphone.isOpen = false;
+        emit studio.microphone.lost();
+        QVERIFY(voice.listening());
+        QTRY_VERIFY(studio.microphone.isOpen);
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 1);
+
+        studio.microphone.broken = true;
+        emit studio.microphone.lost();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 8000);
+        QVERIFY(failed[0][0].toString().contains("microphone"));
+        QVERIFY(!voice.listening());
+    }
+
+    void goesWithoutVoxtypeWhenTheAiHears() {
+        Studio studio;
+        Voice voice(&studio.microphone, studio.path("nowhere"), FakeMicrophone::detect);
+        QSignalSpy available(&voice, &Voice::availableChanged), heard(&voice, &Voice::heard);
+        QVERIFY(!voice.available());
+        voice.setSoundWillDo(true);
+        QVERIFY(voice.available());
+        QCOMPARE(available.size(), 1);
+        voice.start(Voice::Always);
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 1);
+        QCOMPARE(said(heard).text, "");
+        QVERIFY(qAbs(Studio::seconds(said(heard).sound) - 1.4) < 0.05);
+        voice.start();
+        studio.microphone.say();
+        voice.finish();
+        QTRY_COMPARE(heard.size(), 2);
+
+        // And a Voxtype that fails is no reason to give up.
+        studio.script("exit 1\n");
+        Voice other(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        other.setSoundWillDo(true);
+        QSignalSpy also(&other, &Voice::heard);
+        other.start(Voice::Always);
+        studio.microphone.say();
+        QTRY_COMPARE(also.size(), 1);
+    }
+
+    // — How loud —
 
     void showsHowLoudItIs() {
-        Studio studio(hiss(0.6, 500) + voice(1.4));
-        // In far smaller pieces than are worth showing, 10 ms each.
-        studio.script(studio.recorder, "exec 3< clip.au\nhead -c 24 <&3\n"
-                                       "for i in {1..200}; do head -c 320 <&3; sleep 0.008; done\nexec sleep 60\n");
-        Voice voice(studio.recorder, studio.transcriber);
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         QList<qreal> levels;
         connect(&voice, &Voice::levelChanged, &voice, [&] { levels << voice.level(); });
-        QSignalSpy heard(&voice, &Voice::heard);
-
         voice.start();
-        QTRY_VERIFY(!levels.isEmpty());
-        QElapsedTimer watch;
-        watch.start();
-        const int before = levels.size();
-        QTest::qWait(1200);
-        const qreal perSecond = (levels.size() - before) * 1000.0 / watch.elapsed();
-        QVERIFY2(perSecond > 5 && perSecond <= 30, qPrintable(QString::number(perSecond)));
+        studio.microphone.play(hiss(0.6, 500));
+        QVERIFY(levels.size() > 5 && levels.size() <= 15);
         QVERIFY(levels.first() > 0 && levels.first() < 0.4);
-        QTRY_VERIFY(voice.level() > 0.7);
+        studio.microphone.play(::voice(1));
+        QVERIFY(voice.level() > 0.4);
+        QVERIFY(*std::max_element(levels.cbegin(), levels.cend()) > 0.7);
         for (const qreal level : std::as_const(levels))
             QVERIFY(level >= 0 && level <= 1);
-
         voice.finish();
         QCOMPARE(voice.level(), 0.0);
-        const int after = levels.size();
-        QTRY_COMPARE(heard.size(), 1);
-        QCOMPARE(levels.size(), after);
+
+        // With the microphone open, a fan is nothing to look at.
+        voice.start(Voice::Always);
+        studio.microphone.play(hiss(1, 500));
+        QCOMPARE(voice.level(), 0.0);
+        studio.microphone.play(::voice(1));
+        QVERIFY(voice.level() > 0.4);
     }
+
+    // — Ending it —
 
     void cancelLeavesNothing_data() {
         QTest::addColumn<int>("moment");
-        for (int moment : {0, 1, 5, 20, 100, 400, 401, 405, 420, 450, 600})
+        for (int moment : {0, 1, 5, 20, 50, 100})
             QTest::addRow("%d ms", moment) << moment;
     }
-    // finish() is after 400 ms; the transcriber takes its time.
+    // After finish(), while the transcriber takes its time.
     void cancelLeavesNothing() {
         QFETCH(int, moment);
-        Studio studio(hiss(0.2) + voice(1));
-        studio.script(studio.transcriber, "echo $$ > transcriber.pid\nexec sleep 60\n");
-        Voice voice(studio.recorder, studio.transcriber);
-        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
-        QElapsedTimer watch;
-        watch.start();
-        voice.start();
-        bool finished = false;
-        while (watch.elapsed() < moment) {
-            if (watch.elapsed() >= 400 && !std::exchange(finished, true))
+        for (const Voice::Mode mode : {Voice::Held, Voice::Always}) {
+            Studio studio;
+            studio.script("echo $$ > transcriber.pid\nexec sleep 60\n");
+            Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+            QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+            voice.start(mode);
+            studio.microphone.say();
+            if (mode == Voice::Held)
                 voice.finish();
-            QTest::qWait(1);
+            QTest::qWait(moment);
+            voice.cancel();
+            QVERIFY(!voice.listening());
+            QCOMPARE(voice.level(), 0.0);
+            QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+            QVERIFY(studio.leftNothing());
+            QTest::qWait(20);
+            QCOMPARE(heard.size() + failed.size(), 0);
         }
-        voice.cancel();
-        QVERIFY(!voice.listening());
-        QCOMPARE(voice.level(), 0.0);
-        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
-        QVERIFY(studio.leftNothing());
-        QTest::qWait(50);
-        QCOMPARE(heard.size() + failed.size(), 0);
     }
 
     // Whoever shows the microphone may close it the moment something changes.
     void canBeCancelledFromItsOwnSignals() {
-        Studio studio(hiss(0.2) + voice(1));
-        Voice voice(studio.recorder, studio.transcriber);
-        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
-        const auto closing = connect(&voice, &Voice::listeningChanged, &voice, &Voice::cancel);
-        voice.start();
-        QVERIFY(!voice.listening());
-        disconnect(closing);
-        connect(&voice, &Voice::levelChanged, &voice, &Voice::cancel);
-        voice.start();
-        QTRY_VERIFY(!voice.listening());
-        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
-        QVERIFY(studio.leftNothing());
-        QCOMPARE(heard.size() + failed.size(), 0);
+        for (const Voice::Mode mode : {Voice::Held, Voice::Always}) {
+            Studio studio;
+            Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+            QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+            for (const auto signal : {&Voice::listeningChanged, &Voice::levelChanged, &Voice::speakingChanged}) {
+                const auto closing = connect(&voice, signal, &voice, &Voice::cancel);
+                voice.start(mode);
+                studio.microphone.say();
+                QVERIFY(!voice.listening());
+                disconnect(closing);
+            }
+            // And start again.
+            bool once = false;
+            const auto restarting = connect(&voice, &Voice::heard, &voice, [&] {
+                if (!std::exchange(once, true)) {
+                    voice.cancel();
+                    voice.start(mode);
+                }
+            });
+            voice.start(mode);
+            studio.microphone.say();
+            voice.finish();
+            QTRY_COMPARE(heard.size(), 1);
+            QVERIFY(voice.listening());
+            disconnect(restarting);
+            voice.cancel();
+            QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+            QVERIFY(studio.leftNothing());
+            QCOMPARE(failed.size(), 0);
+        }
     }
 
     void startsOver() {
-        Studio studio(hiss(0.2) + voice(1));
-        Voice voice(studio.recorder, studio.transcriber);
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
         talk(voice, studio);
         talk(voice, studio);
@@ -333,94 +562,83 @@ private slots:
     }
 
     void deletingItLeavesNothing() {
-        Studio studio(voice(1));
+        Studio studio;
+        studio.script("echo $$ > transcriber.pid\nexec sleep 60\n");
         {
-            Voice voice(studio.recorder, studio.transcriber);
-            voice.start();
-            QTRY_VERIFY(alive(studio.pid("recorder")));
+            Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+            voice.start(Voice::Always);
+            studio.microphone.say();
+            QTRY_VERIFY(alive(studio.pid()));
         }
         QVERIFY(studio.leftNothing());
     }
 
-    // The user's microphone must not stay open because Omargo crashed. This
-    // program runs itself with a Voice that is recording, and kills it.
-    void theRecorderDiesWithTheApp() {
-        Studio studio(voice(1));
-        QProcess app;
-        app.start(QCoreApplication::applicationFilePath(), {"--record", studio.recorder, studio.transcriber});
-        QTRY_VERIFY(alive(studio.pid("recorder")));
-        QTest::qWait(100);
-        QVERIFY(alive(studio.pid("recorder")));
-        app.kill();
-        QVERIFY(app.waitForFinished());
-        QTRY_VERIFY(!alive(studio.pid("recorder")));
-    }
-
-    void killsARecorderThatWillNotStop() {
-        Studio studio(hiss(0.2) + voice(1));
-        studio.script(studio.recorder, "trap '' TERM\necho $$ > recorder.pid\ncat clip.au\ntouch played\nexec sleep 60\n");
-        Voice voice(studio.recorder, studio.transcriber);
-        QSignalSpy heard(&voice, &Voice::heard);
-        talk(voice, studio);
-        QTRY_COMPARE(heard.size(), 1);
-        QVERIFY(studio.leftNothing());
-    }
-
     void stopsAfterTwoMinutes() {
-        Studio studio(voice(125));
-        Voice voice(studio.recorder, studio.transcriber);
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         QSignalSpy heard(&voice, &Voice::heard);
         voice.start();
+        studio.microphone.play(::voice(125));
         QTRY_COMPARE(heard.size(), 1);
         QVERIFY(!voice.listening());
         QCOMPARE(studio.given(), 120.0);
     }
 
+    // — What can go wrong —
+
     void saysWhatWentWrong_data() {
-        QTest::addColumn<QByteArray>("recorder");
         QTest::addColumn<QByteArray>("transcriber");
         QTest::addColumn<QString>("message");
-        QTest::newRow("no sound server") << QByteArray("echo 'Host is down' >&2\nexit 1\n") << QByteArray() << "microphone";
-        QTest::newRow("a program that can't run") << QByteArray("#") << QByteArray() << "microphone";
-        QTest::newRow("no model") << QByteArray()
-                                  << QByteArray("echo \"Error: Model not found: Model 'base' not found.\" >&2\nexit 1\n")
-                                  << "omarchy voxtype model";
-        QTest::newRow("a crash") << QByteArray() << QByteArray("kill -KILL $$\n") << "voxtype doctor";
-        QTest::newRow("an error") << QByteArray() << QByteArray("echo 'Open it'\nexit 1\n") << "voxtype doctor";
+        QTest::newRow("a program that can't run") << QByteArray("#") << "voxtype doctor";
+        QTest::newRow("no model") << QByteArray("echo \"Error: Model not found: Model 'base' not found.\" >&2\nexit 1\n") << "omarchy voxtype model";
+        QTest::newRow("a crash") << QByteArray("kill -KILL $$\n") << "voxtype doctor";
+        QTest::newRow("an error") << QByteArray("echo 'Open it'\nexit 1\n") << "voxtype doctor";
     }
     void saysWhatWentWrong() {
-        QFETCH(QByteArray, recorder);
         QFETCH(QByteArray, transcriber);
         QFETCH(QString, message);
-        Studio studio(hiss(0.2) + voice(1));
-        if (recorder == "#")
-            write(studio.recorder, "#!/no/such/interpreter\n");
-        else if (!recorder.isEmpty())
-            studio.script(studio.recorder, recorder);
-        if (!transcriber.isEmpty())
-            studio.script(studio.transcriber, transcriber);
-        Voice voice(studio.recorder, studio.transcriber);
-        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
-        talk(voice, studio);
+        for (const Voice::Mode mode : {Voice::Held, Voice::Always}) {
+            Studio studio;
+            if (transcriber == "#")
+                write(studio.transcriber, "#!/no/such/interpreter\n");
+            else
+                studio.script(transcriber);
+            Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+            QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+            voice.start(mode);
+            studio.microphone.say();
+            if (mode == Voice::Held)
+                voice.finish();
+            QTRY_COMPARE(failed.size(), 1);
+            QVERIFY2(failed[0][0].toString().contains(message), qPrintable(failed[0][0].toString()));
+            QVERIFY(!voice.listening());
+            QCOMPARE(heard.size(), 0);
+            QTRY_VERIFY(studio.leftNothing());
+        }
+    }
+
+    void saysThatThereIsNoMicrophone() {
+        Studio studio;
+        studio.microphone.broken = true;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy failed(&voice, &Voice::failed);
+        voice.start();
         QTRY_COMPARE(failed.size(), 1);
-        QVERIFY2(failed[0][0].toString().contains(message), qPrintable(failed[0][0].toString()));
+        QVERIFY(failed[0][0].toString().contains("microphone"));
         QVERIFY(!voice.listening());
-        QCOMPARE(heard.size(), 0);
-        QTRY_VERIFY(studio.leftNothing());
     }
 
     void saysWhatIsMissing() {
-        Studio studio(hiss(0.2) + voice(1));
+        Studio studio;
         const QString later = studio.path("later");
-        Voice voice(studio.recorder, later);
+        Voice voice(&studio.microphone, later, FakeMicrophone::detect);
         QSignalSpy available(&voice, &Voice::availableChanged), failed(&voice, &Voice::failed), heard(&voice, &Voice::heard);
         QVERIFY(!voice.available());
         QVERIFY(voice.missing().contains("omarchy install dictation voxtype"));
         voice.start();
-        QVERIFY(!voice.listening());
+        QVERIFY(!voice.listening() && !studio.microphone.isOpen);
         QCOMPARE(failed.size(), 1);
         QCOMPARE(failed[0][0].toString(), voice.missing());
-        QVERIFY(Voice(studio.path("nowhere"), studio.transcriber).missing().contains("omarchy pkg add pipewire-audio"));
 
         // Installed in the meantime.
         QVERIFY(QFile::rename(studio.transcriber, later));
@@ -431,26 +649,49 @@ private slots:
     }
 
     void needsAPlaceInMemory() {
-        Studio studio(hiss(0.2) + voice(1));
+        Studio studio;
         qunsetenv("XDG_RUNTIME_DIR");
-        Voice voice(studio.recorder, studio.transcriber);
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         QSignalSpy failed(&voice, &Voice::failed);
         talk(voice, studio);
         QTRY_COMPARE(failed.size(), 1);
         QVERIFY(failed[0][0].toString().contains("memory"));
     }
+
+    // RNNoise itself, with the words that ALSA's speaker test says.
+    void tellsSpeechFromNoise() {
+        const QByteArray recording = read("/usr/share/sounds/alsa/Front_Center.wav");
+        QVERIFY2(!recording.isEmpty(), "alsa-utils has the recording for this");
+        const qsizetype at = recording.indexOf("data") + 8;
+        Sound words((recording.size() - at) / 2);
+        qFromLittleEndian<qint16>(recording.constData() + at, words.size(), words.data());
+
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        // A fan, and somebody who types.
+        Sound noise = hiss(4, 300);
+        for (int key = 0; key < 24; ++key)
+            for (int i = 0; i < Microphone::rate / 100; ++i)
+                noise[key * Microphone::rate / 7 + 5000 + i] += (i % 7 - 3) * 2500 * qExp(-i / 80.0);
+        studio.microphone.play(noise);
+        QVERIFY(!voice.speaking());
+        QCOMPARE(studio.times(), 0);
+        studio.microphone.play(words + hiss(2, 300));
+        QTRY_COMPARE(heard.size(), 1);
+        const qreal length = Studio::seconds(said(heard).sound);
+        QVERIFY2(length > 1 && length < 2.2, qPrintable(QString::number(length)));
+    }
+
+private:
+    // One thing, with the key held down.
+    static void talk(Voice &voice, Studio &studio) {
+        voice.start();
+        studio.microphone.say();
+        voice.finish();
+    }
 };
 
-int main(int argc, char *argv[]) {
-    QCoreApplication app(argc, argv);
-    const QStringList arguments = app.arguments();
-    if (arguments.value(1) == "--record") {
-        Voice voice(arguments.value(2), arguments.value(3));
-        voice.start();
-        return app.exec();
-    }
-    VoiceTests tests;
-    return QTest::qExec(&tests, argc, argv);
-}
-
+QTEST_GUILESS_MAIN(VoiceTests)
 #include "voice_tests.moc"

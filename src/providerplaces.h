@@ -49,6 +49,9 @@ struct ProviderPlaces {
         bool local = false; // On this PC or the user's own network.
         int session = 0; // Which sign-in it belongs to.
         bool fast = false; // In OpenAI's fast mode.
+        // The model takes sound. That follows from the model, and a list that
+        // couldn't be read for once is no reason for another engine.
+        bool hears = false;
 
         bool operator==(const Recipe &other) const {
             return provider == other.provider && address == other.address && model == other.model && key == other.key

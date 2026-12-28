@@ -26,6 +26,9 @@ const QJsonObject &defaults() {
                                    "dashlane", "pinentry-qt", "gcr-prompter", "polkit-gnome-authentication-agent-1"}},
         {"cookies", ""},
         {"speechLanguage", ""},
+        {"talking", "always"},
+        {"hearing", "ai"},
+        {"speaks", true},
         {"startAtLogin", false},
         {"keepLog", true},
         {"learns", true},
@@ -36,7 +39,8 @@ const QJsonObject &defaults() {
 // The settings that are one of a few, and what they can be.
 const QHash<QString, QStringList> &choices() {
     static const QHash<QString, QStringList> known{{"view", {"screen", "window"}}, {"confirm", {"risky", "always"}},
-                                                   {"speed", {"calm", "balanced", "fast"}}, {"cookies", {"", "accept", "refuse", "ask"}}};
+                                                   {"speed", {"calm", "balanced", "fast"}}, {"cookies", {"", "accept", "refuse", "ask"}},
+                                                   {"talking", {"always", "held"}}, {"hearing", {"ai", "here"}}};
     return known;
 }
 

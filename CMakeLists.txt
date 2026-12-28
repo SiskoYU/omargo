@@ -15,6 +15,8 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(WAYLAND_PROTOCOLS_PACKAGE REQUIRED wayland-protocols)
 pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
+pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
+pkg_check_modules(RNNOISE REQUIRED IMPORTED_TARGET rnnoise)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 
 # The protocols that move the pointer and press keys, which wayland-protocols
@@ -45,7 +47,8 @@ add_library(omargo_core STATIC ${omargo_sources} ${protocol_sources})
 target_include_directories(omargo_core PUBLIC src PRIVATE ${CMAKE_BINARY_DIR})
 target_link_libraries(omargo_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus
-  LayerShellQt::Interface PkgConfig::WAYLAND PkgConfig::XKBCOMMON)
+  LayerShellQt::Interface PkgConfig::WAYLAND PkgConfig::XKBCOMMON
+  PkgConfig::PIPEWIRE PkgConfig::RNNOISE)
 target_compile_definitions(omargo_core PUBLIC OMARGO_VERSION="${PROJECT_VERSION}")
 target_compile_options(omargo_core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
@@ -83,5 +86,6 @@ include(GNUInstallDirs)
 install(TARGETS omargo RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES share/omargo.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES share/omargo.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(DIRECTORY share/omarchy-plugin DESTINATION ${CMAKE_INSTALL_DATADIR}/omargo)
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omargo)
 install(FILES protocols/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omargo RENAME LICENSE.protocols)

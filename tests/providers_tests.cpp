@@ -151,7 +151,7 @@ public:
         });
     }
     void answerTool(const QString &, const Message &, bool) override {}
-    void steer(const QString &) override {}
+    void steer(const Message &) override {}
     void interrupt() override {}
     void reset() override {}
     bool busy() const override { return false; }

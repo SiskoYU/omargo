@@ -645,6 +645,65 @@ private slots:
         QCOMPARE(Instant::match("go to firefox", apps, {window("0x2", "firefox", "News", 1)}).say, QString("Going to Firefox"));
     }
 
+    void knowsAWordForItself_data() {
+        using Word = Instant::Word;
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<Instant::Word>("word");
+        const auto add = [](const char *said, Word word) { QTest::newRow(said) << QString::fromUtf8(said) << word; };
+        add("Stop.", Word::Stop);
+        add("Stop maar.", Word::Stop);
+        add("Okay, stop now please!", Word::Stop);
+        add("never mind", Word::Stop);
+        add("Stop listening.", Word::Deaf);
+        add("Omargo, stop met luisteren.", Word::Deaf);
+        add("Zet de microfoon uit", Word::Deaf);
+        add("Wacht even.", Word::Wait);
+        add("Hold on", Word::Wait);
+        add("Ga verder.", Word::GoOn);
+        add("Continue.", Word::GoOn);
+        add("Ja, doe maar.", Word::Yes);
+        add("Yes please", Word::Yes);
+        add("No, don’t.", Word::No);
+        add("Nee, dank je.", Word::No);
+        add("Doe maar niet.", Word::No);
+        add("Oké.", Word::Filler);
+        add("Thank you!", Word::Filler);
+        // More than the word, so it is about something.
+        add("Stop the music", Word::None);
+        add("Stop de muziek even", Word::None);
+        add("Yes, but not that one", Word::None);
+        add("Don't open it", Word::None);
+        add("Wait for the download to finish", Word::None);
+        add("Continue with the second page", Word::None);
+        add("Open the browser", Word::None);
+        add("Is dat goed zo?", Word::None);
+        add("", Word::None);
+        add("...", Word::None);
+    }
+    void knowsAWordForItself() {
+        QFETCH(QString, said);
+        QFETCH(Instant::Word, word);
+        QCOMPARE(Instant::word(said), word);
+    }
+
+    void knowsWhenMoreIsToCome_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<bool>("more");
+        QTest::newRow("and") << "Open the browser and" << true;
+        QTest::newRow("a full stop behind it") << "Zet het in de." << true;
+        QTest::newRow("a comma") << "Open the browser," << true;
+        QTest::newRow("dots") << "Open the..." << true;
+        QTest::newRow("whole") << "Open the browser." << false;
+        QTest::newRow("a word that ends in one") << "Show me the sand" << false;
+        QTest::newRow("a long sentence with an end") << "Zoek op waar ik die ene foto van gisteren heb van." << false;
+        QTest::newRow("nothing") << "" << false;
+    }
+    void knowsWhenMoreIsToCome() {
+        QFETCH(QString, said);
+        QFETCH(bool, more);
+        QCOMPARE(Instant::isUnfinished(said), more);
+    }
+
     void isInstant() {
         fillDesktop();
         Apps apps({m_mine, m_shared});

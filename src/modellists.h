@@ -16,6 +16,7 @@ struct AiModel {
     QString digest; // Ollama's own name for exactly this version of it.
     QString address; // Of its own server, when every model has one.
     bool fast = false; // Can answer in OpenAI's fast mode.
+    bool hears = false; // Takes sound, by the way Omargo reaches it.
 };
 
 // The lists each service gives, down to the models that can do Omargo's work:

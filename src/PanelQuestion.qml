@@ -121,7 +121,7 @@ ColumnLayout {
 
         Words {
             Layout.fillWidth: true
-            text: qsTr("Without an answer, Omargo won't do it.")
+            text: question.asked.note || qsTr("Without an answer, Omargo won't do it.")
             color: Look.quiet
             font.pixelSize: Look.small
         }

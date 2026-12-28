@@ -24,6 +24,8 @@ class FakeAssistant : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString state MEMBER state NOTIFY stateChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
+    Q_PROPERTY(bool listening MEMBER listening NOTIFY listeningChanged)
+    Q_PROPERTY(bool shown READ shown NOTIFY shownChanged)
     Q_PROPERTY(QString request MEMBER request NOTIFY requestChanged)
     Q_PROPERTY(QString answer MEMBER answer NOTIFY answerChanged)
     Q_PROPERTY(QString step MEMBER step NOTIFY stepChanged)
@@ -45,7 +47,7 @@ public:
 
     QString state = "hidden", request, answer, step, screen;
     int stepCount = 0;
-    bool slow = false, pointerVisible = false, wantsKeyboard = false, draft = false, clickThrough = false, needsRepair = false;
+    bool listening = false, slow = false, away = false, pointerVisible = false, wantsKeyboard = false, draft = false, clickThrough = false, needsRepair = false;
     QVariantMap confirmation, problem;
     QPointF pointer;
     QVariantList marks;
@@ -54,17 +56,30 @@ public:
     QRect box;
 
     bool busy() const { return QStringList{"thinking", "acting", "confirming", "paused"}.contains(state); }
+    bool shown() const { return state != "hidden" && !away; }
+    // Something else shows it now, or no longer.
+    void setAway(bool gone) {
+        away = gone;
+        emit shownChanged();
+    }
     // The states in which the real one has the keyboard here.
     void become(const QString &next) {
-        const bool keyboard = !QStringList{"hidden", "thinking", "acting", "paused"}.contains(next);
+        const bool keyboard = !QStringList{"hidden", "hearing", "thinking", "acting", "paused"}.contains(next);
         if (wantsKeyboard != keyboard) {
             wantsKeyboard = keyboard;
             emit wantsKeyboardChanged();
         }
         state = next;
         emit stateChanged();
+        emit shownChanged();
     }
 
+    Q_INVOKABLE void listen(bool on) {
+        calls << (on ? "listen" : "don't listen");
+        listening = on;
+        emit listeningChanged();
+        become(on ? "hearing" : "hidden");
+    }
     Q_INVOKABLE void toggle() { calls << "toggle"; }
     Q_INVOKABLE void show() {
         calls << "show";
@@ -96,6 +111,8 @@ public:
 
 signals:
     void stateChanged();
+    void listeningChanged();
+    void shownChanged();
     void requestChanged();
     void answerChanged();
     void stepChanged();
@@ -224,11 +241,14 @@ class FakeVoice : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool available MEMBER available NOTIFY availableChanged)
     Q_PROPERTY(bool listening MEMBER listening NOTIFY listeningChanged)
+    Q_PROPERTY(bool speaking MEMBER speaking NOTIFY speakingChanged)
+    Q_PROPERTY(QString obstacle MEMBER obstacle NOTIFY obstacleChanged)
     Q_PROPERTY(qreal level MEMBER level NOTIFY levelChanged)
 
 public:
     using QObject::QObject;
-    bool available = true, listening = false;
+    bool available = true, listening = false, speaking = false;
+    QString obstacle;
     qreal level = 0;
     Q_INVOKABLE QVariantList languages() const {
         return {QVariantMap{{"id", "nl"}, {"name", "Dutch"}, {"note", "Nederlands"}},
@@ -242,7 +262,42 @@ public:
 signals:
     void availableChanged();
     void listeningChanged();
+    void speakingChanged();
+    void obstacleChanged();
     void levelChanged();
+};
+
+class FakeSpeaker : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool available MEMBER available NOTIFY availableChanged)
+
+public:
+    using QObject::QObject;
+    bool available = true;
+
+signals:
+    void availableChanged();
+};
+
+class FakeBarIcon : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool available MEMBER available NOTIFY changed)
+    Q_PROPERTY(bool shown MEMBER shown NOTIFY changed)
+    Q_PROPERTY(bool busy MEMBER busy NOTIFY changed)
+    Q_PROPERTY(QString problem MEMBER problem NOTIFY changed)
+
+public:
+    using QObject::QObject;
+    bool available = true, shown = false, busy = false;
+    QString problem;
+    Q_INVOKABLE void set(bool on) {
+        shown = on;
+        emit changed();
+    }
+    Q_INVOKABLE void refresh() {}
+
+signals:
+    void changed();
 };
 
 class FakeHistory : public QObject {
@@ -316,6 +371,8 @@ struct Fakes {
     FakeAssistant assistant;
     FakeProviders providers;
     FakeVoice voice;
+    FakeSpeaker speaker;
+    FakeBarIcon barIcon;
     FakeHistory history;
     FakeShortcut shortcut;
 
@@ -326,6 +383,8 @@ struct Fakes {
         context->setContextProperty("assistant", &assistant);
         context->setContextProperty("providers", &providers);
         context->setContextProperty("voice", &voice);
+        context->setContextProperty("speaker", &speaker);
+        context->setContextProperty("barIcon", &barIcon);
         context->setContextProperty("history", &history);
         context->setContextProperty("shortcut", &shortcut);
     }

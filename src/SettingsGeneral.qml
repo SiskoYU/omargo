@@ -25,8 +25,51 @@ SettingsPage {
     }
     SettingRow {
         title: qsTr("Shortcut")
-        about: qsTr("Opens Omargo from anywhere. Hold it down to talk.")
+        about: settings.talking === "always" && voice.available
+               ? qsTr("Press it and Omargo listens, until you press it again. Hold it down to say one thing.")
+               : qsTr("Opens Omargo from anywhere. Hold it down to talk.")
         ShortcutField { Layout.fillWidth: true }
+    }
+    SettingRow {
+        title: qsTr("How long it listens")
+        about: settings.talking === "always"
+               ? qsTr("Just talk, also while it works. “Stop” stops what it is doing, “wait” and “go on” do what they say, and “stop listening” turns the microphone off. To type, right-click the icon in the bar or open Omargo from the launcher.")
+               : qsTr("Omargo hears you only while you hold the shortcut down.")
+        visible: voice.available
+        Choice {
+            objectName: "talking"
+            Layout.fillWidth: true
+            label: qsTr("How long it listens")
+            options: [{ value: "always", text: qsTr("Until you turn it off") }, { value: "held", text: qsTr("While you hold the shortcut") }]
+            value: settings.talking
+            onPicked: value => settings.talking = value
+        }
+    }
+    SettingRow {
+        title: qsTr("Answer aloud")
+        about: speaker.available ? qsTr("When you talk to it, it talks back, with a voice on this PC. What is better read than heard still comes on the screen.")
+                                 : qsTr("When you talk to it, it can talk back. For that it needs a voice on this PC: install Piper with a voice for your language, or eSpeak NG, which is small and sounds like a robot: %1").arg("sudo pacman -S espeak-ng")
+        visible: voice.available
+        end: OnOff {
+            objectName: "speaks"
+            text: qsTr("Answer aloud")
+            enabled: speaker.available
+            checked: settings.speaks && speaker.available
+            onToggled: settings.speaks = checked
+        }
+    }
+    SettingRow {
+        title: qsTr("Icon in the bar")
+        about: barIcon.problem !== "" ? barIcon.problem
+             : qsTr("Moves while Omargo listens or works, so that nothing has to lie over your windows for that. Click it to have Omargo listen or not, and right-click it to type.")
+        visible: barIcon.available
+        end: OnOff {
+            objectName: "barIcon"
+            text: qsTr("Icon in the bar")
+            enabled: !barIcon.busy
+            checked: barIcon.shown
+            onToggled: barIcon.set(checked)
+        }
     }
     SettingRow {
         title: qsTr("What it sees")
@@ -79,7 +122,7 @@ SettingsPage {
     }
     SettingRow {
         title: qsTr("The language you talk in")
-        about: qsTr("Speech becomes text on this PC, with Voxtype. It does that better when it doesn't have to guess the language.")
+        about: qsTr("Voxtype turns speech into text on this PC, and does that better when it doesn't have to guess the language.")
         visible: voice.available
         Picker {
             objectName: "speechLanguage"

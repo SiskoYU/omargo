@@ -234,7 +234,7 @@ Window {
                 Repeater {
                     model: [
                         { title: qsTr("Anywhere") },
-                        { keys: settings.shortcut, what: qsTr("Open Omargo; hold to talk") },
+                        { keys: settings.shortcut, what: settings.talking === "always" && voice.available ? qsTr("Listen, or stop listening; hold to say one thing") : qsTr("Open Omargo; hold to talk") },
                         { title: qsTr("In the panel") },
                         { keys: "Enter", what: qsTr("Send") },
                         { keys: "Shift+Enter", what: qsTr("Start a new line") },

@@ -1,0 +1,175 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+
+// Omargo in the bar. It stays connected to the Omargo that runs, which sends a
+// line for every change, so nothing here has to ask how things are.
+//   a pointer          it doesn't listen
+//   five bars          it listens; they move along with a voice
+//   bars in a wave     it is thinking or talking
+//   a filled pointer   it is at work with the mouse and the keyboard
+// Click: listen or not. Right-click: type something. Middle-click: stop.
+BarWidget {
+  id: root
+  moduleName: "omargo.status"
+
+  property string socket: (Quickshell.env("XDG_RUNTIME_DIR") || "/nonexistent") + "/omargo.sock"
+  property bool running: false
+  property bool listening: false
+  property bool speaking: false
+  property bool talking: false
+  property real level: 0
+  property string mood: "hidden"
+  property string obstacle: ""
+
+  readonly property bool working: mood === "thinking" || mood === "acting"
+  readonly property bool wantsYou: mood === "confirming" || mood === "problem" || mood === "paused"
+  readonly property bool deaf: listening && obstacle !== ""
+  // Which of the four is drawn, and what it is about.
+  readonly property bool bars: running && !wantsYou && mood !== "acting" && (listening || talking || mood === "thinking" || mood === "listening")
+  readonly property string about: !running ? "absent"
+    : mood === "confirming" || mood === "problem" || mood === "paused" ? mood
+    : talking ? "talking"
+    : working ? mood
+    : speaking ? "speaking"
+    : deaf ? (obstacle === "taken" ? "taken" : "muted")
+    : listening || mood === "listening" ? "hearing" : "off"
+
+  function take(line) {
+    var now = null
+    try { now = JSON.parse(line) } catch (e) { return }
+    if (!now || typeof now.state !== "string") return
+    root.mood = now.state
+    root.listening = now.listening === true
+    root.speaking = now.speaking === true
+    root.talking = now.talking === true
+    root.obstacle = String(now.obstacle || "")
+    root.level = Math.max(0, Math.min(1, Number(now.level) || 0))
+    root.running = true
+  }
+  function gone() {
+    root.running = root.listening = root.speaking = root.talking = false
+    root.mood = "hidden"
+    root.obstacle = ""
+    root.level = 0
+  }
+  function tell(command) {
+    if (link.connected && root.running) {
+      link.write(JSON.stringify({ command: command }) + "\n")
+      link.flush()
+    } else if (root.bar) {
+      // An Omargo in ~/.local/bin may not be where the shell looks.
+      root.bar.run("PATH=\"$PATH:$HOME/.local/bin\"; exec omargo " + (command === "listen" ? "listen" : ""))
+    }
+  }
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+
+  Socket {
+    id: link
+    path: root.socket
+    connected: true
+    parser: SplitParser { onRead: line => root.take(line) }
+    onConnectionStateChanged: {
+      if (connected) {
+        write("{\"command\":\"watch\"}\n")
+        flush()
+      } else {
+        root.gone()
+      }
+    }
+  }
+  // Omargo may be started later. Nothing tells of that, and trying a socket
+  // that isn't there costs next to nothing.
+  Timer {
+    interval: 3000
+    running: !link.connected
+    repeat: true
+    onTriggered: link.connected = true
+  }
+
+  implicitWidth: button.implicitWidth
+  implicitHeight: button.implicitHeight
+
+  BarIconButton {
+    id: button
+    anchors.fill: parent
+    bar: root.bar
+    // The pointer from Omargo's own icon; the bars are drawn below.
+    text: root.bars ? " " : root.mood === "acting" ? "\u{F01C0}" : root.wantsYou ? (root.mood === "paused" ? "\u{F03E4}" : root.mood === "problem" ? "\u{F0028}" : "\u{F02D7}") : "\u{F01BF}"
+    slotSize: Style.bar.statusSlot
+    keepSpace: true
+    active: root.wantsYou || root.mood === "acting"
+    activeColor: root.mood === "acting" || root.mood === "paused" ? Commons.Color.accent : (root.bar ? root.bar.urgent : Commons.Color.urgent)
+    dimmed: !root.running
+    tooltipText: strings.t(root.about)
+    onPressed: function(which) {
+      if (which === Qt.RightButton) root.tell("toggle")
+      else if (which === Qt.MiddleButton) root.tell("stop")
+      else root.tell("listen")
+    }
+  }
+
+  // Working with the mouse, the pointer breathes.
+  SequentialAnimation {
+    running: root.mood === "acting" && Style.duration(1) > 0
+    loops: Animation.Infinite
+    onStopped: button.opacity = Qt.binding(() => root.running ? 1 : 0.45)
+    NumberAnimation { target: button; property: "opacity"; to: 0.45; duration: 600; easing.type: Easing.InOutSine }
+    NumberAnimation { target: button; property: "opacity"; to: 1; duration: 600; easing.type: Easing.InOutSine }
+  }
+
+  Row {
+    id: wave
+    anchors.centerIn: parent
+    height: Style.bar.iconSize
+    spacing: Math.max(1, Math.round(Style.bar.iconSize / 12))
+    visible: root.bars
+    opacity: root.deaf ? 0.45 : 1
+    scale: button.pressScale
+
+    // Goes from 0 to 1 for one wave from the first bar to the last.
+    property real phase: 0
+    readonly property bool busy: root.mood === "thinking" || root.talking
+    readonly property bool moves: root.bars && !root.deaf && Style.duration(1) > 0
+
+    // Thinking or talking, one wave follows the other. Listening to a quiet
+    // room, there is one every few seconds: enough to see that it is awake,
+    // and nothing to draw in between.
+    SequentialAnimation {
+      running: wave.moves && !root.speaking
+      loops: Animation.Infinite
+      onStopped: wave.phase = 0
+      NumberAnimation { target: wave; property: "phase"; from: 0; to: 1; duration: wave.busy ? 1000 : 1400 }
+      PauseAnimation { duration: wave.busy ? 0 : 2200 }
+    }
+
+    Repeater {
+      model: 5
+
+      Rectangle {
+        required property int index
+        // How far this bar is from where the wave is now.
+        readonly property real distance: Math.abs(wave.phase * 8 - 2 - index)
+        readonly property real swell: wave.phase > 0 && distance < 2 ? (1 + Math.cos(Math.PI * distance / 2)) / 2 : 0
+        // At rest it is a voice drawn small: the middle is the highest.
+        readonly property real rest: [0.22, 0.4, 0.55, 0.4, 0.22][index]
+        readonly property real heard: [0.5, 0.8, 1, 0.75, 0.45][index] * (0.35 + root.level * 0.65)
+
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.max(2, Math.round(Style.bar.iconSize / 7))
+        height: Math.max(width, Style.bar.iconSize * (root.speaking ? heard : Math.min(1, rest + swell * (wave.busy ? 0.6 : 0.4))))
+        radius: width / 2
+        color: root.deaf ? (root.bar ? root.bar.barForeground : Commons.Color.foreground) : Commons.Color.accent
+
+        Behavior on height {
+          enabled: root.speaking
+          NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic }
+        }
+      }
+    }
+  }
+}

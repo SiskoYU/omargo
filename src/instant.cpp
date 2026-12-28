@@ -448,3 +448,46 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
     const QString place = address.host().isEmpty() ? address.path() : address.host();
     return {{opened(address.toString(QUrl::FullyEncoded))}, tr("Opening %1").arg(place), {}, name};
 }
+
+Instant::Word Instant::word(const QString &said) {
+    static const QHash<QString, Word> all = [] {
+        QHash<QString, Word> all;
+        const auto add = [&all](Word word, const char *phrases) {
+            for (const QString &phrase : QString::fromUtf8(phrases).split('|'))
+                all.insert(phrase, word);
+        };
+        add(Word::Filler, "ok|oke|oké|okay|okee|oh|ah|aha|uh|uhm|um|eh|ehm|hm|hmm|mm|mhm|so|well|right|alright|good|great|nice|cool|super|perfect|thanks|thank you|thank you "
+                    "very much|thanks a lot|cheers|hello|hi|hey|dus|nou|tja|zo|top|prima|goed|mooi|fijn|precies|bedankt|dank je|dank u|dankjewel|dank je wel|dank u "
+                    "wel|hallo|hoi|gut|danke|danke schön|toll|merci|super merci|bien|gracias|vale|bueno|omargo|hey omargo|hallo omargo");
+        add(Word::Yes, "yes|yeah|yep|yup|sure|yes please|yes do it|do it|go ahead|yes go ahead|ja|jawel|ja hoor|ja graag|ja doe maar|doe maar|ja doe dat|doe dat maar|zeker|ja "
+                 "is goed|is goed|prima doe maar|ja bitte|mach das|ja mach das|oui|oui vas y|sí|si|sí hazlo");
+        add(Word::No, "no|nope|no thanks|no thank you|don't|don't do it|do not|no don't|better not|nee|nee dank je|nee bedankt|niet doen|nee niet doen|doe maar niet|nee doe maar "
+                "niet|liever niet|laat maar|nein|nein danke|lass das|non|non merci|no gracias");
+        add(Word::Stop, "stop|stop it|stop that|stop now|cancel|cancel that|cancel it|abort|never mind|nevermind|forget it|stoppen|stop maar|stop ermee|stop daarmee|stop met dat|hou "
+                  "op|houd op|hou maar op|ophouden|annuleer|annuleren|annuleer dat|halt|stopp|hör auf|abbrechen|arrête|arrête toi|para|detente|basta");
+        add(Word::Deaf, "stop listening|don't listen|do not listen|quit listening|stop listening to me|microphone off|turn off the microphone|turn the microphone off|mute yourself|go to "
+                  "sleep|stop met luisteren|stop maar met luisteren|niet meer luisteren|luister niet meer|luister niet|microfoon uit|zet de microfoon uit|zet je microfoon "
+                  "uit|doe de microfoon uit|ga maar slapen|ga slapen|hör auf zuzuhören|mikrofon aus|arrête d'écouter|deja de escuchar");
+        add(Word::Wait, "wait|wait a moment|wait a minute|wait a second|hold on|hang on|one moment|just a moment|pause|wacht|wacht even|wacht eens|wacht eens even|even wachten|momentje|een "
+                  "momentje|ogenblikje|pauze|pauzeer|warte|warte mal|moment|einen moment|attends|un moment|espera|un momento");
+        add(Word::GoOn, "continue|go on|carry on|keep going|resume|proceed|ga door|ga maar door|ga verder|ga maar verder|verder|doorgaan|weiter|mach weiter|continúa|sigue");
+        return all;
+    }();
+    static const QRegularExpression around("[^\\p{L}\\p{N}']+", QRegularExpression::UseUnicodePropertiesOption),
+        please("^((ok|oke|oké|okay|nou|hey|hé|omargo) )+(?=\\S)|( (please|now|then|maar|even|graag|alsjeblieft|alstublieft|bitte|omargo|dan|nu))+$");
+    QString plain = said.toLower().replace(QChar(0x2019), '\'').replace(around, " ").trimmed();
+    if (const auto found = all.constFind(plain); found != all.constEnd())
+        return *found;
+    return all.value(plain.remove(please).trimmed(), Word::None);
+}
+
+bool Instant::isUnfinished(const QString &said) {
+    static const QRegularExpression more("(,|-|…|\\.\\.\\.|\\b(and|or|but|the|a|an|to|in|on|at|of|for|with|from|then|that|because|if|when|my|en|of|maar|de|het|een|naar|op|aan|van|voor"
+                                         "|met|uit|dan|dat|die|omdat|als|mijn|und|oder|aber|der|die|das|ein|eine|zu|im|auf|mit|von|für|et|ou|mais|le|la|les|un|une|à|dans|sur|avec|pour"
+                                         "|y|o|pero|el|los|las|una|en|con|para))\\W?$",
+                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression whole("[.!?]$");
+    const QString text = said.trimmed();
+    // Whisper puts a full stop behind everything, also behind "open the."
+    return more.match(text).hasMatch() && !(whole.match(text).hasMatch() && text.count(' ') > 6);
+}

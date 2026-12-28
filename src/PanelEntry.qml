@@ -14,6 +14,8 @@ RowLayout {
     // More for a task that is under way, rather than a new request.
     property bool adding: false
     property bool canTalk: false
+    // A click on the microphone keeps it on from then on, also without the panel.
+    property bool staysOn: false
     property bool canSetUp: true
     property alias text: field.text
     // The button that is pointed at or has the keyboard, in words.
@@ -24,6 +26,7 @@ RowLayout {
     signal scrolled(bool up)
     signal talked()
     signal finished()
+    signal kept()
     signal settingsWanted()
 
     spacing: 4
@@ -154,8 +157,9 @@ RowLayout {
         Layout.alignment: Qt.AlignTop
         visible: entry.canTalk && entry.mode !== "transcribing"
         sign: "microphone"
-        text: qsTr("Hold to talk")
-        ink: entry.mode === "listening" || hovered || visualFocus ? Look.text : Look.quiet
+        text: !entry.staysOn ? qsTr("Hold to talk")
+            : assistant.listening ? qsTr("Stop listening") : qsTr("Click to keep listening, hold to say one thing")
+        ink: assistant.listening ? Look.accentText : entry.mode === "listening" || hovered || visualFocus ? Look.text : Look.quiet
 
         function begin() {
             since = Date.now();
@@ -173,6 +177,8 @@ RowLayout {
                 return;
             if (Date.now() - since > 350)
                 entry.finished();
+            else if (entry.staysOn)
+                entry.kept();
             else
                 latched = true;
             since = 0;
@@ -187,6 +193,8 @@ RowLayout {
                 return;
             if (entry.mode === "listening") {
                 entry.finished();
+            } else if (entry.staysOn) {
+                entry.kept();
             } else {
                 begin();
                 latched = true;

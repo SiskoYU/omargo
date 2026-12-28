@@ -29,6 +29,7 @@
 //   link         a page on how to get it or manage it
 //   command      what to run in a terminal to get further, when there is one
 //   account      who is signed in, when that is known
+//   hears        the chosen model understands speech by itself
 //   canBeFast    the chosen model has a fast mode with this plan
 //   fast         the user turned that on
 //
@@ -73,6 +74,8 @@ public:
     // The engine for the provider in use, made new when the choice, model,
     // address or key changed. Null, with why, when it isn't ready.
     virtual Engine *engine(QString *why = nullptr);
+    // The model in use understands speech by itself.
+    virtual bool hears() const { return current().value("hears").toBool(); }
 
 signals:
     void changed();

@@ -124,7 +124,7 @@ for line in sys.stdin:
             return {"id": "id-%d" % number, "model": "fake-%d" % number, "displayName": "Fake %d" % number,
                     "hidden": hidden, "isDefault": number == 1, "inputModalities": takes, "description": note,
                     "serviceTiers": [{"id": "priority", "name": "Fast"}] if number == 1 else []}
-        send({"id": id, "result": {"data": [model(1, False, ["text", "image"], "Quick."), model(2, False, ["text"], ""),
+        send({"id": id, "result": {"data": [model(1, False, ["text", "image", "audio"], "Quick."), model(2, False, ["text"], ""),
                                             model(3, True, ["text"], "")]}})
     elif method == "thread/start":
         threads += 1

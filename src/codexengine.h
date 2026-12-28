@@ -28,6 +28,7 @@ public:
         // OpenAI's fast mode: sooner done, and it uses up the plan 2 to 2.5
         // times as quickly. A model without it just answers at its usual speed.
         bool fast = false;
+        bool hears = false; // The model takes sound as well.
     };
     struct Model {
         QString id;
@@ -36,6 +37,7 @@ public:
         bool isDefault = false;
         QString note; // What OpenAI says about it, in English.
         bool fast = false; // Has a fast mode with this plan.
+        bool hears = false; // Takes sound.
     };
 
     explicit CodexEngine(const Options &options, QObject *parent = nullptr);
@@ -53,10 +55,11 @@ public:
     void warmUp() override;
     void send(const Message &message) override;
     void answerTool(const QString &callId, const Message &result, bool ok) override;
-    void steer(const QString &text) override;
+    void steer(const Message &message) override;
     void interrupt() override;
     void reset() override;
     bool busy() const override { return m_busy; }
+    bool hears() const override { return m_options.hears; }
 
 signals:
     // A conversation is open and the next request goes out at once.
@@ -104,7 +107,7 @@ private:
     int m_settling = 0; // The turn that was cut off and that Codex is still ending.
     QString m_turn; // Empty until Codex has named it.
     QHash<QString, QJsonValue> m_calls; // Tool calls without an answer, and the request each came in.
-    QStringList m_later; // What the user added and Codex didn't take yet.
+    QList<Message> m_later; // What the user added and Codex didn't take yet.
 
     QString m_answer;
     bool m_wrote = false, m_newMessage = false;

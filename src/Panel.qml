@@ -38,7 +38,8 @@ Window {
 
     // While Omargo works on the desktop the panel keeps out of the way.
     readonly property bool slim: (working && !answering || state === "paused") && !adding
-    readonly property int boxWidth: slim ? Math.min(460, width) : width
+    readonly property bool hearing: state === "hearing"
+    readonly property int boxWidth: hearing ? Math.min(320, width) : slim ? Math.min(460, width) : width
     readonly property int boxHeight: content.height + 2 * box.border.width
     // Where the box is going, not where it is on its way there.
     readonly property rect boxTarget: Qt.rect(Math.round((width - boxWidth) / 2), low ? height - boxHeight : 0, boxWidth, boxHeight)
@@ -76,7 +77,7 @@ Window {
     function settle() {
         if (warming)
             visible = warming = false;
-        const wanted = assistant.state !== "hidden";
+        const wanted = assistant.shown;
         const named = name => Application.screens.find(screen => screen.name === name);
         monitor = named(assistant.screen) || named(shownOn) || Application.screens[0];
         if (visible && (!wanted || (monitor && monitor.name !== shownOn)))
@@ -120,7 +121,7 @@ Window {
     // The first time costs a graphics context, shaders and letters, and takes
     // some 200 ms. Have that behind us before the user asks for the panel.
     function warmUp() {
-        if (visible || assistant.state !== "hidden")
+        if (visible || assistant.shown)
             return;
         place();
         warming = true;
@@ -191,6 +192,7 @@ Window {
     Connections {
         target: assistant
         function onStateChanged() { panel.settle(); }
+        function onShownChanged() { panel.settle(); }
         function onScreenChanged() { panel.settle(); }
         function onClickThroughChanged() { panel.shape(); }
         function onMarksChanged() { panel.dodge(); }
@@ -297,6 +299,15 @@ Window {
                 duration: Look.quick
             }
 
+            PanelHearing {
+                objectName: "hearingLine"
+                Layout.fillWidth: true
+                Layout.margins: 8
+                Layout.leftMargin: 14
+                visible: panel.hearing
+                onStopped: assistant.listen(false)
+            }
+
             PanelHead {
                 id: head
                 objectName: "head"
@@ -400,6 +411,7 @@ Window {
                 previous: panel.adding ? "" : panel.previous
                 adding: panel.adding
                 canTalk: voice.available && !panel.adding
+                staysOn: settings.talking === "always"
                 canSetUp: panel.open
                 onTyped: {
                     if (panel.prepared)
@@ -411,6 +423,7 @@ Window {
                 onScrolled: up => answer.scroll(up ? 40 - answer.height : answer.height - 40)
                 onTalked: assistant.startListening()
                 onFinished: assistant.finishListening()
+                onKept: assistant.listen(!assistant.listening)
                 onSettingsWanted: panel.openSettings()
             }
 

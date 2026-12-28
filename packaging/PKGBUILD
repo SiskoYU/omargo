@@ -10,15 +10,17 @@ arch=(x86_64 aarch64)
 # repository. Without it, this is an address that can't exist.
 url="${OMARGO_URL:-https://set-OMARGO_URL-first.invalid/omargo}"
 license=('MIT AND HPND-sell-variant')
-depends=(qt6-base qt6-declarative qt6-svg qt6-wayland layer-shell-qt wayland libxkbcommon libsecret xdg-utils gtk3 at-spi2-core)
+depends=(qt6-base qt6-declarative qt6-svg qt6-wayland layer-shell-qt wayland libxkbcommon libsecret libpipewire rnnoise xdg-utils gtk3 at-spi2-core)
 makedepends=(cmake wayland-protocols)
-checkdepends=(dbus python ttf-dejavu tesseract tesseract-data-eng)
+checkdepends=(alsa-utils dbus python ttf-dejavu tesseract tesseract-data-eng)
 optdepends=(
   'hyprland: the desktop it works on'
   'tesseract: checks what is written on a button before pressing it'
   'tesseract-data-eng: the same, for English'
   'voxtype-bin: talk instead of typing'
-  'pipewire-audio: the microphone'
+  'pipewire-audio: takes the sound of the speakers out of what it hears, and plays answers'
+  'piper-tts: answers aloud, with a voice you download'
+  'espeak-ng: answers aloud, like a robot'
   'ollama: an AI on your own PC'
   'openai-codex: a ChatGPT plan through the Codex program'
 )

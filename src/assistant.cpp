@@ -24,6 +24,7 @@
 #include "providers.h"
 #include "reader.h"
 #include "settings.h"
+#include "speaker.h"
 #include "takeover.h"
 #include "tools.h"
 #include "voice.h"
@@ -34,6 +35,13 @@ constexpr int holdToTalk = 280; // Milliseconds before a press counts as holding
 constexpr int slowAfter = 10000;
 constexpr int letsGoIn = 70; // The panel gives the keyboard back to the app in a frame or two.
 constexpr int mostCalls = 60; // For one request. A model that goes in circles stops here.
+// Nobody says yes to a question that they can't have read or heard yet.
+constexpr int readsIn = 400;
+// So many times in a row was it somebody else who was being talked to.
+constexpr int mostStrays = 8;
+
+// What the AI answers when something wasn't meant for it.
+const QString notForMe = QStringLiteral("[not for me]");
 
 // The window a person would hit at this point.
 Window windowAt(const QPoint &point, const QList<Window> &windows) {
@@ -140,8 +148,23 @@ struct Assistant::Private : QObject {
     bool interjecting = false, held = false, cutShort = false;
     Action::Type doing = Action::Invalid;
     Window doingIn;
-    // Everything the user said for this task, for doing it once more.
-    QStringList said;
+    // Something the user typed or said, with the sound of it if there is any.
+    struct Part {
+        QString text;
+        QByteArray sound = {};
+        bool spoken = false;
+        // Heard while the microphone just stood open, so it may have been meant
+        // for somebody else.
+        bool overheard = false;
+    };
+    // All of it for this task, for doing it once more.
+    QList<Part> said;
+    static QString textOf(const QList<Part> &parts) {
+        QStringList lines;
+        for (const Part &part : parts)
+            lines << part.text;
+        return lines.join('\n');
+    }
     QElapsedTimer letGo;
 
     // The window that is meant to have the keyboard, and what has it there, as
@@ -173,8 +196,29 @@ struct Assistant::Private : QObject {
     QPoint stillAt;
     int stillTries = 0;
     QRect panel;
-    bool shownByPress = false, pressDown = false;
+    bool pressDown = false;
+    // What it means that the shortcut is let go of, when it was only a tap.
+    enum Tap { NoTap, Toggle, Listen } tap = NoTap;
+    QElapsedTimer pressedFor;
     QTimer keyPause;
+
+    // — Listening all the time —
+
+    bool indicated = false;
+    // The answer is there to be read, rather than only heard.
+    bool reading = true;
+    // The task came from something that was said, so the answer is said too.
+    bool spoken = false;
+    // Nothing shows yet that this was meant for Omargo. What there was on screen
+    // stays until then.
+    bool unsure = false;
+    struct Earlier {
+        QString base, request;
+        bool reading = true;
+    } earlier;
+    int strays = 0;
+    qint64 askedAt = 0, spokeUntil = 0;
+    QElapsedTimer sincePrepared, sinceDone;
 
     Private(Assistant *q, const Parts &parts) : q(q), parts(parts) {
         for (QTimer *timer : {&slow, &fade, &away, &holding, &still, &keyPause})
@@ -237,21 +281,27 @@ struct Assistant::Private : QObject {
         connect(parts.takeover, &Takeover::modifier, this, [this] { userKey(false); });
         connect(parts.hands, &Hands::devices, parts.takeover, &Takeover::setOwn);
 
-        connect(parts.voice, &Voice::heard, this, [this](const QString &text) {
-            setVoicePhase({});
-            this->q->ask(text);
+        connect(parts.voice, &Voice::heard, this, &Private::heard);
+        connect(parts.voice, &Voice::failed, this, &Private::heardNothing);
+        connect(parts.voice, &Voice::speakingChanged, this, [this] {
+            // Somebody starts talking, so there is a second or two to get ready.
+            if (!this->q->m_listening || !this->parts.voice->speaking() || running)
+                return;
+            rememberCaller();
+            if (!sincePrepared.isValid() || sincePrepared.elapsed() > 30000)
+                this->q->prepare();
         });
-        connect(parts.voice, &Voice::failed, this, [this](const QString &message) {
-            setVoicePhase({});
-            if (running) {
-                // A question that is open still needs its answer from here.
-                if (base != "confirming")
-                    setKeyboard(false);
-                release();
-            } else {
-                problem(message, {});
-            }
-        });
+        parts.voice->setPatience([this](const QString &text) { return patience(text); });
+        const auto adjust = [this] { this->parts.voice->setSoundWillDo(hears()); };
+        connect(parts.settings, &Settings::changed, this, adjust);
+        connect(parts.providers, &Providers::changed, this, adjust);
+        adjust();
+        if (parts.speaker)
+            connect(parts.speaker, &Speaker::speakingChanged, this, [this] {
+                if (!this->parts.speaker->speaking())
+                    spokeUntil = Voice::now();
+                follow();
+            });
         connect(parts.providers, &Providers::engineChanged, this, [this] {
             if (running)
                 this->q->stop();
@@ -290,13 +340,31 @@ struct Assistant::Private : QObject {
         voicePhase = phase;
         publish();
     }
+    QString stateNow() const {
+        const bool nothingToSee = base == "hidden" || base == "ready" || (base == "done" && !reading);
+        if (q->m_listening && !q->m_wantsKeyboard && voicePhase.isEmpty() && !running && nothingToSee)
+            return "hearing";
+        return voicePhase.isEmpty() ? base : voicePhase;
+    }
     void publish() {
         // busy goes with the state's signal, so it is sent for either.
-        const QString state = voicePhase.isEmpty() ? base : voicePhase;
-        q->m_state = state;
+        q->m_state = stateNow();
         emit q->stateChanged();
+        judgeShown();
     }
-    void setAnswer(const QString &text) { set(&Assistant::m_answer, text, &Assistant::answerChanged); }
+    // Someone who talks isn't looking for a panel, and it lies over what they do
+    // look at. It comes for a question, a problem and what has to be read.
+    void judgeShown() {
+        const QString &state = q->m_state;
+        const bool working = state == "thinking" || state == "acting";
+        const bool beingWritten = state == "thinking" && !unsure && q->m_stepCount == 0 && !q->m_answer.isEmpty() && !answersAloud();
+        const bool shown = state != "hidden" && !(q->m_listening && !q->m_wantsKeyboard && indicated && (state == "hearing" || (working && !beingWritten)));
+        set(&Assistant::m_shown, shown, &Assistant::shownChanged);
+    }
+    void setAnswer(const QString &text) {
+        set(&Assistant::m_answer, text, &Assistant::answerChanged);
+        judgeShown();
+    }
     void setKeyboard(bool wanted) {
         if (wanted)
             away.stop();
@@ -307,10 +375,172 @@ struct Assistant::Private : QObject {
             parts.hands->forgetPointer();
         set(&Assistant::m_wantsKeyboard, wanted, &Assistant::wantsKeyboardChanged);
         follow();
+        if (stateNow() != q->m_state)
+            publish();
+        judgeShown();
     }
     // What to hear of from the user's own hands.
     void follow() {
-        parts.takeover->watch(following ? Takeover::Everything : q->m_wantsKeyboard || running ? Takeover::Clicks : Takeover::Nothing);
+        // Escape also ends what is being said aloud.
+        const bool talking = parts.speaker && parts.speaker->speaking();
+        parts.takeover->watch(following ? Takeover::Everything : q->m_wantsKeyboard || running || talking ? Takeover::Clicks : Takeover::Nothing);
+    }
+
+    // What the user says, whether they hold the shortcut for it or the
+    // microphone just is open.
+    void heard(const Voice::Said &what) {
+        const bool held = !voicePhase.isEmpty();
+        if (held)
+            setVoicePhase({});
+        // Whoever is at a locked screen may be anybody.
+        if (!parts.hyprland->locked() && !isOwnVoice(what)) {
+            hush();
+            if (!understood(what, held))
+                take({what.text, what.sound, true, !held});
+        }
+        keepListening();
+    }
+    void heardNothing(const QString &message) {
+        if (voicePhase.isEmpty() && q->m_listening) {
+            set(&Assistant::m_listening, false, &Assistant::listeningChanged);
+            if (running)
+                publish();
+            else
+                problem(message, {});
+            return;
+        }
+        setVoicePhase({});
+        if (running) {
+            // A question that is open still needs its answer from here.
+            if (base != "confirming")
+                setKeyboard(false);
+            release();
+        } else if (q->m_listening) {
+            q->hide();
+        } else {
+            problem(message, {});
+        }
+        keepListening();
+    }
+    // One thing was said with the shortcut held down, and that is over.
+    void keepListening() {
+        if (q->m_listening && voicePhase.isEmpty())
+            parts.voice->start(Voice::Always);
+    }
+
+    // The microphone also hears Omargo, however well that is taken out.
+    bool isOwnVoice(const Voice::Said &what) const {
+        const Speaker *speaker = parts.speaker;
+        if (!speaker || (!speaker->speaking() && what.began > spokeUntil + 300))
+            return false;
+        return what.text.isEmpty() || Speaker::isEcho(what.text, speaker->words());
+    }
+    void take(const Part &part);
+    void hush() {
+        if (parts.speaker)
+            parts.speaker->stop();
+    }
+    bool answersAloud() const { return spoken && parts.speaker && parts.speaker->available() && parts.settings->speaks(); }
+    void sayAloud(const QString &text) {
+        if (answersAloud())
+            parts.speaker->say(text);
+    }
+
+    // How long a silence means that they are done. A word that needs no more is
+    // acted on at once, and somebody in the middle of a sentence gets time.
+    int patience(const QString &text) const {
+        if (Instant::word(text) != Instant::Word::None)
+            return 350;
+        if (Instant::isUnfinished(text))
+            return 1800;
+        const bool complete = !running && Instant::match(text, *parts.apps, parts.hyprland->windows(), parts.learned, parts.binds).isValid();
+        return complete ? 450 : 800;
+    }
+
+    // A single word to Omargo itself. Returns whether that was all.
+    bool understood(const Voice::Said &what, bool held) {
+        const Instant::Word word = Instant::word(what.text);
+        if (word == Instant::Word::Deaf) {
+            q->listen(false);
+            return true;
+        }
+        if (word == Instant::Word::Stop && (running || !held)) {
+            q->stop();
+            return true;
+        }
+        if (running && base == "confirming")
+            return answered(what, word);
+        if (running && base == "paused") {
+            if (word == Instant::Word::GoOn || word == Instant::Word::Yes)
+                q->resume();
+            else if (word == Instant::Word::No)
+                q->stop();
+            return word != Instant::Word::None;
+        }
+        if (running && word == Instant::Word::Wait) {
+            pause();
+            return true;
+        }
+        // Held down, it is said on purpose.
+        if (held)
+            return false;
+        if (running)
+            return word == Instant::Word::Filler || word == Instant::Word::Yes || word == Instant::Word::GoOn;
+        // "Yes" is an answer when there was a question, and "go on" is about
+        // what was going on just now.
+        const bool lately = sinceDone.isValid() && sinceDone.elapsed() < 120000;
+        const bool wasAsked = lately && q->m_answer.trimmed().endsWith('?');
+        return word != Instant::Word::None && !wasAsked && !(word == Instant::Word::GoOn && lately);
+    }
+
+    // A question is open. A yes only counts when it can be nobody but the user:
+    // a page that wants something deleted could also say "yes" aloud. Paying and
+    // signing in take a click or a key.
+    bool answered(const Voice::Said &what, Instant::Word word) {
+        const bool inTime = what.began >= askedAt + readsIn;
+        if (word == Instant::Word::No) {
+            q->confirm(false);
+        } else if (word == Instant::Word::Yes || word == Instant::Word::GoOn) {
+            if (inTime && what.alone && canBeSaid(asked))
+                q->confirm(true);
+            else if (inTime)
+                noteOnQuestion(tr("Click or press a key for this one."));
+        } else if (word == Instant::Word::None) {
+            // A few words may be anything. A sentence is something else to do.
+            return what.text.split(' ', Qt::SkipEmptyParts).size() < 3 && !what.text.isEmpty();
+        }
+        return true;
+    }
+    static bool canBeSaid(const Gate::Verdict &verdict) { return verdict.kind != "pay" && verdict.kind != "credentials"; }
+    void noteOnQuestion(const QString &note) {
+        QVariantMap question = q->m_confirmation;
+        question["note"] = note;
+        set(&Assistant::m_confirmation, question, &Assistant::confirmationChanged);
+    }
+
+    // It was for Omargo: what there was before makes way for it.
+    void certain() {
+        if (!std::exchange(unsure, false))
+            return;
+        strays = 0;
+        q->clearMarks();
+        setAnswer({});
+        parts.history->add("request", textOf(said));
+    }
+    // It was for somebody else, and is as if it was never said.
+    void leaveIt() {
+        unsure = false;
+        said.clear();
+        reading = earlier.reading;
+        set(&Assistant::m_request, earlier.request, &Assistant::requestChanged);
+        end(earlier.base == "problem" ? "hidden" : earlier.base);
+        if (++strays < mostStrays || !q->m_listening)
+            return;
+        q->listen(false);
+        reading = true;
+        setAnswer(tr("I stopped listening, because you seemed to be talking to somebody else."));
+        setState("done");
+        away.start(8000);
     }
 
     // The user went on with something else, next to an answer or while the AI
@@ -404,11 +634,17 @@ struct Assistant::Private : QObject {
 
     // — A task —
 
-    void begin(const QString &text, bool again = false) {
+    void begin(const QList<Part> &all, bool again = false) { begin(all, textOf(all), again); }
+    void begin(const QList<Part> &all, const QString &text, bool again) {
         ++task;
         ++go;
         running = true;
-        said = {text};
+        earlier = {base, q->m_request, reading};
+        said = all;
+        spoken = all.last().spoken;
+        unsure = all.size() == 1 && all.last().overheard;
+        startOfIt.clear();
+        reading = true;
         calls = 0;
         acted = false;
         newText = true;
@@ -435,11 +671,13 @@ struct Assistant::Private : QObject {
         parts.hands->forgetPointer();
         q->m_stepCount = 0;
         setStep({});
-        setAnswer({});
         set(&Assistant::m_problem, QVariantMap(), &Assistant::problemChanged);
-        set(&Assistant::m_request, text, &Assistant::requestChanged);
-        q->clearMarks();
-        parts.history->add("request", text);
+        set(&Assistant::m_request, text.isEmpty() ? tr("What you just said") : text, &Assistant::requestChanged);
+        if (!unsure) {
+            setAnswer({});
+            q->clearMarks();
+            parts.history->add("request", q->m_request);
+        }
         progress();
         sent = false;
         if (!again) {
@@ -462,6 +700,7 @@ struct Assistant::Private : QObject {
         const QList<Window> windows = parts.hyprland->windows();
         const Instant::Command command = Instant::match(text, *parts.apps, windows, parts.learned, parts.binds);
         if (command.isValid()) {
+            certain();
             recall(command.name);
             instantly(command);
             return;
@@ -472,6 +711,7 @@ struct Assistant::Private : QObject {
             call.steps = first.actions;
             call.say = note = first.say;
             call.ahead = call.open = true;
+            certain();
             Observation now;
             now.windows = windows;
             saw(now);
@@ -493,8 +733,10 @@ struct Assistant::Private : QObject {
                 return;
             }
             saw(observation);
-            const QString name = before.isEmpty() && said.size() == 1 ? plainName(Instant::pressed(said.first())) : QString();
-            if (const Element *button = name.isEmpty() ? nullptr : onlyOne(name, plainName(said.first()))) {
+            const QString only = said.size() == 1 ? said.first().text : QString();
+            const QString name = before.isEmpty() ? plainName(Instant::pressed(only)) : QString();
+            if (const Element *button = name.isEmpty() ? nullptr : onlyOne(name, plainName(only))) {
+                certain();
                 Action click;
                 click.type = Action::Click;
                 click.element = button->id;
@@ -507,9 +749,38 @@ struct Assistant::Private : QObject {
                 return;
             }
             sent = true;
-            engine->send({said.join('\n') + (before.isEmpty() ? QString() : '\n' + before) + "\n\n" + words(), {picture()}});
+            Engine::Message message = forTheAi(said);
+            message.text += (before.isEmpty() ? QString() : '\n' + before) + "\n\n" + words();
+            message.pictures = {picture()};
+            engine->send(message);
         });
     }
+
+    // The sound itself when the AI takes that: it understands far more of it
+    // than this PC does, names and two languages through each other above all.
+    Engine::Message forTheAi(const QList<Part> &some, bool more = false) const {
+        Engine::Message message;
+        QStringList lines;
+        const bool hears = this->hears();
+        for (const Part &part : some) {
+            if (!part.spoken) {
+                lines << part.text;
+            } else if (hears && !part.sound.isEmpty()) {
+                message.sounds << part.sound;
+                lines << QStringLiteral("(The user said this aloud: it is in the sound that comes with this message.)");
+            } else {
+                lines << part.text << QStringLiteral("(The user said this aloud and this PC wrote it down, so a word may be wrong.)");
+            }
+            if (part.overheard)
+                lines << QStringLiteral("(The microphone is always open, so it may have been meant for somebody else, or come from a video or a call. If it clearly "
+                                        "wasn't for you, %1. When it could well be for you, it is.)")
+                             .arg(more ? QStringLiteral("go on as if it wasn't said")
+                                       : QStringLiteral("answer with exactly %1 and call no tools").arg(notForMe));
+        }
+        message.text = lines.join('\n');
+        return message;
+    }
+    bool hears() const { return parts.settings->hearing() == "ai" && parts.providers->hears(); }
 
     QString remark;
     bool handedOver = false;
@@ -659,6 +930,7 @@ struct Assistant::Private : QObject {
         still.stop();
         keyPause.stop();
         following = false;
+        sinceDone.start();
         follow();
         set(&Assistant::m_confirmation, QVariantMap(), &Assistant::confirmationChanged);
         set(&Assistant::m_clickThrough, false, &Assistant::clickThroughChanged);
@@ -669,9 +941,15 @@ struct Assistant::Private : QObject {
     }
 
     void problem(const QString &message, const QString &action) {
+        certain();
         parts.history->add("problem", message);
         set(&Assistant::m_problem, QVariantMap{{"message", message}, {"action", action}}, &Assistant::problemChanged);
         end("problem");
+        if (!q->m_listening)
+            return;
+        sayAloud(message);
+        if (!q->m_wantsKeyboard)
+            away.start(15000);
     }
 
     // — Looking —
@@ -729,13 +1007,30 @@ struct Assistant::Private : QObject {
         if (!running)
             return;
         progress();
+        if (unsure) {
+            // Not a word of it is shown before it can't be "[not for me]" any more.
+            startOfIt += text;
+            const QString start = startOfIt.trimmed().toLower();
+            if (notForMe.startsWith(start) || start.startsWith(notForMe))
+                return;
+            certain();
+            setAnswer(std::exchange(startOfIt, {}));
+            newText = false;
+            return;
+        }
         setAnswer(newText ? text : q->m_answer + text);
         newText = false;
     }
+    QString startOfIt;
 
     void turnFinished(const QString &text) {
         if (!running)
             return;
+        if (unsure && (text.trimmed().isEmpty() ? startOfIt : text).trimmed().startsWith(notForMe, Qt::CaseInsensitive)) {
+            leaveIt();
+            return;
+        }
+        certain();
         QString answer = text.trimmed().isEmpty() ? q->m_answer.trimmed() : text.trimmed();
         if (answer.isEmpty())
             answer = acted ? tr("Done.") : tr("The AI gave no answer.");
@@ -743,11 +1038,14 @@ struct Assistant::Private : QObject {
         if (const QString learned = learn(); !learned.isEmpty())
             answer += "\n\n" + learned;
         setAnswer(answer);
+        sayAloud(answer);
+        reading = !answersAloud() || Speaker::isForReading(answer);
         const bool leave = acted && q->m_marks.isEmpty();
         end("done");
-        // Out of the way again by itself once there was time to read it.
-        if (leave && !q->m_wantsKeyboard)
-            away.start(qBound(5000, 3000 + int(answer.size()) * 60, 20000));
+        // Out of the way again by itself once there was time to read it. With
+        // the microphone open nobody comes to close it either.
+        if (reading && (leave || q->m_listening) && !q->m_wantsKeyboard)
+            away.start(qBound(5000, 3000 + int(answer.size()) * 60, leave ? 20000 : 60000));
     }
 
     void failed(Engine::Problem kind, const QString &message) {
@@ -762,6 +1060,7 @@ struct Assistant::Private : QObject {
         if (!running)
             return;
         progress();
+        certain();
         newText = true;
         if (++calls > mostCalls) {
             engine->interrupt();
@@ -1029,6 +1328,7 @@ struct Assistant::Private : QObject {
 
     void did(const QString &say) {
         setAnswer(say);
+        reading = false;
         end("done");
         away.start(1400);
     }
@@ -1406,6 +1706,10 @@ struct Assistant::Private : QObject {
                 &Assistant::confirmationChanged);
             slow.stop();
             countdown.start();
+            askedAt = Voice::now();
+            if (q->m_listening)
+                noteOnQuestion(canBeSaid(verdict) ? tr("Say yes or no, or click.") : tr("Click or press a key for this one."));
+            sayAloud(verdict.title);
             setState("confirming");
             // Whatever the user is typing elsewhere goes here now, where Enter
             // means no.
@@ -1718,13 +2022,14 @@ struct Assistant::Private : QObject {
         // of it does nothing any more.
         if (holding.isActive()) {
             holding.stop();
-            shownByPress = true;
+            tap = NoTap;
         }
         if (voicePhase.isEmpty())
             return;
         // Also while it is being turned into text: nobody wants it any more.
         parts.voice->cancel();
         setVoicePhase({});
+        keepListening();
     }
 
     // — The user takes over —
@@ -1789,20 +2094,39 @@ bool Assistant::busy() const { return d->running; }
 void Assistant::press(bool down) {
     d->pressDown = down;
     d->keyPause.stop();
+    const bool canTalk = d->parts.voice->available();
     if (down) {
-        d->shownByPress = !m_wantsKeyboard;
-        if (d->shownByPress)
-            show();
-        if (d->parts.voice->available())
+        d->pressedFor.start();
+        if (canTalk && d->parts.settings->talking() == "always") {
+            d->tap = Private::Listen;
+            if (!d->running)
+                prepare();
+        } else {
+            d->tap = m_wantsKeyboard ? Private::Toggle : Private::NoTap;
+            if (!m_wantsKeyboard)
+                show();
+        }
+        // With the microphone open there is nothing to hold it down for, unless
+        // another app has it.
+        if (canTalk && (!m_listening || d->parts.voice->obstacle() == "taken"))
             d->holding.start();
         return;
     }
-    const bool tapped = d->holding.isActive() || !d->parts.voice->listening();
+    const bool talked = d->voicePhase == "listening";
+    const bool tapped = !talked && (!m_listening || d->pressedFor.elapsed() < holdToTalk);
     d->holding.stop();
-    if (!tapped)
+    const Private::Tap tap = std::exchange(d->tap, Private::NoTap);
+    if (talked)
         finishListening();
-    else if (!d->shownByPress)
+    else if (tapped && tap == Private::Toggle)
         toggle();
+    else if (tapped && tap == Private::Listen)
+        listen(!m_listening);
+}
+
+void Assistant::setIndicated(bool indicated) {
+    d->indicated = indicated;
+    d->judgeShown();
 }
 
 void Assistant::toggle() {
@@ -1847,56 +2171,102 @@ void Assistant::hide() {
 }
 
 void Assistant::ask(const QString &text) {
-    const QString request = text.trimmed();
-    if (request.isEmpty())
-        return;
-    if (!d->running) {
-        if (d->base == "hidden")
-            show();
-        d->begin(request);
+    if (const QString request = text.trimmed(); !request.isEmpty())
+        d->take({request});
+}
+
+void Assistant::Private::take(const Part &part) {
+    const QString &request = part.text;
+    if (!running) {
+        // Someone who talks goes on with what they were doing.
+        if (part.overheard)
+            rememberCaller();
+        else if (base == "hidden")
+            q->show();
+        begin({part});
         return;
     }
     // More to go on for the task that is running. It may just be a stop.
-    const Instant::Command command = Instant::match(request, *d->parts.apps, {});
+    const Instant::Command command = Instant::match(request, *parts.apps, {});
     if (command.own == "stop") {
-        stop();
+        q->stop();
         return;
     }
     // No AI hears of what is added to these.
-    if (d->call.instant || d->call.whole) {
+    if (call.instant || call.whole) {
         static const QRegularExpression no("^\\W*(no|nope|nee|never ?mind|forget it|laat maar|toch niet|niet doen)([\\s,]+(thanks|thank you|bedankt|dank je|dank je wel))?\\W*$",
                                            QRegularExpression::CaseInsensitiveOption);
-        const QString all = d->said.join('\n') + '\n' + request;
+        const QList<Part> all = said + QList<Part>{part};
         if (no.match(request).hasMatch()) {
-            if (d->base == "confirming")
-                confirm(false);
+            if (base == "confirming")
+                q->confirm(false);
             else
-                stop();
+                q->stop();
             return;
         }
-        d->end("ready");
-        d->begin(all);
+        end("ready");
+        begin(all);
         return;
     }
     // What it turns out to be about isn't in the first words any more.
-    d->lesson.clear();
-    d->parts.history->add("request", request);
-    d->said << request;
-    d->set(&Assistant::m_request, request, &Assistant::requestChanged);
-    if (d->engine && d->sent)
-        d->engine->steer(request);
-    d->setKeyboard(false);
-    if (d->base == "confirming")
-        confirm(false);
-    else if (d->base == "paused")
-        resume();
+    lesson.clear();
+    if (!unsure)
+        parts.history->add("request", request);
+    spoken = part.spoken;
+    said << part;
+    if (!request.isEmpty())
+        set(&Assistant::m_request, request, &Assistant::requestChanged);
+    if (engine && sent)
+        engine->steer(forTheAi({part}, true));
+    setKeyboard(false);
+    if (base == "confirming")
+        q->confirm(false);
+    else if (base == "paused")
+        q->resume();
     else
-        d->release();
+        release();
+}
+
+void Assistant::listen(bool on) {
+    if (on == m_listening)
+        return;
+    d->silence();
+    if (!on) {
+        d->set(&Assistant::m_listening, false, &Assistant::listeningChanged);
+        d->parts.voice->cancel();
+        const bool nothingToSee = m_state == "hearing";
+        if (nothingToSee && !d->running)
+            hide();
+        else
+            d->publish();
+        return;
+    }
+    if (!d->parts.voice->available()) {
+        if (!d->running)
+            d->problem(d->parts.voice->missing(), {});
+        return;
+    }
+    d->strays = 0;
+    if (!d->running)
+        d->rememberCaller();
+    if (!d->caller.monitor.isEmpty())
+        d->set(&Assistant::m_screen, d->caller.monitor, &Assistant::screenChanged);
+    d->set(&Assistant::m_listening, true, &Assistant::listeningChanged);
+    if (!d->running && d->base != "done" && !m_draft)
+        hide();
+    else
+        d->setKeyboard(d->running ? m_wantsKeyboard : false);
+    d->parts.voice->start(Voice::Always);
+    // It may have failed at once.
+    d->publish();
+    if (m_listening && !d->running)
+        prepare();
 }
 
 void Assistant::prepare() {
     if (d->running || d->parts.hyprland->locked() || !d->attach(true))
         return;
+    d->sincePrepared.start();
     d->engine->warmUp();
     d->parts.hands->getReady();
     // The first look at an app's controls is the slow one; have it over with.
@@ -1912,6 +2282,7 @@ void Assistant::startListening() {
             d->problem(d->parts.voice->missing(), {});
         return;
     }
+    d->hush();
     d->setVoicePhase("listening");
     d->parts.voice->start();
     if (!d->running)
@@ -1919,7 +2290,7 @@ void Assistant::startListening() {
 }
 
 void Assistant::finishListening() {
-    if (!d->parts.voice->listening())
+    if (d->voicePhase != "listening")
         return;
     d->setVoicePhase("transcribing");
     d->parts.voice->finish();
@@ -1928,13 +2299,16 @@ void Assistant::finishListening() {
 void Assistant::stop() {
     d->parts.hands->halt();
     d->parts.eyes->cancel();
+    d->hush();
     d->silence();
     if (!d->running)
         return;
     if (d->engine)
         d->engine->interrupt();
+    d->certain();
     d->parts.history->add("stopped", m_request);
     d->setAnswer(tr("Stopped."));
+    d->reading = false;
     d->end("done");
     if (!m_wantsKeyboard)
         d->away.start(4000);
@@ -2013,6 +2387,7 @@ void Assistant::confirm(bool yes) {
     }
     if (d->call.instant || (d->call.whole && d->said.size() == 1)) {
         d->setAnswer(tr("Not done."));
+        d->reading = false;
         d->end("done");
         d->away.start(1400);
         return;
@@ -2022,7 +2397,7 @@ void Assistant::confirm(bool yes) {
 
 void Assistant::retry() {
     if (!d->running && !d->said.isEmpty())
-        d->begin(d->said.join('\n'), d->handedOver);
+        d->begin(QList(d->said), d->handedOver);
 }
 
 void Assistant::repair() {

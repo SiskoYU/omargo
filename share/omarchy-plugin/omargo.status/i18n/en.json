@@ -1,0 +1,14 @@
+{
+  "absent": "Omargo isn't running. Click to start it and have it listen.",
+  "off": "Omargo doesn't listen. Click and just talk; right-click to type.",
+  "hearing": "Omargo listens. Say what you want, or click to stop that.",
+  "speaking": "Omargo hears you",
+  "thinking": "Omargo is thinking. Middle-click to stop it.",
+  "acting": "Omargo is at work. Middle-click to stop it.",
+  "confirming": "Omargo has a question for you",
+  "paused": "Omargo waits, because you took over. Say \"go on\", or middle-click to stop it.",
+  "problem": "Omargo ran into a problem",
+  "talking": "Omargo is talking. Middle-click to have it quiet.",
+  "taken": "Omargo doesn't listen while another app uses the microphone",
+  "muted": "Omargo hears nothing at all. Is the microphone on?"
+}
