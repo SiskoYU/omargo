@@ -1472,6 +1472,7 @@ private slots:
         component.setData("import QtQuick\nQtObject {\n"
                           "property color text: Look.text; property color quiet: Look.quiet; property color accent: Look.accentText\n"
                           "property color surface: Look.surface; property color raised: Look.raised; property color hovered: Look.hovered\n"
+                          "property color accentHovered: Look.accentHovered; property color accentPressed: Look.accentPressed\n"
                           "}", QUrl("qrc:/Probe.qml"));
         std::unique_ptr<QObject> probe(component.create());
         QVERIFY2(probe != nullptr, qPrintable(component.errorString()));
@@ -1481,7 +1482,9 @@ private slots:
                 QVERIFY2(contrast(colour(ink), colour(paper)) >= 4.5,
                          qPrintable(QString("%1 on %2: %3").arg(ink, paper).arg(contrast(colour(ink), colour(paper)))));
         QVERIFY(contrast(colour("accent"), colour("surface")) >= 4.5);
-        QVERIFY(contrast(theme.accentForeground(), theme.accent()) >= 4.5);
+        for (const QColor &ground : {theme.accent(), colour("accentHovered"), colour("accentPressed")})
+            QVERIFY(contrast(theme.accentForeground(), ground) >= 4.5);
+        QVERIFY(contrast(theme.accent(), colour("accentPressed")) > 1.05);
     }
 };
 

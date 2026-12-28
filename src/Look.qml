@@ -17,6 +17,15 @@ QtObject {
     readonly property color quiet: readable(mix(theme.background, theme.foreground, 0.62), hovered)
     readonly property color accentText: readable(theme.accent, raised)
 
+    // The accent under words, pointed at and pressed: a step towards those
+    // words, or away from them where they would get hard to read.
+    readonly property color accentHovered: mix(theme.accent, accentGoal, 0.1)
+    readonly property color accentPressed: mix(theme.accent, accentGoal, 0.2)
+    readonly property color accentGoal: {
+        const words = theme.accentForeground;
+        return contrast(mix(theme.accent, words, 0.2), words) >= 4.5 ? words : Qt.rgba(1 - words.r, 1 - words.g, 1 - words.b, 1);
+    }
+
     readonly property int radius: theme.radius
     readonly property int smallRadius: Math.min(6, theme.radius)
 
