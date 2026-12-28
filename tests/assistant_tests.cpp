@@ -2470,13 +2470,9 @@ private slots:
         QTest::newRow("no") << QByteArray("Nee!") << false << "no";
         QTest::newRow("something else") << QByteArray("No, close the other one instead") << false << "more";
         QTest::newRow("something else, by name") << QByteArray("Omargo, close the other one") << false << "more";
-        QTest::newRow("a word or two") << QByteArray("The window") << false << "";
-        QTest::newRow("to somebody else") << QByteArray("Shall we have lunch in a minute") << false << "";
-        QTest::newRow("a yes among more") << QByteArray("Yes I told her") << false << "";
-        // A video could say it as well.
-        QTest::newRow("yes, while something plays") << QByteArray("Yes.") << true << "note";
         QTest::newRow("no, while something plays") << QByteArray("No.") << true << "no";
-        QTest::newRow("thanks") << QByteArray("Okay.") << false << "";
+        // The rest of them one after the other, since it stays open.
+        QTest::newRow("anything else") << QByteArray() << false << "";
     }
     void aQuestionCanBeAnsweredAloud() {
         QFETCH(QByteArray, word);
@@ -2495,6 +2491,21 @@ private slots:
         desk.says("Yes.");
         QCOMPARE(desk.assistant.state(), QString("confirming"));
         QTest::qWait(3700);
+        if (word.isEmpty()) {
+            for (const char *other : {"The window", "Shall we have lunch in a minute", "Yes I told her", "Okay."}) {
+                desk.says(other);
+                QCOMPARE(desk.assistant.state(), QString("confirming"));
+                QCOMPARE(desk.assistant.confirmation().value("note").toString(), note);
+            }
+            // A video could say it as well.
+            desk.microphone.others = true;
+            desk.says("Yes.");
+            QTest::qWait(100);
+            QCOMPARE(desk.assistant.state(), QString("confirming"));
+            QVERIFY(desk.assistant.confirmation().value("note").toString() != note);
+            QVERIFY(desk.ai.steered.isEmpty() && desk.ai.answers.isEmpty());
+            return;
+        }
         desk.microphone.others = playing;
         desk.says(word);
         const auto closed = [&] {
@@ -2509,15 +2520,9 @@ private slots:
         }
         QTest::qWait(100);
         QVERIFY(!closed());
-        if (comes.isEmpty() || comes == "note") {
-            QCOMPARE(desk.assistant.state(), QString("confirming"));
-            QCOMPARE(desk.assistant.confirmation().value("note").toString() != note, comes == "note");
-            QVERIFY(desk.ai.steered.isEmpty());
-        } else {
-            QTRY_COMPARE(desk.ai.answers.size(), 1);
-            QVERIFY(desk.ai.answers[0].text.contains("said no"));
-            QCOMPARE(desk.ai.steered.size(), comes == "more" ? 1 : 0);
-        }
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY(desk.ai.answers[0].text.contains("said no"));
+        QCOMPARE(desk.ai.steered.size(), comes == "more" ? 1 : 0);
     }
 
     void theAiHearsItItself() {

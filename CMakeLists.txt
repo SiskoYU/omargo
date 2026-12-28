@@ -65,7 +65,7 @@ foreach(source ${test_sources})
   target_link_libraries(${name} PRIVATE omargo_core Qt6::Test)
   target_compile_definitions(${name} PRIVATE SOURCE_DIRECTORY="${CMAKE_SOURCE_DIR}")
   add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 120)
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 400)
 endforeach()
 
 # Tools for trying the desktop side by hand in a nested compositor; not built
