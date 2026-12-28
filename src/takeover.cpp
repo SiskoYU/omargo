@@ -70,6 +70,9 @@ void Takeover::apply(bool again) {
            "local bind = hl.bind(key, tell(what), { non_consuming = true, ignore_mods = true, device = others, description = \"Omargo\" }) "
            "if bind then omargo_watch[#omargo_watch + 1] = bind end end "
            "for _, key in ipairs({ \"mouse:272\", \"mouse:273\", \"mouse:274\" }) do watch(key, \"mouse\") end ";
+    // The Super key, which the desktop's own shortcuts begin with.
+    if (m_watching == Clicks)
+        lua += "for _, code in ipairs({ 133, 134 }) do watch(\"code:\" .. code, \"modifier\") end ";
     if (m_watching == Everything)
         lua += "watch(\"ESCAPE\", \"escape\") "
                "for _, key in ipairs({ \"mouse_up\", \"mouse_down\" }) do watch(key, \"mouse\") end "

@@ -7,7 +7,7 @@ import "Marks.js" as Marks
 Item {
     id: item
 
-    // {shape, x, y, width, height, label, number}, on this monitor.
+    // {shape, color, x, y, width, height, label, number}, on this monitor.
     required property var mark
     // {side, x, y, width, height} of the label, once it has a place.
     property var place: null
@@ -15,9 +15,11 @@ Item {
 
     readonly property var around: Marks.outline(mark)
     readonly property size plateSize: Qt.size(plate.visible ? plate.width : 0, plate.visible ? plate.height : 0)
-    // Black or white, whichever the accent stands out from: with it, a line is
-    // seen on every background.
-    readonly property color casing: Qt.alpha(theme.accentForeground, 0.5)
+    readonly property color ink: Look.inks[mark.color] || theme.accent
+    // Black or white, whichever that stands out from: with it, a line is seen on
+    // every background.
+    readonly property color contrasting: Look.inks[mark.color] ? Look.over(ink) : theme.accentForeground
+    readonly property color casing: Qt.alpha(contrasting, 0.5)
     readonly property bool ring: mark.shape === "circle" || mark.shape === "box"
 
     anchors.fill: parent
@@ -53,7 +55,7 @@ Item {
             color: "transparent"
             radius: Math.max(0, outer.radius - 1.5)
             border.width: 3
-            border.color: theme.accent
+            border.color: item.ink
         }
 
         // It closes in on what it marks, once.
@@ -76,7 +78,7 @@ Item {
         preferredRendererType: Shape.CurveRenderer
 
         ArrowLine { strokeColor: item.casing; strokeWidth: 7; line: arrow.line }
-        ArrowLine { strokeColor: theme.accent; strokeWidth: 3.5; line: arrow.line }
+        ArrowLine { strokeColor: item.ink; strokeWidth: 3.5; line: arrow.line }
     }
 
     Rectangle {
@@ -92,7 +94,7 @@ Item {
         color: Look.surface
         radius: theme.radius
         border.width: 2
-        border.color: theme.accent
+        border.color: item.ink
 
         Row {
             id: row
@@ -107,13 +109,13 @@ Item {
                 width: Math.max(24, number.implicitWidth + 10)
                 height: 24
                 radius: Math.max(0, theme.radius - 3)
-                color: theme.accent
+                color: item.ink
 
                 Text {
                     id: number
                     anchors.centerIn: parent
                     text: Number(item.mark.number || 0).toLocaleString(Qt.locale(), "f", 0)
-                    color: theme.accentForeground
+                    color: item.contrasting
                     font.pixelSize: Look.body
                     font.weight: Font.DemiBold
                 }

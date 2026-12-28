@@ -15,6 +15,7 @@
 #include "apps.h"
 #include "assistant.h"
 #include "autostart.h"
+#include "binds.h"
 #include "cli.h"
 #include "english.h"
 #include "eyes.h"
@@ -108,7 +109,8 @@ int main(int argc, char *argv[]) {
     Hands hands([] { return std::make_unique<WaylandInput>(); });
     Takeover takeover(&hyprland);
     Shortcut shortcut(&hyprland, &settings);
-    Assistant assistant({&settings, &providers, &hyprland, &eyes, &hands, &takeover, &apps, &reader, &voice, &history, &learned});
+    Binds binds(&hyprland);
+    Assistant assistant({&settings, &providers, &hyprland, &eyes, &hands, &takeover, &apps, &reader, &voice, &history, &learned, &binds});
 
     const Autostart autostart;
     settings.setStartAtLogin(autostart.enabled());

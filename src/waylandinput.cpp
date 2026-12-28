@@ -58,9 +58,14 @@ struct WaylandInput::Private {
     zwp_virtual_keyboard_manager_v1 *keyboardManager = nullptr;
     zwlr_virtual_pointer_v1 *pointer = nullptr;
     // Shortcuts need the key positions of a normal keyboard, since some apps
-    // look at those; text needs whatever characters it has. So, two keyboards.
+    // look at those; text needs whatever characters it has. So, more keyboards.
     zwp_virtual_keyboard_v1 *shortcuts = nullptr;
-    zwp_virtual_keyboard_v1 *text = nullptr;
+    // Two for text, in turns. An input method between the keyboard and the apps
+    // (Omarchy has fcitx5 there) is told of the keys of another keyboard, and
+    // not of new ones on the same: it would write the next text with the keys
+    // of the last, and "café" comes out as something else entirely.
+    zwp_virtual_keyboard_v1 *text[2] = {};
+    int turn = 0;
     xkb_context *context = nullptr;
     xkb_keymap *keymap = nullptr;
     QSet<int> buttonsDown;
@@ -103,8 +108,9 @@ struct WaylandInput::Private {
     }
 
     void disconnect() {
-        if (text)
-            zwp_virtual_keyboard_v1_destroy(text);
+        for (zwp_virtual_keyboard_v1 *keyboard : text)
+            if (keyboard)
+                zwp_virtual_keyboard_v1_destroy(keyboard);
         if (shortcuts)
             zwp_virtual_keyboard_v1_destroy(shortcuts);
         if (pointer)
@@ -119,7 +125,7 @@ struct WaylandInput::Private {
         pointerManager = nullptr;
         keyboardManager = nullptr;
         pointer = nullptr;
-        text = shortcuts = nullptr;
+        text[0] = text[1] = shortcuts = nullptr;
         buttonsDown.clear();
     }
 
@@ -142,7 +148,8 @@ struct WaylandInput::Private {
         }
         pointer = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(pointerManager, seat);
         shortcuts = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(keyboardManager, seat);
-        text = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(keyboardManager, seat);
+        for (zwp_virtual_keyboard_v1 *&keyboard : text)
+            keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(keyboardManager, seat);
 
         if (!context)
             context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -243,14 +250,15 @@ struct WaylandInput::Private {
             const QByteArray map = "xkb_keymap {\nxkb_keycodes \"omargo\" {\nminimum = 8;\nmaximum = 255;\n" + codes
                 + "};\nxkb_types \"omargo\" { include \"complete\" };\nxkb_compatibility \"omargo\" { include \"complete\" };\n"
                   "xkb_symbols \"omargo\" {\n" + symbols + "};\n};\n";
-            if (!uploadKeymap(text, map) || !sync())
+            turn = 1 - turn;
+            if (!uploadKeymap(text[turn], map) || !sync())
                 return false;
             // Apps need a moment to load a keymap before the keys it explains.
             QThread::msleep(20);
             for (qsizetype n = 0; n < presses.size(); ++n) {
                 if (!going(batch[n]))
                     return false;
-                press(text, presses[n]);
+                press(text[turn], presses[n]);
                 if (!sync())
                     return false;
                 QThread::msleep(2);
@@ -333,10 +341,13 @@ bool WaylandInput::combination(const QStringList &keys) {
             mask |= 1u << xkb_keymap_mod_get_index(d->keymap, modifier->name);
             continue;
         }
-        const xkb_keysym_t symbol = xkb_keysym_from_name(name.toUtf8().constData(), XKB_KEYSYM_CASE_INSENSITIVE);
         bool shift = false;
-        key = d->keycodeFor(symbol, &shift);
-        if (key < 0)
+        // Some of the desktop's own shortcuts are about a place on the keyboard.
+        if (name.startsWith("code:"))
+            key = name.mid(5).toInt();
+        else
+            key = d->keycodeFor(xkb_keysym_from_name(name.toUtf8().constData(), XKB_KEYSYM_CASE_INSENSITIVE), &shift);
+        if (key < xkbOffset)
             return false;
         key -= xkbOffset;
         if (shift && !keys.contains("shift")) {
@@ -360,7 +371,7 @@ bool WaylandInput::combination(const QStringList &keys) {
 }
 
 bool WaylandInput::type(const QString &text, const Going &going) {
-    if (!d->text)
+    if (!d->text[0])
         return false;
     QString plain = text;
     plain.remove('\r');

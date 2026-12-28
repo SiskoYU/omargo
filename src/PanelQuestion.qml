@@ -121,7 +121,7 @@ ColumnLayout {
 
         Words {
             Layout.fillWidth: true
-            text: qsTr("No answer means no.")
+            text: qsTr("Without an answer, Omargo won't do it.")
             color: Look.quiet
             font.pixelSize: Look.small
         }

@@ -76,6 +76,26 @@ bool isMail(const Window &window) {
     return hasPart(window, apps) || isSite(window, sites);
 }
 
+// Where what is taken out is a part of a text, a table or a drawing, and Ctrl+Z
+// brings it back.
+bool isDocument(const Window &window) {
+    static const QSet<QString> apps{"libreoffice", "soffice", "onlyoffice", "desktopeditors", "abiword", "gnumeric", "calligrawords", "calligrasheets",
+                                    "calligrastage", "wps", "wpp", "plain", "omawrite", "gedit", "texteditor", "mousepad", "xed", "featherpad", "leafpad",
+                                    "gimp", "inkscape", "krita", "omasnap", "hype", "xournalpp"};
+    static const QSet<QString> sites{"google docs", "google sheets", "google slides", "google documenten", "google spreadsheets", "google presentaties"};
+    // By itself, such a name is the page with the list of all of them.
+    return hasPart(window, apps) || (isSite(window, sites) && !sites.contains(window.title.section(QRegularExpression("\\s+[-–—]\\s+"), 0, 0).trimmed().toLower()));
+}
+
+// Except for what isn't in the document, but around it.
+bool isForGood(const QString &words) {
+    static const QRegularExpression said("\\b(files?|bestand\\w*|datei\\w*|fichiers?|archivos?|templates?|sjablo\\w+|vorlagen?|macros?|makro\\w*|versions?|versies?"
+                                         "|permanent\\w*|definiti\\w+|endgültig|for good|undone|ongedaan|rückgängig|trash|prullenbak|papierkorb|corbeille|papelera"
+                                         "|(recycle )?bin|accounts?|passwords?|document|spreadsheet|presentation|presentatie|dokument)\\b",
+                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    return said.match(words).hasMatch();
+}
+
 bool isFileManager(const Window &window) {
     static const QSet<QString> apps{"folio", "nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "caja", "krusader", "doublecmd", "spacefm",
                                     "files", "cosmicfiles", "gwenview", "loupe", "shotwell", "digikam", "nomacs", "marlin", "peony"};
@@ -125,7 +145,9 @@ QString appName(const Window &window) {
         name = pieces.value(pieces.size() - 1);
     }
     name.replace('-', ' ').replace('_', ' ');
-    if (name == name.toLower()) {
+    if (name.startsWith("libreoffice", Qt::CaseInsensitive))
+        name = "libreOffice" + name.mid(11).toLower();
+    if (name == name.toLower() || name.startsWith("libreOffice")) {
         bool start = true;
         for (QChar &c : name) {
             if (start)
@@ -284,7 +306,15 @@ Verdict judgePress(const Step &step) {
     // tree didn't.
     const bool echoes = known && Labels::isWithin(head, element.name)
         && Labels::words(head).size() * 2 >= Labels::words(element.name).size();
-    const Labels::Topic said = echoes ? Labels::None : counted(Labels::topic(head));
+    // Clearing cells isn't deleting a file.
+    bool spared = false;
+    const auto unlessUndone = [&](Labels::Topic topic, const QString &about) {
+        if (topic != Labels::Delete || !isDocument(step.window) || isForGood(about))
+            return topic;
+        spared = true;
+        return Labels::None;
+    };
+    const Labels::Topic said = echoes ? Labels::None : unlessUndone(counted(Labels::topic(head)), head);
     // A file may be called anything.
     const bool file = known && isFileManager(step.window) && originOf(element) == Labels::Row;
 
@@ -310,6 +340,7 @@ Verdict judgePress(const Step &step) {
     if (topic == Labels::None && isSettingsApp(step.window)
         && (roleHas(element, {"slider", "combo", "spin"}) || (known && Labels::isYes(element.name))))
         topic = Labels::Settings;
+    topic = unlessUndone(topic, element.name + ' ' + step.seen);
 
     // Words read around a click may belong to its neighbours. When the tree's
     // own name for it is among them, the picture agrees with the tree. But an
@@ -320,12 +351,13 @@ Verdict judgePress(const Step &step) {
     if (yes) {
         read = Labels::warning(step.seen);
         if (read == Labels::None && !isBrowser(step.window))
-            read = Labels::warning(step.window.title);
+            read = unlessUndone(Labels::warning(step.window.title), step.window.title);
     } else if (!agrees && !file) {
         read = counted(Labels::topic(step.seen, Labels::Picture));
     }
+    read = unlessUndone(read, step.seen);
 
-    if (yes && read == Labels::None && topic == Labels::None && said == Labels::None && step.seen.trimmed().isEmpty())
+    if (yes && read == Labels::None && topic == Labels::None && said == Labels::None && step.seen.trimmed().isEmpty() && !spared)
         return ask(Labels::Commit, described(known ? element : Element(), known ? element.name : head, step.window) + ' '
                                        + Gate::tr("Look at what it agrees to first: Omargo couldn't read that."));
 
@@ -548,14 +580,14 @@ Verdict judgeEnter(const Step &step) {
     }
     if (!focus.isValid()) {
         // A launcher or a menu, perhaps: "shutdown", Enter.
-        if (const Labels::Topic typed = Labels::topic(step.typed, Labels::Row); typed != Labels::None && Labels::words(step.typed).size() <= 3)
+        if (const Labels::Topic typed = Labels::topic(step.typed, Labels::Row); typed != Labels::None && Labels::words(step.typed).size() <= 3 && !isDocument(step.window))
             return ask(typed, Gate::tr("“%1”, then Enter").arg(Labels::shown(step.typed)));
         // Enter agrees to a question that is a window of its own: a whole
         // sentence, where "Deleted items" is only a place.
         static const QRegularExpression sentence("[.?!？。]$");
         const QString title = step.window.title.trimmed();
         if (!isBrowser(step.window) && (sentence.match(title).hasMatch() || Labels::words(title).size() > 4))
-            if (const Labels::Topic question = Labels::warning(step.window.title); question != Labels::None)
+            if (const Labels::Topic question = Labels::warning(step.window.title); question != Labels::None && !(question == Labels::Delete && isDocument(step.window) && !isForGood(step.window.title)))
                 return ask(question, Gate::tr("Enter in “%1”").arg(Labels::shown(step.window.title)));
     }
     return go();
@@ -725,6 +757,11 @@ QString shownKeys(const Keys &keys) {
     return parts.join('+');
 }
 
+// Said so that nobody takes the Delete key for a question about deleting.
+QString pressing(const Keys &keys, const QString &app) {
+    return app.isEmpty() ? Gate::tr("Omargo wants to press %1.").arg(shownKeys(keys)) : Gate::tr("Omargo wants to press %1 in %2.").arg(shownKeys(keys), app);
+}
+
 // Volume, brightness and the lock are the desktop's: no window sees them.
 bool isForTheDesktop(const Keys &keys) {
     const QString name = keys.name();
@@ -800,7 +837,7 @@ Verdict judgeKey(const Step &step) {
     for (const Element &field : {step.focus, step.element})
         if (isPassword(field) && (!keys.text().isEmpty() || keys.pastes()))
             return refusePassword(step, field);
-    const Verdict here{Gate::Ask, {}, {}, app.isEmpty() ? shownKeys(keys) : Gate::tr("%1 in %2").arg(shownKeys(keys), app)};
+    const Verdict here{Gate::Ask, {}, {}, pressing(keys, app)};
     if (closesWindow(step, keys))
         return ask(Labels::Close, Gate::tr("Close this window?"),
                    step.window.title.isEmpty() ? here.detail : Gate::tr("“%1” in %2").arg(Labels::shown(step.window.title), app));
@@ -837,6 +874,50 @@ Verdict judgeKey(const Step &step) {
     if (!keys.plain())
         if (const Labels::Topic said = Labels::topic(headOf(step.action.target)); said != Labels::None && keys.symbol != XKB_KEY_BackSpace)
             return ask(said, here.detail + saidByModel(step, shownKeys(keys)));
+    return go();
+}
+
+// ---- The desktop itself ----
+
+Verdict judgeClose(const Step &step) {
+    const QString app = appName(step.window);
+    return ask(Labels::Close, Gate::tr("Close this window?"),
+               step.window.title.isEmpty() ? app : Gate::tr("“%1” in %2").arg(Labels::shown(step.window.title), app));
+}
+
+// The menu, or whatever else is over the windows. What Enter chooses there shows
+// only in the picture, and in Omarchy's menu that can be anything, up to turning
+// the PC off.
+Verdict judgeOverlay(const Step &step) {
+    static const QRegularExpression secret("polkit|fingerprint|lock|password|keyring"), harmless("emoji|image-selector");
+    if (secret.match(step.overlay).hasMatch())
+        return refuse("private", Gate::tr("Omargo stays out of this window"), Gate::tr("It asks for a password or a key."));
+    const bool chooses = step.action.type == Action::Type_ ? step.action.text.contains('\n') : Gate::presses(step.action);
+    if (!chooses || harmless.match(step.overlay).hasMatch())
+        return go();
+    const QString typed = Labels::shown(step.typed + (step.action.type == Action::Type_ ? step.action.text : QString()));
+    return ask(Labels::Commit, Gate::tr("Choose this in the menu?"), typed.isEmpty() ? Gate::tr("What is lit up in the menu now.") : Gate::tr("What “%1” finds in the menu.").arg(typed));
+}
+
+Verdict judgeShortcut(const Step &step) {
+    const QString does = step.action.text;
+    static const QRegularExpression closes("\\b(close|kill)\\b.*\\bwindows?\\b", QRegularExpression::CaseInsensitiveOption),
+        all("\\b(all|every)\\b", QRegularExpression::CaseInsensitiveOption), locks("\\block(ing)?\\b.*\\bidle\\b", QRegularExpression::CaseInsensitiveOption),
+        menu("\\bmenu$", QRegularExpression::CaseInsensitiveOption);
+    // Something of yours is on the keys that end a session elsewhere, and it
+    // says what. A menu only opens.
+    if (menu.match(does).hasMatch())
+        return go();
+    if (closes.match(does).hasMatch() && !all.match(does).hasMatch())
+        return judgeClose(step);
+    if (closes.match(does).hasMatch())
+        return ask(Labels::Close, Gate::tr("Close all windows?"), Gate::tr("Apps ask about unsaved work themselves, but not all of them do."));
+    if (locks.match(does).hasMatch())
+        return ask(Labels::Settings, Gate::tr("Change whether the screen locks by itself?"), Gate::tr("“%1”").arg(Labels::shown(does)));
+    if (const Labels::Topic topic = Labels::topic(does); topic != Labels::None)
+        return ask(topic, Gate::tr("Your shortcut “%1”").arg(Labels::shown(does)));
+    if (isSystemKey(keysOf(step.action)))
+        return ask(Labels::Settings, Gate::tr("Your shortcut “%1”").arg(Labels::shown(does)));
     return go();
 }
 
@@ -877,12 +958,19 @@ Verdict judgeOpen(const Step &step) {
 
 bool isWorkspace(const Action &action) { return action.type == Action::Focus && action.window.startsWith("workspace:"); }
 
+
 Verdict decide(const Step &step, const Gate::Rules &rules) {
     const Action &action = step.action;
     if (action.type == Action::Invalid)
         return refuse("step", Gate::tr("Omargo doesn't know this step"), {});
     if (action.type == Action::Wait || isWorkspace(action))
         return go();
+    // What has the keyboard then is no window.
+    if (!step.overlay.isEmpty() && (action.type == Action::Type_ || (action.type == Action::Key && !isForTheDesktop(keysOf(action)) && !isSystemKey(keysOf(action)))))
+        return judgeOverlay(step);
+    // Most shortcuts do nothing to what is in a window.
+    if (const Verdict verdict = action.type == Action::Shortcut ? judgeShortcut(step) : go(); action.type == Action::Shortcut && verdict.kind != "close")
+        return verdict;
     const bool elsewhere = action.type == Action::Open || (action.type == Action::Key && isForTheDesktop(keysOf(action)));
     if (!elsewhere) {
         if (isOmargo(step.window))
@@ -908,13 +996,14 @@ Verdict decide(const Step &step, const Gate::Rules &rules) {
     case Action::Open:
         return judgeOpen(step);
     case Action::CloseWindow:
-        return ask(Labels::Close, Gate::tr("Close this window?"),
-                   step.window.title.isEmpty() ? appName(step.window)
-                                               : Gate::tr("“%1” in %2").arg(Labels::shown(step.window.title), appName(step.window)));
+        return judgeClose(step);
+    case Action::Shortcut:
+        return judgeShortcut(step);
     case Action::Invalid:
     case Action::Hover:
     case Action::Scroll:
     case Action::Focus:
+    case Action::MoveWindow:
     case Action::Wait:
         break;
     }
@@ -929,12 +1018,16 @@ QString plainDetail(const Step &step) {
     case Action::Type_:
         return Gate::tr("“%1” in %2").arg(Labels::shown(action.text, 200), app);
     case Action::Key:
-        return app.isEmpty() ? shownKeys(keysOf(action)) : Gate::tr("%1 in %2").arg(shownKeys(keysOf(action)), app);
+        return pressing(keysOf(action), app);
     case Action::Open:
         return Gate::tr("“%1”").arg(Labels::shown(action.text, 120));
+    case Action::Shortcut:
+        return Gate::tr("Your shortcut “%1”").arg(Labels::shown(action.text));
     case Action::Focus:
         return isWorkspace(action) ? Gate::tr("Workspace %1").arg(Labels::shown(action.window.section(':', 1), 10))
                                    : Gate::tr("“%1” in %2").arg(Labels::shown(step.window.title), app);
+    case Action::MoveWindow:
+        return Gate::tr("“%1” in %2").arg(Labels::shown(step.window.title), app);
     default:
         break;
     }
@@ -948,9 +1041,10 @@ QString plainDetail(const Step &step) {
 QString plainTitle(Action::Type type) {
     switch (type) {
     case Action::Type_: return Gate::tr("Type this?");
-    case Action::Key: return Gate::tr("Press these keys?");
+    case Action::Key: case Action::Shortcut: return Gate::tr("Press these keys?");
     case Action::Open: return Gate::tr("Open this?");
     case Action::Focus: return Gate::tr("Go there?");
+    case Action::MoveWindow: return Gate::tr("Move this window?");
     case Action::Drag: return Gate::tr("Drag this?");
     default: return Gate::tr("Click this?");
     }
@@ -966,6 +1060,26 @@ Labels::Topic flagged(const QString &risk) {
     return nothing.contains(flag) ? Labels::None : topics.value(flag, Labels::Commit);
 }
 
+// The model calls taking a letter out of a text deleting as well.
+bool comesBack(const Step &step) {
+    const Action &action = step.action;
+    if (action.type != Action::Key)
+        return isDocument(step.window) && !isForGood(action.target + ' ' + step.element.name + ' ' + step.seen);
+    const Keys keys = keysOf(action);
+    return isDocument(step.window) || ((keys.isDelete() || keys.symbol == XKB_KEY_BackSpace) && isEditable(focusOf(step)));
+}
+
+// A website's question about cookies, and not about its terms or an invitation.
+bool isAboutCookies(const Step &step) {
+    static const QRegularExpression more("\\b(terms|conditions|licen[cs]e|agreement|contract|invit\\w+|policy changes|voorwaarden|overeenkomst|licentie|uitnodiging"
+                                         "|bedingungen|agb|vertrag|einladung|conditions générales|términos|condiciones|termini|vilkår|villkor)\\b",
+                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption),
+        about("cookie|\\b(all|alle|alles|tout|todas?|todos|tutti|tutto|consent|akkoord)\\b", QRegularExpression::CaseInsensitiveOption);
+    const Element element = step.action.type == Action::Click ? step.element : focusOf(step);
+    const QString words = element.name + ' ' + step.seen;
+    return isBrowser(step.window) && !more.match(words).hasMatch() && (about.match(words).hasMatch() || step.action.target.contains("cookie", Qt::CaseInsensitive));
+}
+
 bool isOnlyLooking(const Action &action) {
     return action.type == Action::Hover || action.type == Action::Scroll || action.type == Action::Wait;
 }
@@ -974,9 +1088,11 @@ bool isOnlyLooking(const Action &action) {
 
 Gate::Verdict Gate::judge(const Step &step, const Rules &rules) {
     Verdict verdict = decide(step, rules);
+    if (verdict.answer == Ask && rules.cookies == "accept" && verdict.title == titleOf(Labels::Agree) && isAboutCookies(step))
+        verdict = go();
     if (verdict.answer != Go || isOnlyLooking(step.action))
         return verdict;
-    if (const Labels::Topic topic = flagged(step.action.risk); topic != Labels::None)
+    if (const Labels::Topic topic = flagged(step.action.risk); topic != Labels::None && !(topic == Labels::Delete && comesBack(step)))
         return ask(topic, plainDetail(step));
     if (rules.confirm == "always")
         return {Ask, verdict.kind, plainTitle(step.action.type), plainDetail(step)};

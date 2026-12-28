@@ -5,6 +5,7 @@
 #include <QString>
 
 #include "apps.h"
+#include "binds.h"
 #include "learned.h"
 #include "types.h"
 
@@ -32,7 +33,7 @@ public:
 
     // Only an exact fit counts. Anything with more to it ("open firefox and
     // search for…") is for the AI, so this answers with an invalid command.
-    static Command match(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr);
+    static Command match(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr, const Binds *binds = nullptr);
     // What "open firefox and search for boats" begins with, when that is
     // opening something: it can be done while the rest still has to be thought
     // about. A window that is there already is gone to.

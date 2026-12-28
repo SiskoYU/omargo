@@ -149,17 +149,41 @@ QString withoutFillers(const QString &request) {
     return words.join(' ');
 }
 
-int workspaceIn(const QString &request) {
-    static const QRegularExpression form("^(?:(?:go|switch|change|move) to |ga naar |schakel (?:over )?naar |wissel naar |naar |open )?"
-                                         "(?:the |de |het )?(?:workspace|werkruimte|werkblad|work space)(?: number| nummer)? (\\S+)$",
-                                         QRegularExpression::CaseInsensitiveOption);
+int workspaceNumber(const QString &word) {
     static const QHash<QString, int> numbers{
         {"one", 1}, {"two", 2}, {"three", 3}, {"four", 4}, {"five", 5}, {"six", 6}, {"seven", 7}, {"eight", 8}, {"nine", 9}, {"ten", 10},
         {"een", 1}, {"één", 1}, {"twee", 2}, {"drie", 3}, {"vier", 4}, {"vijf", 5}, {"zes", 6}, {"zeven", 7}, {"acht", 8}, {"negen", 9},
         {"tien", 10}};
-    const QString said = form.match(request).captured(1).toLower();
+    const QString said = word.toLower();
     const int number = numbers.value(said, said.toInt());
     return number >= 1 && number <= 10 ? number : 0;
+}
+
+const char workspaceForm[] = "(?:the |de |het )?(?:workspace|werkruimte|werkblad|work space)(?: number| nummer)? (\\S+)$";
+
+int workspaceIn(const QString &request) {
+    static const QRegularExpression form(QString("^(?:(?:go|switch|change|move) to |ga naar |schakel (?:over )?naar |wissel naar |naar |open )?") + workspaceForm,
+                                         QRegularExpression::CaseInsensitiveOption);
+    return workspaceNumber(form.match(request).captured(1));
+}
+
+// "Move this window to workspace 3" and "zet dit venster op werkblad 3".
+int workspaceForWindow(const QString &request) {
+    static const QRegularExpression form(QString("^(?:move|send|put|bring|verplaats|zet|stuur|breng) (?:(?:this|it|that|the|dit|deze|dat|het|de|current|active|huidige|actieve) ?)*"
+                                                 "(?:window |app |venster |raam |scherm )?(?:over )?(?:to |on |onto |in |naar |op )")
+                                             + workspaceForm,
+                                         QRegularExpression::CaseInsensitiveOption);
+    return workspaceNumber(form.match(request).captured(1));
+}
+
+// "Open Firefox in workspace 3" as "open Firefox" and 3.
+int workspaceAfter(QString *request) {
+    static const QRegularExpression form(QString("^(.+?) (?:in|on|op|naar) ") + workspaceForm, QRegularExpression::CaseInsensitiveOption);
+    const auto match = form.match(*request);
+    const int number = workspaceNumber(match.captured(2));
+    if (number)
+        *request = match.captured(1);
+    return number;
 }
 
 // The window the user is working in. None when nobody can tell.
@@ -292,16 +316,31 @@ Instant::Command Instant::ahead(const QString &request, Apps &apps, const QList<
     return command;
 }
 
-Instant::Command Instant::match(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned) {
-    const QString said = plainRequest(request);
+Instant::Command Instant::match(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned, const Binds *binds) {
+    QString said = plainRequest(request);
     if (said.isEmpty())
         return {};
 
     if (const int number = workspaceIn(said))
         return {{wentTo("workspace:" + QString::number(number))}, tr("Workspace %1").arg(number), {}};
 
-    const QString plain = withoutFillers(said);
     const Window window = current(windows);
+    if (const int number = workspaceForWindow(said)) {
+        Action move = wentTo(window.address);
+        move.type = Action::MoveWindow;
+        move.text = QString::number(number);
+        return window.isValid() ? Command{{move}, tr("To workspace %1").arg(number), {}} : Command{};
+    }
+    // What is opened there, and not what is there already.
+    if (QString what = said; const int number = workspaceAfter(&what)) {
+        Command command = match(what, apps, windows, learned, binds);
+        if (command.actions.size() != 1 || command.actions[0].type != Action::Open)
+            return {};
+        command.actions.prepend(wentTo("workspace:" + QString::number(number)));
+        return command;
+    }
+
+    const QString plain = withoutFillers(said);
     static const QRegularExpression pointing("\\b(this|dit|deze)\\b", QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression making("\\b(make|maak|maken)\\b", QRegularExpression::CaseInsensitiveOption);
     static const QSet<QString> bare{"hide", "verberg", "verbergen", "clear", "wis", "wissen", "leeg", "leegmaken", "lock", "vergrendel", "vergrendelen",
@@ -367,6 +406,19 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
         }
     }
 
+    const auto shortcut = [&](const QString &what) {
+        const Binds::Bind *bind = binds ? binds->find(what) : nullptr;
+        if (!bind)
+            return Command{};
+        Action press;
+        press.type = Action::Shortcut;
+        press.text = bind->does;
+        press.keys = bind->keys;
+        press.amount = 1;
+        return Command{{press}, bind->does, {}};
+    };
+    if (const Command command = shortcut(said); command.isValid())
+        return command;
     const auto [name, goes] = askedFor(said);
     if (name.isEmpty())
         return {};
@@ -389,8 +441,10 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
     if (known.startsWith('/'))
         return {{opened(known)}, tr("Opening %1").arg(known.section('/', -1, -1, QString::SectionSkipEmpty)), {}, name};
     const QUrl address = Apps::address(known.isEmpty() ? name : known);
+    // "Open the theme menu", and "open the browser" when no app is called that.
+    static const QRegularExpression article("^(?:the|my|de|het|mijn) ", QRegularExpression::CaseInsensitiveOption);
     if (address.isEmpty())
-        return {};
+        return known.isEmpty() ? shortcut(QString(name).remove(article)) : Command{};
     const QString place = address.host().isEmpty() ? address.path() : address.host();
     return {{opened(address.toString(QUrl::FullyEncoded))}, tr("Opening %1").arg(place), {}, name};
 }

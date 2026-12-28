@@ -1,7 +1,10 @@
 #include <QtTest>
 
 #include "apps.h"
+#include "binds.h"
+#include "fakes.h"
 #include "gate.h"
+#include "hyprland.h"
 #include "input.h"
 #include "instant.h"
 
@@ -48,6 +51,7 @@ QString shown(const Instant::Command &command) {
         case Action::Open: all << "open " + action.text; break;
         case Action::Focus: all << "focus " + action.window; break;
         case Action::CloseWindow: all << "close " + action.window; break;
+        case Action::MoveWindow: all << "move " + action.window + " to " + action.text; break;
         case Action::Key: all << "key " + action.keys.join('+'); break;
         case Action::Scroll:
             all << QString("scroll %1 at %2,%3").arg(action.amount).arg(action.position.x()).arg(action.position.y());
@@ -436,6 +440,12 @@ private slots:
         row("ga naar werkruimte drie", "focus workspace:3");
         row("werkruimte een", "focus workspace:1");
         row("Naar werkruimte één.", "focus workspace:1");
+        row("open firefox in workspace 3", "focus workspace:3, open firefox.desktop");
+        row("open firefox op werkblad drie", "focus workspace:3, open firefox.desktop");
+        row("move this window to workspace 2", "move 0x1 to 2");
+        row("Verplaats dit venster naar werkblad twee.", "move 0x1 to 2");
+        row("zet het op werkruimte 5", "move 0x1 to 5");
+        row("move it to workspace 10 please", "move 0x1 to 10");
         row("next workspace", "focus workspace:+1");
         row("ga naar de vorige werkruimte", "focus workspace:-1");
         // Sound, light and screen
@@ -487,7 +497,7 @@ private slots:
         for (const char *more : {
                  "", " ", "?", ".", "please", "omargo", "open", "start", "go to", "workspace", "workspace 11", "workspace 0", "workspace -1",
                  "workspace 3 and 4", "open firefox and search for cats", "open firefox, then go to example.com", "open firefox en zoek naar katten",
-                 "open firefox on workspace 3", "open firefox in a private window", "open the first mail", "open libreoffice", "open photoshop",
+                 "open firefox in a private window", "open the first mail", "open libreoffice", "open photoshop",
                  "open the image", "open notes.txt", "open the file report.pdf", "run the tests", "run rm -rf /", "open javascript:alert(1)",
                  "go to sleep", "go to the settings of firefox", "go to the next page", "do not open firefox", "don't mute", "zet het geluid niet uit",
                  "never close this window", "close", "sluit", "close all windows", "close firefox", "next", "previous", "volgende", "back",
@@ -522,6 +532,28 @@ private slots:
             if (action.type == Action::Key)
                 QCOMPARE(Input::parseCombination(action.keys.join('+')), action.keys);
         }
+    }
+
+    void knowsTheDesktopsShortcuts() {
+        fillDesktop();
+        Apps apps({m_mine, m_shared});
+        FakeHyprland desktop;
+        desktop.answer("j/binds", QByteArray(someBinds).replace("\"Browser\"", "\"Yeller\""));
+        Hyprland hyprland(desktop.directory.path());
+        const Binds binds(&hyprland);
+        const auto pressed = [&](const QString &request) {
+            const Instant::Command command = Instant::match(request, apps, {window("0x1", "editor", "Letter", 0)}, nullptr, &binds);
+            return command.actions.size() == 1 && command.actions[0].type == Action::Shortcut ? command.actions[0].text : shown(command);
+        };
+        QCOMPARE(pressed("Omarchy menu"), QString("Omarchy menu"));
+        QCOMPARE(pressed("open the omarchy menu, please"), QString("Omarchy menu"));
+        QCOMPARE(pressed("focus on next window"), QString("Focus on next window"));
+        QCOMPARE(pressed("open the yeller"), QString("Yeller"));
+        // What Omargo does itself, and an app by that name, come first.
+        QCOMPARE(pressed("close window"), QString("close 0x1"));
+        QCOMPARE(pressed("open firefox"), QString("open firefox.desktop"));
+        QCOMPARE(pressed("make coffee"), QString());
+        QCOMPARE(Instant::match("omarchy menu", apps, {}, nullptr, &binds).say, QString("Omarchy menu"));
     }
 
     void usesWhatWasLearned() {

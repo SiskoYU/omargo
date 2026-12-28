@@ -1,0 +1,35 @@
+#pragma once
+
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+
+class Hyprland;
+
+// The shortcuts the user's desktop has, their own ones included, with what each
+// is for. Omargo presses them instead of looking for another way: "Toggle window
+// floating/tiling" is one key, and a terminal with a command in it is not.
+class Binds : public QObject {
+public:
+    struct Bind {
+        QString does; // As the desktop describes it: "Move window to left monitor".
+        QStringList keys; // For Input::combination().
+        bool starts = false; // Runs a program, which takes a moment to show.
+    };
+
+    explicit Binds(Hyprland *hyprland, QObject *parent = nullptr);
+
+    const QList<Bind> &all() const;
+    // By what it does, however it is capitalised. Null when there is none.
+    const Bind *find(const QString &does) const;
+    // By what is pressed, as Input::parseCombination() gives it.
+    const Bind *pressedBy(const QStringList &keys) const;
+    // All of them on a line, for a model: "Full screen; Switch to workspace 1-10".
+    QString listed() const;
+
+private:
+    Hyprland *m_hyprland;
+    mutable QList<Bind> m_all;
+    mutable bool m_known = false;
+};

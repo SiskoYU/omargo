@@ -29,6 +29,8 @@ public:
     struct Rules {
         QString confirm = "risky"; // or "always"
         QStringList privateApps;
+        // The user's word on cookies: with "accept" that isn't asked again.
+        QString cookies = QString();
     };
     struct Step {
         Action action;
@@ -44,6 +46,9 @@ public:
         QString typed;
         // The part of that the user was asked about already.
         QString agreed;
+        // The menu or launcher over the windows that has the keyboard, by the
+        // name it gives itself: "omarchy-menu".
+        QString overlay;
     };
 
     static Verdict judge(const Step &step, const Rules &rules);

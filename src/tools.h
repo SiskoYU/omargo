@@ -9,6 +9,8 @@
 
 #include "types.h"
 
+class Binds;
+
 // What the AI is told and may ask for, and the way back: its tool calls as
 // Actions and Marks. All text here is for the model, except what is translated.
 class Tools {
@@ -17,8 +19,9 @@ class Tools {
 public:
     static constexpr int mostSteps = 20;
 
-    // The instructions; own are the user's.
-    static QString instructions(const QString &own);
+    // The instructions; own are the user's, shortcuts those of the desktop, and
+    // cookies what Settings has for them.
+    static QString instructions(const QString &own, const QString &shortcuts = {}, const QString &cookies = {});
     static QJsonArray definitions();
 
     // The screen in words, to go with the picture: windows by a short number,
@@ -28,7 +31,7 @@ public:
 
     // The steps in an "act" call. A step that makes no sense ends the list,
     // with what is wrong with it, for the model, in error.
-    static QList<Action> actions(const QJsonObject &arguments, const Observation &seen, QString *error);
+    static QList<Action> actions(const QJsonObject &arguments, const Observation &seen, QString *error, const Binds *binds = nullptr);
     static QList<Mark> marks(const QJsonObject &arguments, const Observation &seen, QString *error);
     // The part of the desktop a "look" call asks to see closer, or nothing.
     static QRect area(const QJsonObject &arguments, const Observation &seen);

@@ -41,6 +41,10 @@ public:
     QString front() const;
     // How far the user has zoomed in; 1 is not at all.
     double zoom() const;
+    // The menu or launcher over the windows that gets the keys now, by the name
+    // it gives itself: "omarchy-menu". Hyprland doesn't tell which of the things
+    // over the windows wants them, so these are the known ones.
+    QString overlay() const;
     struct Devices {
         QStringList keyboards, pointers;
     };
@@ -53,6 +57,9 @@ public:
     // Gives a window the keyboard and leaves the pointer where the user has it;
     // the dispatcher alone takes it to the middle of the window.
     bool focusInPlace(const QString &address) const;
+    // Goes to a workspace as Hyprland names it, on that monitor. This leaves the
+    // pointer alone as well.
+    bool goTo(const QString &monitor, const QString &workspace) const;
 
     // Lua that lets the keys Omargo presses itself, on these keyboards, set off
     // the user's shortcuts, or not. Not is how it has to be while a model types.
@@ -63,6 +70,9 @@ public:
     static QString quoted(const QString &text);
     // The dispatcher for a workspace by number, or "+1" and "-1" from here.
     static QString toWorkspace(const QString &which);
+    // The dispatcher that takes a window to a workspace by number, or to a
+    // monitor by name, and goes along.
+    static QString moveWindow(const QString &address, const QString &where);
     // The box around every monitor: what an absolute pointer position is out of.
     static QRect layout(const QList<Monitor> &monitors);
 

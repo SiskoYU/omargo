@@ -26,6 +26,11 @@ QtObject {
         return contrast(mix(theme.accent, words, 0.2), words) >= 4.5 ? words : Qt.rgba(1 - words.r, 1 - words.g, 1 - words.b, 1);
     }
 
+    // What somebody means by "red" is red in every theme, so these don't follow
+    // it. The names are those in Tools.
+    readonly property var inks: ({ red: "#ef3b4a", orange: "#ff8a1f", yellow: "#ffd60a", green: "#22b455", blue: "#2f7df6",
+                                   purple: "#9b5cf6", pink: "#f261b0", white: "#ffffff", black: "#16161a" })
+
     readonly property int radius: theme.radius
     readonly property int smallRadius: Math.min(6, theme.radius)
 
@@ -49,6 +54,11 @@ QtObject {
     function contrast(one: color, other: color): real {
         const a = luminance(one), b = luminance(other);
         return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    }
+
+    // Black or white, whichever is read best on it.
+    function over(under: color): color {
+        return luminance(under) > 0.3 ? Qt.rgba(0, 0, 0, 1) : Qt.rgba(1, 1, 1, 1);
     }
 
     // The colour itself when it can be read there; otherwise the nearest one

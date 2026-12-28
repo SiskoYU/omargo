@@ -123,7 +123,7 @@ struct Observation {
 
 // One thing to do, as the model or an instant command asked for it.
 struct Action {
-    enum Type { Invalid, Click, DoubleClick, RightClick, MiddleClick, Hover, Drag, Scroll, Type_, Key, Open, Focus, CloseWindow, Wait };
+    enum Type { Invalid, Click, DoubleClick, RightClick, MiddleClick, Hover, Drag, Scroll, Type_, Key, Open, Focus, CloseWindow, MoveWindow, Shortcut, Wait };
 
     Type type = Invalid;
     int element = 0; // Preferred over a position when there is one.
@@ -131,11 +131,11 @@ struct Action {
     bool hasPosition = false;
     QPointF end; // Where a drag lets go.
     QString target; // The model's own words for what is there: "Send button".
-    QString text; // What to type, or the app, file or address to open.
-    QStringList keys; // As Input::parseCombination() gives them.
+    QString text; // What to type, the app, file or address to open, or where a window goes.
+    QStringList keys; // As Input::parseCombination() gives them, or those of a Binds::Bind.
     int amount = 0; // Wheel notches down (or right when horizontal), or milliseconds to wait.
     bool horizontal = false;
-    QString window; // The address of the window to focus or close.
+    QString window; // The address of the window to focus, close or move.
     // What the model says this does to the world: "", "send", "publish",
     // "delete", "pay", "install", "credentials", "settings", "other".
     QString risk;
@@ -149,6 +149,7 @@ struct Action {
 // Something drawn on the desktop to show the user where to look.
 struct Mark {
     QString shape; // circle, box, arrow, or note.
+    QString color; // red, green…; empty for the theme's own.
     QRect box;
     QString label;
     int number = 0; // For a sequence; 0 shows none.

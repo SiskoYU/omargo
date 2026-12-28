@@ -14,7 +14,7 @@ Window {
     readonly property point corner: Qt.point(modelData.virtualX, modelData.virtualY)
     readonly property bool pointerHere: assistant.pointerVisible && holds(assistant.pointer.x, assistant.pointer.y)
     readonly property var marks: assistant.marks.filter(mark => belongs(mark)).map(mark => ({
-        shape: mark.shape || "box", x: mark.x - corner.x, y: mark.y - corner.y, width: mark.width || 0,
+        shape: mark.shape || "box", color: mark.color || "", x: mark.x - corner.x, y: mark.y - corner.y, width: mark.width || 0,
         height: mark.height || 0, label: mark.label || "", number: mark.number || 0
     }))
     // The marks that were here already: they stay as they are when another comes.
@@ -52,7 +52,7 @@ Window {
     // Written out field by field: a mark that comes back from its item has them
     // in another order.
     function written(mark: var): string {
-        return JSON.stringify([mark.shape, mark.x, mark.y, mark.width, mark.height, mark.label, mark.number]);
+        return JSON.stringify([mark.shape, mark.color, mark.x, mark.y, mark.width, mark.height, mark.label, mark.number]);
     }
 
     function arrange() {

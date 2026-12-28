@@ -5,6 +5,7 @@
 
 #include "apps.h"
 #include "assistant.h"
+#include "binds.h"
 #include "engine.h"
 #include "eyes.h"
 #include "fakes.h"
@@ -31,7 +32,11 @@ public:
     QList<Answer> answers;
     int interrupted = 0, setUps = 0, warm = 0, resets = 0;
 
-    void setUp(const QString &, const QJsonArray &) override { ++setUps; }
+    QString instructions;
+    void setUp(const QString &told, const QJsonArray &) override {
+        ++setUps;
+        instructions = told;
+    }
     void warmUp() override { ++warm; }
     void send(const Message &message) override { sent << message.text; }
     void answerTool(const QString &id, const Message &result, bool ok) override { answers << Answer{id, result.text, int(result.pictures.size()), ok}; }
@@ -43,6 +48,7 @@ public:
     void act(const QByteArray &steps, const QString &id = "1") {
         emit toolCall(id, "act", QJsonDocument::fromJson("{\"steps\":" + steps + "}").object());
     }
+    void call(const QString &tool, const QJsonObject &arguments) { emit toolCall("1", tool, arguments); }
 };
 
 // Pretend programs for the microphone: one that says something out loud at
@@ -83,9 +89,19 @@ public:
     }
 };
 
+// The user may have a local AI running, which is none of a test's business.
+ProviderPlaces nowhere() {
+    const QString closed = "http://127.0.0.1:1";
+    ProviderPlaces places;
+    places.ollama = places.lmStudio = closed;
+    places.llamaCpp = {closed, closed};
+    places.openAi = places.anthropic = places.gemini = places.mistral = places.openRouter = closed;
+    return places;
+}
+
 class FakeProviders : public Providers {
 public:
-    using Providers::Providers;
+    FakeProviders(Settings *settings, Secrets *secrets) : Providers(settings, secrets, nowhere()) {}
     FakeEngine fake;
     bool ready = true;
     Engine *engine(QString *why) override {
@@ -185,12 +201,13 @@ struct Desk {
     Voice voice;
     History history{directory.path() + "/history.jsonl"};
     Learned learned{directory.path() + "/learned.json"};
+    Binds binds{&hyprland};
     Assistant assistant;
     FakeEngine &ai = providers.fake;
 
     explicit Desk(int answerWithin = 45, bool talks = false)
         : voice(program(directory, "record", talks), program(directory, "transcribe", talks)), assistant([&] {
-              Assistant::Parts parts{&settings, &providers, &hyprland, &eyes, &hands, &takeover, &apps, &reader, &voice, &history, &learned};
+              Assistant::Parts parts{&settings, &providers, &hyprland, &eyes, &hands, &takeover, &apps, &reader, &voice, &history, &learned, &binds};
               parts.answerWithin = answerWithin;
               return parts;
           }()) {
@@ -267,9 +284,12 @@ private slots:
         QCOMPARE(desk.assistant.state(), QString("done"));
         QVERIFY(!desk.assistant.busy());
         QVERIFY(desk.log.isEmpty());
-        // The compositor tells of a click next to the panel, and of no key.
-        for (const QByteArray &line : desk.desktop.evaluated())
+        // The compositor tells of a click next to the panel, and of no key but
+        // Super, with which the user goes elsewhere.
+        for (QByteArray line : desk.desktop.evaluated()) {
+            line.replace("for _, code in ipairs({ 133, 134 }) do watch(\"code:\" .. code, \"modifier\") end", "");
             QVERIFY2(!line.contains("code:") && !line.contains("ESCAPE"), line);
+        }
         desk.assistant.hide();
         QCOMPARE(desk.takeover.watching(), Takeover::Nothing);
     }
@@ -735,6 +755,131 @@ private slots:
         QTRY_COMPARE(desk.ai.answers.size(), 1);
         QCOMPARE(desk.log.contains("typed hello"), comes);
         QCOMPARE(desk.ai.answers[0].ok, comes);
+    }
+
+    void shortcutsAreTheUsersOwn() {
+        Desk desk;
+        desk.desktop.answer("j/binds", someBinds);
+        ASKED(desk, "this window should be on workspace 3");
+        desk.ai.act(R"([{"do":"shortcut","text":"Move window to workspace 3"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QCOMPARE(desk.log, QStringList({"key super+shift+code:12", "released"}));
+        QVERIFY2(desk.ai.answers[0].text.contains("shortcut Move window to workspace 3: done"), qPrintable(desk.ai.answers[0].text));
+        // Typing goes on in the same window, and nowhere else without a look.
+        desk.ai.act(R"([{"do":"shortcut","text":"Toggle window floating/tiling"},{"do":"type","text":"hello"}])", "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY2(desk.ai.answers[1].ok, qPrintable(desk.ai.answers[1].text));
+        QVERIFY(desk.log.contains("typed hello"));
+        desk.ai.act(R"([{"do":"shortcut","text":"Focus on next window"},{"do":"type","text":"there"}])", "3");
+        QTRY_VERIFY(desk.log.contains("key alt+TAB"));
+        desk.desktop.bringForward("0x1");
+        desk.desktop.tell("activewindowv2>>1");
+        QTRY_COMPARE(desk.ai.answers.size(), 3);
+        QVERIFY(!desk.ai.answers[2].ok && !desk.log.contains("typed there"));
+        // Without the AI as well.
+        emit desk.ai.turnFinished("Done.");
+        desk.log.clear();
+        desk.assistant.ask("Omarchy menu");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.log, QStringList({"key super+SPACE", "released"}));
+        QCOMPARE(desk.ai.sent.size(), 1);
+    }
+
+    void whatToDoWithCookiesIsKept() {
+        Desk desk;
+        ASKED(desk, "look something up");
+        QVERIFY(desk.ai.instructions.contains("hasn't said yet"));
+        const int times = desk.ai.setUps;
+        desk.ai.call("cookies", {{"choice", "refuse"}, {"always", true}});
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QCOMPARE(desk.settings.cookies(), QString("refuse"));
+        emit desk.ai.turnFinished("Refused them.");
+        // The conversation goes on, and doesn't start over because of it.
+        ASKED(desk, "and now something else");
+        QCOMPARE(desk.ai.setUps, times);
+        // Said for this once, it isn't kept.
+        desk.ai.answers.clear();
+        desk.ai.call("cookies", {{"choice", "accept"}, {"always", false}});
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QCOMPARE(desk.settings.cookies(), QString("refuse"));
+        desk.ai.answers.clear();
+        desk.ai.call("cookies", {{"choice", "eat"}, {"always", true}});
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QCOMPARE(desk.settings.cookies(), QString("refuse"));
+    }
+
+    void aShortcutThatClosesIsAskedAbout() {
+        Desk desk;
+        desk.desktop.answer("j/binds", someBinds);
+        ASKED(desk, "tidy up");
+        desk.ai.act(R"([{"do":"key","keys":"Super+W"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString("Close this window?"));
+        QVERIFY(desk.assistant.confirmation().value("detail").toString().contains("Page"));
+        QVERIFY(desk.log.isEmpty());
+    }
+
+    void whatIsChosenInAMenuIsAskedAbout() {
+        Desk desk;
+        ASKED(desk, "turn the pc off");
+        // Whatever is under the menu, it is a password field even, isn't typed in.
+        desk.eyes.holder = Desk::field("Password", true);
+        desk.desktop.answer("j/layers", R"({"A":{"levels":{"3":[{"namespace":"omarchy-menu"}]}}})");
+        desk.ai.act(R"([{"do":"type","text":"shut"},{"do":"key","keys":"Down"},{"do":"key","keys":"Enter"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString("Choose this in the menu?"));
+        QVERIFY(desk.log.contains("typed shut") && desk.log.contains("key Down") && !desk.log.contains("key Return"));
+        desk.assistant.confirm(true);
+        QTRY_VERIFY(desk.log.contains("key Return"));
+        // One for a password is the user's alone.
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        desk.desktop.answer("j/layers", R"({"A":{"levels":{"3":[{"namespace":"omarchy-polkit"}]}}})");
+        desk.ai.act(R"([{"do":"type","text":"secret"}])", "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY(!desk.ai.answers[1].ok && !desk.log.contains("typed secret"));
+    }
+
+    void aWindowGoesWhereTheUserSays() {
+        Desk desk;
+        desk.assistant.ask("verplaats dit venster naar werkblad 3");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        const QList<QByteArray> asked = desk.desktop.received();
+        QVERIFY(std::any_of(asked.begin(), asked.end(), [](const QByteArray &line) { return line.contains("window.move") && line.contains("0x2") && line.contains("here, 3"); }));
+        QVERIFY(desk.ai.sent.isEmpty());
+    }
+
+    void whatOpensComesWhereTheUserWas_data() {
+        QTest::addColumn<QByteArray>("goesTo"); // The workspace something went to in the meantime.
+        QTest::addColumn<bool>("byHand");
+        QTest::addColumn<bool>("back");
+        QTest::newRow("still there") << QByteArray() << false << false;
+        QTest::newRow("another program put its window in front") << QByteArray("1") << false << true;
+        QTest::newRow("the user went there") << QByteArray("1") << true << false;
+        QTest::newRow("an empty one is always the user's") << QByteArray("4") << false << false;
+    }
+    void whatOpensComesWhereTheUserWas() {
+        QFETCH(QByteArray, goesTo);
+        QFETCH(bool, byHand);
+        QFETCH(bool, back);
+        Desk desk;
+        const auto on = [&](const QByteArray &workspace) {
+            desk.desktop.answer("j/monitors", R"([{"id":0,"name":"A","width":2000,"height":1000,"x":0,"y":500,"scale":1,"transform":0,"focused":true,
+                "activeWorkspace":{"name":")" + workspace + R"("},"specialWorkspace":{"name":""}}])");
+        };
+        on("2");
+        desk.assistant.show();
+        if (byHand)
+            desk.user("key");
+        if (!goesTo.isEmpty()) {
+            on(goesTo);
+            desk.desktop.tell("workspacev2>>" + goesTo + "," + goesTo);
+            QTest::qWait(50);
+        }
+        ASKED(desk, "open a new page");
+        desk.ai.act(R"([{"do":"open","text":"example.org"}])");
+        QTRY_VERIFY(!desk.apps.launched.isEmpty());
+        const QList<QByteArray> asked = desk.desktop.received();
+        QCOMPARE(std::any_of(asked.begin(), asked.end(), [](const QByteArray &line) { return line.contains("workspace = \"2\"") && line.contains("monitor = \"A\""); }), back);
     }
 
     void workspacesAreThoseOfThisMonitor() {

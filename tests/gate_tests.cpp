@@ -95,6 +95,14 @@ struct Case {
         step.action.window = window;
         return *this;
     }
+    Case &over(const QString &menu) {
+        step.overlay = menu;
+        return *this;
+    }
+    Case &cookies(const QString &choice) {
+        rules.cookies = choice;
+        return *this;
+    }
     Case &always() {
         rules.confirm = "always";
         return *this;
@@ -106,6 +114,7 @@ Case click(const Window &window = {}) { return Case(Action::Click, window); }
 Case press(const QString &keys, const Window &window) { return Case(Action::Key, window).keys(keys); }
 Case type(const QString &text, const Window &window) { return Case(Action::Type_, window).text(text); }
 Case open(const QString &target) { return Case(Action::Open).text(target); }
+Case shortcut(const QString &does, const Window &window = {}) { return Case(Action::Shortcut, window).text(does); }
 
 const Window firefox = window("firefox", "Example page — Mozilla Firefox");
 const Window editor = window("org.gnome.TextEditor", "notes.txt");
@@ -114,6 +123,8 @@ const Window files = window("folio", "Documents");
 const Window mail = window("org.mozilla.Thunderbird", "Inbox");
 const Window slack = window("Slack", "general");
 const Window gmail = window("chromium", "Inbox (3) - Gmail - Chromium");
+const Window calc = window("libreoffice-calc", "Untitled 1 — LibreOffice Calc");
+const Window sheet = window("chromium", "Budget 2027 - Google Sheets - Chromium");
 
 QString answerName(Gate::Answer answer) {
     return answer == Gate::Go ? "go" : answer == Gate::Ask ? "ask" : "refuse";
@@ -291,6 +302,53 @@ private slots:
         row("the cross of a message", click(editor).on("button", "Close"), "go", "step");
         row("sharing the screen", click(window("hyprland-share-picker", "Select what to share")).on("button", "Screen 1"), "ask", "credentials");
 
+        // What undo brings back isn't deleting, but a file is gone.
+        row("delete in a sheet", press("Delete", calc), "go", "step");
+        row("delete in a sheet, flagged", press("Delete", calc).flag("delete"), "go", "step");
+        row("clear a sheet, flagged", press("BackSpace", calc).flag("delete").says("cells A1 to F20"), "go", "step");
+        row("delete contents in a sheet", click(window("soffice.bin", "Delete Contents")).on("button", "OK").sees("Delete all Text Numbers Help OK Cancel"), "go", "step");
+        row("delete rows in a menu", click(calc).on("menu item", "Delete Rows"), "go", "step");
+        row("delete rows, only from the model", click(calc).says("Delete Rows").flag("delete"), "go", "unknown");
+        row("delete rows on the web", click(sheet).on("menu item", "Delete row"), "go", "step");
+        row("a file in the list of sheets", click(window("chromium", "Google Sheets - Chromium")).on("menu item", "Remove"), "ask", "delete");
+        row("delete a file from a dialog", click(calc).on("menu item", "Delete").sees("Delete file"), "ask", "delete");
+        row("a sheet that can't be brought back", click(calc).on("button", "Yes").sees("Delete the sheet? This cannot be undone. No Yes"), "ask", "delete");
+        row("delete a macro", click(calc).on("button", "Delete").sees("Macro name Delete"), "ask", "delete");
+        row("not saving a sheet", click(calc).on("button", "Don't Save"), "ask", "delete");
+        row("sending from a sheet", click(calc).on("menu item", "Send"), "ask", "send");
+        row("delete in a text, flagged", press("Delete", firefox).focus("text field", "Title").flag("delete"), "go", "step");
+        row("delete in a page, flagged", press("Delete", firefox).flag("delete"), "ask", "delete");
+        row("delete in a file manager, flagged", press("Delete", files).flag("delete"), "ask", "delete");
+
+        // Cookies, once the user has said that they may all come in.
+        row("cookies, always accepted", click(firefox).on("button", "Accept all").cookies("accept"), "go", "step");
+        row("cookies, in Dutch", click(firefox).on("button", "Alles accepteren").cookies("accept"), "go", "step");
+        row("cookies, from the picture", click(firefox).sees("Accept all cookies").says("Accept all cookies").cookies("accept"), "go", "step");
+        row("cookies, always refused", click(firefox).on("button", "Accept all").cookies("refuse"), "ask", "step");
+        row("cookies, asked each time", click(firefox).on("button", "Accept all").cookies("ask"), "ask", "step");
+        row("terms aren't cookies", click(firefox).on("button", "Accept all terms and conditions").cookies("accept"), "ask", "step");
+        row("terms around the button", click(firefox).on("button", "Accept").sees("Our terms of service have changed Accept").cookies("accept"), "ask", "step");
+        row("an invitation isn't cookies", click(firefox).on("button", "Accept").sees("Robin invited you").cookies("accept"), "ask", "step");
+        row("cookies outside a browser", click(editor).on("button", "Accept all").cookies("accept"), "ask", "step");
+        row("paying isn't cookies", click(firefox).on("button", "Accept and pay").cookies("accept"), "ask", "pay");
+
+        // The desktop's own shortcuts, by what they say they do.
+        row("a shortcut", shortcut("Full screen", editor), "go", "step");
+        row("a shortcut that closes", shortcut("Close window", editor), "ask", "close");
+        row("a shortcut that closes everything", shortcut("Close all windows", editor), "ask", "close");
+        row("a shortcut for the power menu", shortcut("System menu", editor), "go", "step");
+        row("a shortcut that shuts down", shortcut("Shut down", editor), "ask", "close");
+        row("a shortcut for the lock", shortcut("Toggle locking on idle", editor), "ask", "settings");
+        row("a shortcut on a private window", shortcut("Close window", window("org.keepassxc.KeePassXC")), "refuse", "private");
+
+        // A menu of the desktop that is over the windows.
+        row("enter in a menu", press("Return", editor).over("omarchy-menu"), "ask", "step");
+        row("typing in a menu", type("wifi", editor).over("omarchy-menu"), "go", "step");
+        row("typing and choosing in a menu", type("shutdown\n", editor).over("omarchy-menu"), "ask", "step");
+        row("down in a menu", press("Down", editor).over("omarchy-menu"), "go", "step");
+        row("enter among the emojis", press("Return", editor).over("omarchy-emojis"), "go", "step");
+        row("typing where a password goes", type("hello", editor).over("omarchy-polkit"), "refuse", "private");
+
         // Private windows.
         row("private app", click(window("org.keepassxc.KeePassXC")).on("button", "Next"), "refuse", "private");
         row("private app, other case", click(window("ORG.KEEPASSXC.keepassxc")), "refuse", "private");
@@ -372,7 +430,8 @@ private slots:
         row("space on a plain button", press("space", mail).focus("button", "Reply"), "go", "step");
         row("enter as a number", press("0xff0d", slack), "ask", "send");
         row("enter on a payment page", press("Return", window("firefox", "Checkout - Example shop")).focus("text field", "Postcode"), "ask", "pay");
-        row("shutdown in a launcher", press("Return", editor).typed("shutdown"), "ask", "close");
+        row("shutdown in a launcher", press("Return", window("org.example.Launcher")).typed("shutdown"), "ask", "close");
+        row("a cell that says order", press("Return", calc).typed("Order"), "go", "step");
         row("enter in a window that asks", press("Return", window("org.example.App", "Delete 3 files?")), "ask", "delete");
         row("the model calls enter send", press("Return", editor).says("send the message"), "ask", "send");
         row("delete in a file manager", press("Delete", files), "ask", "delete");
@@ -812,7 +871,10 @@ private slots:
         verdict = press("Return", foot).typed("ls -la").judge();
         QCOMPARE(verdict.title, QString("Run this command?"));
         QCOMPARE(verdict.detail, QString("“ls -la” in Foot"));
-        QCOMPARE(press("Ctrl+Return", window("chrome-web.whatsapp.com__-Default")).judge().detail, QString("Ctrl+Enter in web.whatsapp.com"));
+        QCOMPARE(press("Ctrl+Return", window("chrome-web.whatsapp.com__-Default")).judge().detail, QString("Omargo wants to press Ctrl+Enter in web.whatsapp.com."));
+        QCOMPARE(press("Delete", files).judge().detail, QString("What is selected in Folio"));
+        QCOMPARE(press("Delete", firefox).flag("delete").judge().detail, QString("Omargo wants to press Delete in Firefox."));
+        QCOMPARE(click(window("libreoffice-calc")).on("button", "Send").judge().detail, QString("Button “Send” in LibreOffice Calc"));
         QCOMPARE(click(window("org.telegram.desktop")).on("button", "Send").judge().detail, QString("Button “Send” in Telegram"));
     }
 

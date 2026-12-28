@@ -55,6 +55,18 @@ SettingsPage {
         }
     }
     SettingRow {
+        title: qsTr("When a website asks about cookies")
+        about: settings.cookies === "" ? qsTr("You haven't chosen yet. Omargo asks you the first time.") : ""
+        Choice {
+            objectName: "cookies"
+            Layout.fillWidth: true
+            label: qsTr("When a website asks about cookies")
+            options: [{ value: "refuse", text: qsTr("Always refuse") }, { value: "accept", text: qsTr("Always accept") }, { value: "ask", text: qsTr("Ask me each time") }]
+            value: settings.cookies
+            onPicked: value => settings.cookies = value
+        }
+    }
+    SettingRow {
         title: qsTr("How fast it moves")
         Choice {
             objectName: "speed"

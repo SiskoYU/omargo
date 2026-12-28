@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 
 #include <algorithm>
 
@@ -169,6 +170,20 @@ QString Hyprland::front() const {
 
 double Hyprland::zoom() const { return read("j/getoption cursor:zoom_factor").object().value("float").toDouble(1); }
 
+QString Hyprland::overlay() const {
+    static const QRegularExpression wantsKeys("menu|launcher|clipboard|emojis|image-selector|keyboard-panel$|reminders|dock-apps|polkit|fingerprint|rofi|wofi|fuzzel"
+                                              "|walker|anyrun|tofi|logout");
+    const QJsonObject monitors = read("j/layers").object();
+    for (const QJsonValue &monitor : monitors) {
+        const QJsonObject levels = monitor.toObject().value("levels").toObject();
+        for (const char *level : {"3", "2"})
+            for (const QJsonValue &layer : levels.value(QLatin1String(level)).toArray())
+                if (const QString name = layer.toObject().value("namespace").toString(); wantsKeys.match(name).hasMatch())
+                    return name;
+    }
+    return {};
+}
+
 Hyprland::Devices Hyprland::devices() const {
     const QJsonObject from = read("j/devices").object();
     const auto names = [&from](const char *kind) {
@@ -196,11 +211,23 @@ bool Hyprland::evaluate(const QString &lua, QString *error) const {
     return answer == "ok";
 }
 
+// Lua that does something while the pointer stays where the user has it.
+static QString inPlace(const QString &lua) {
+    return "local warps = hl.get_config(\"cursor.no_warps\") "
+           "hl.config({ cursor = { no_warps = true } }) " + lua + "hl.config({ cursor = { no_warps = warps } })";
+}
+
 bool Hyprland::focusInPlace(const QString &address) const {
-    return evaluate("local warps = hl.get_config(\"cursor.no_warps\") "
-                    "hl.config({ cursor = { no_warps = true } }) "
-                    "hl.dispatch(hl.dsp.focus({ window = " + quoted("address:" + address) + " })) "
-                    "hl.config({ cursor = { no_warps = warps } })");
+    return evaluate(inPlace("hl.dispatch(hl.dsp.focus({ window = " + quoted("address:" + address) + " })) "));
+}
+
+bool Hyprland::goTo(const QString &monitor, const QString &workspace) const {
+    bool numbered = false;
+    workspace.toInt(&numbered);
+    // An empty workspace is gone once nobody looks at it, and comes back on the
+    // monitor in use, so that is the first to go to.
+    return evaluate(inPlace("hl.dispatch(hl.dsp.focus({ monitor = " + quoted(monitor) + " })) "
+                            "hl.dispatch(hl.dsp.focus({ workspace = " + quoted(numbered ? workspace : "name:" + workspace) + " })) "));
 }
 
 QString Hyprland::quoted(const QString &text) {
@@ -216,6 +243,19 @@ QString Hyprland::quoted(const QString &text) {
             lua += QStringLiteral("\\%1").arg(byte, 3, 10, QLatin1Char('0'));
     }
     return lua + '"';
+}
+
+QString Hyprland::moveWindow(const QString &address, const QString &where) {
+    bool numbered = false;
+    const int number = where.toInt(&numbered);
+    if (!numbered)
+        return "hl.dsp.window.move({ monitor = " + quoted(where) + ", follow = true, window = " + quoted("address:" + address) + " })";
+    // As in toWorkspace(): the third workspace of this monitor may be number 13.
+    const QString own = number > 10 ? QString() : QString("local here = hl.get_active_monitor() "
+                                                          "if here and o and o.workspaces and o.workspaces.workspace_id then "
+                                                          "id = tostring(o.workspaces.workspace_id(here, %1)) end ").arg(number);
+    return "function() local id = " + quoted(QString::number(number)) + ' ' + own
+        + "hl.dispatch(hl.dsp.window.move({ workspace = id, follow = true, window = " + quoted("address:" + address) + " })) end";
 }
 
 QRect Hyprland::layout(const QList<Monitor> &monitors) {
@@ -256,6 +296,8 @@ QString Hyprland::toWorkspace(const QString &which) {
         return "hl.dsp.focus({ workspace = " + quoted("m" + which) + " })";
     // On Omarchy each monitor has its own workspaces 1 to 10, which have other
     // numbers in Hyprland, and this is what its own keys do.
+    if (which.toInt() > 10)
+        return "hl.dsp.focus({ workspace = " + quoted(which) + " })";
     return QString("o and o.workspaces and o.workspaces.focus and o.workspaces.focus(%1) or hl.dsp.focus({ workspace = %2 })")
         .arg(which.toInt())
         .arg(quoted(which));

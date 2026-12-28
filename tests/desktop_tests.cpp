@@ -6,6 +6,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "binds.h"
 #include "capture.h"
 #include "eyes.h"
 #include "fakes.h"
@@ -151,6 +152,96 @@ private slots:
         QCOMPARE(desktop.evaluated().size(), 3);
         QVERIFY(desktop.evaluated()[1].contains("keybinds = true"));
         QCOMPARE(desktop.evaluated()[2], barred);
+    }
+
+    void theDesktopsShortcutsAreKnown() {
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        Binds binds(&hyprland);
+        // No answer yet is not the same as no shortcuts.
+        QVERIFY(binds.all().isEmpty());
+        desktop.answer("j/binds", someBinds);
+        QCOMPARE(binds.listed(), QString("Close window; Toggle window floating/tiling; Move window to workspace 1-3; Omarchy menu; Browser; "
+                                         "Close all windows; Focus on next window"));
+        QVERIFY(binds.find("move window to Workspace 2"));
+        QCOMPARE(binds.find("move window to Workspace 2")->keys, QStringList({"super", "shift", "code:11"}));
+        QVERIFY(!binds.find("Move window to workspace 4") && !binds.find("Move window") && !binds.find(""));
+        QVERIFY(binds.find("Browser")->starts && !binds.find("Close window")->starts);
+        const auto pressed = [&](const char *keys) {
+            const Binds::Bind *bind = binds.pressedBy(Input::parseCombination(keys));
+            return bind ? bind->does : QString();
+        };
+        QCOMPARE(pressed("Shift+Super+3"), QString("Move window to workspace 3"));
+        QCOMPARE(pressed("super+w"), QString("Close window"));
+        QCOMPARE(pressed("Super+Space"), QString("Omarchy menu"));
+        QCOMPARE(pressed("Ctrl+Alt+Delete"), QString("Close all windows"));
+        QCOMPARE(pressed("Super+3"), QString());
+        QCOMPARE(pressed("F9"), QString());
+        // The user changed them.
+        hyprland.follow();
+        QTRY_VERIFY(!desktop.listeners.isEmpty());
+        desktop.answer("j/binds", R"([{"modmask":64,"submap":"","key":"Y","keycode":0,"description":"Yell","dispatcher":""}])");
+        desktop.tell("configreloaded>>");
+        QTRY_COMPARE(binds.listed(), QString("Yell"));
+    }
+
+    void aShortcutIsAStep() {
+        FakeHyprland desktop;
+        desktop.answer("j/binds", someBinds);
+        Hyprland hyprland(desktop.directory.path());
+        const Binds binds(&hyprland);
+        const auto steps = [&](const QByteArray &step, QString *error) {
+            return Tools::actions(QJsonDocument::fromJson("{\"steps\":[" + step + "]}").object(), twoWindows(desktop), error, &binds);
+        };
+        QString error;
+        // By name, also when a model writes the keys, or uses a key step for it.
+        for (const char *step : {R"({"do":"shortcut","text":"Move window to workspace 3"})", R"({"do":"shortcut","text":"Super+Shift+3"})",
+                                 R"({"do":"key","keys":"Super+Shift+3"})"}) {
+            const QList<Action> found = steps(step, &error);
+            QVERIFY2(found.size() == 1, qPrintable(error));
+            QCOMPARE(found[0].type, Action::Shortcut);
+            QCOMPARE(found[0].text, QString("Move window to workspace 3"));
+            QCOMPARE(found[0].keys, QStringList({"super", "shift", "code:12"}));
+            QCOMPARE(Tools::inWords(found[0], {}), QString("Move window to workspace 3"));
+            QCOMPARE(Tools::report(found[0]), QString("shortcut Move window to workspace 3"));
+        }
+        // An app may have a use of its own for keys without Super.
+        QCOMPARE(steps(R"({"do":"key","keys":"Ctrl+Alt+Delete"})", &error).value(0).type, Action::Key);
+        // It works on the window in front, so another one comes there first.
+        const QList<Action> other = steps(R"({"do":"shortcut","text":"Toggle window floating/tiling","window":"w2"})", &error);
+        QCOMPARE(other.size(), 2);
+        QCOMPARE(other[0].type, Action::Focus);
+        QCOMPARE(other[0].window, QString("0x1"));
+        QCOMPARE(steps(R"({"do":"shortcut","text":"Toggle window floating/tiling","window":"w1"})", &error).size(), 1);
+        QVERIFY(Tools::instructions({}, binds.listed()).contains("Move window to workspace 1-3"));
+        QVERIFY(!Tools::instructions({}).contains("The desktop's shortcuts"));
+    }
+
+    void aShortcutIsPressedAsTheUserWould() {
+        FakeHyprland desktop;
+        QStringList log;
+        Hands hands([&] { return std::make_unique<FakeInput>(&desktop, &log); }, desktop.directory.path());
+        QSignalSpy finished(&hands, &Hands::finished);
+        Hands::Step step;
+        step.action.type = Action::Shortcut;
+        step.action.keys = QStringList{"super", "shift", "code:12"};
+        step.action.amount = 1;
+        hands.perform(step);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(log, QStringList({"key super+shift+code:12", "released"}));
+        QCOMPARE(desktop.evaluated().size(), 3);
+        QVERIFY(desktop.evaluated()[1].contains("keybinds = true") && desktop.evaluated()[2].contains("keybinds = false"));
+    }
+
+    void aMenuOverTheWindowsIsSeen() {
+        FakeHyprland desktop;
+        const Hyprland hyprland(desktop.directory.path());
+        QVERIFY(hyprland.overlay().isEmpty());
+        desktop.answer("j/layers", R"({"A":{"levels":{"0":[{"namespace":"omarchy-background"}],"2":[{"namespace":"omarchy-bar"}],
+            "3":[{"namespace":"omarchy-notifications"},{"namespace":"wispr-flow-status-input"}]}}})");
+        QVERIFY(hyprland.overlay().isEmpty());
+        desktop.answer("j/layers", R"({"A":{"levels":{"2":[{"namespace":"omarchy-bar"}],"3":[]}},"B":{"levels":{"3":[{"namespace":"omarchy-menu"}]}}})");
+        QCOMPARE(hyprland.overlay(), QString("omarchy-menu"));
     }
 
     void withoutAKnownKeyboardNothingIsTyped() {
@@ -598,6 +689,27 @@ private slots:
         QVERIFY2(told.contains("[1] button \"Save\" 569,59") || told.contains("[1] button \"Save\" 570,60"), qPrintable(told));
     }
 
+    void aWindowIsMovedToAWorkspace() {
+        FakeHyprland desktop;
+        const Observation seen = twoWindows(desktop);
+        QVERIFY(Tools::describe(seen, {}).contains("monitor A, workspace 1."));
+        const auto moved = [&](const QByteArray &where) {
+            QString error;
+            const QList<Action> steps = Tools::actions(QJsonDocument::fromJson("{\"steps\":[{\"do\":\"move_window\",\"window\":\"w2\",\"text\":\"" + where + "\"}]}").object(),
+                                                       seen, &error);
+            return steps.size() == 1 && steps[0].type == Action::MoveWindow && steps[0].window == "0x1" ? steps[0].text : "wrong: " + error;
+        };
+        QCOMPARE(moved("workspace 3"), QString("3"));
+        QCOMPARE(moved("Workspace 12"), QString("12"));
+        QCOMPARE(moved("3"), QString("3"));
+        QCOMPARE(moved("b"), QString("B"));
+        // The third workspace of the monitor in use may be number 13.
+        const QString lua = Hyprland::moveWindow("0x1", "3");
+        QVERIFY(lua.contains("o.workspaces.workspace_id(here, 3)") && lua.contains("address:0x1") && lua.contains("follow = true"));
+        QVERIFY(!Hyprland::moveWindow("0x1", "13").contains("o.workspaces"));
+        QVERIFY(Hyprland::moveWindow("0x1", "B").contains("monitor = \"B\""));
+    }
+
     void aTabIsAStepOfItsOwn() {
         FakeHyprland desktop;
         const Observation seen = twoWindows(desktop);
@@ -713,9 +825,13 @@ private slots:
         QTest::newRow("keys") << QByteArray(R"({"do":"key","keys":"Ctrl+Blorp"})") << "combination";
         QTest::newRow("not a number") << QByteArray(R"({"do":"click","x":"nan","y":"nan"})") << "say where";
         QTest::newRow("window") << QByteArray(R"({"do":"focus","window":"w9"})") << "w2";
-        QTest::newRow("workspace") << QByteArray(R"({"do":"focus","window":"workspace 11"})") << "w2";
+        QTest::newRow("workspace") << QByteArray(R"({"do":"focus","window":"workspace 100"})") << "w2";
         QTest::newRow("closing a workspace") << QByteArray(R"({"do":"close_window","window":"workspace 2"})") << "w2";
         QTest::newRow("drag") << QByteArray(R"({"do":"drag","x":1,"y":1})") << "to_x";
+        QTest::newRow("moving nowhere") << QByteArray(R"({"do":"move_window","window":"w2"})") << "where the window goes";
+        QTest::newRow("moving to no monitor") << QByteArray(R"({"do":"move_window","window":"w2","text":"the left one"})") << "where the window goes";
+        QTest::newRow("moving no window") << QByteArray(R"({"do":"move_window","text":"workspace 2"})") << "w2";
+        QTest::newRow("no such shortcut") << QByteArray(R"({"do":"shortcut","text":"Make coffee"})") << "no shortcut called \"Make coffee\"";
     }
     void wrongStepsAreExplained() {
         QFETCH(QByteArray, step);
@@ -740,6 +856,21 @@ private slots:
         QCOMPARE(marks[0].number, 1);
         QVERIFY(QRect(195, 595, 210, 110).contains(marks[1].box));
         QVERIFY(marks[1].box.contains(QRect(205, 605, 190, 90)));
+    }
+
+    void marksHaveColors() {
+        FakeHyprland desktop;
+        const auto color = [&](const QByteArray &named) {
+            QString error;
+            const QList<Mark> marks = Tools::marks(QJsonDocument::fromJson("{\"marks\":[{\"shape\":\"box\",\"element\":1,\"color\":" + named + "}]}").object(),
+                                                   twoWindows(desktop), &error);
+            return marks.isEmpty() ? "none: " + error : marks[0].color;
+        };
+        QCOMPARE(color("\"green\""), QString("green"));
+        QCOMPARE(color("\" Red \""), QString("red"));
+        // Another one is drawn in the desktop's own.
+        QCOMPARE(color("\"#ff00ff\""), QString());
+        QCOMPARE(color("7"), QString());
     }
 
     void combinations() {

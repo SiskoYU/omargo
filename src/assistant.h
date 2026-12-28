@@ -11,6 +11,7 @@
 #include "types.h"
 
 class Apps;
+class Binds;
 class Engine;
 class Eyes;
 class Hands;
@@ -87,6 +88,7 @@ public:
         Voice *voice = nullptr;
         History *history = nullptr;
         Learned *learned = nullptr;
+        Binds *binds = nullptr;
         // Seconds a question stays open; no answer is a no.
         int answerWithin = 45;
     };

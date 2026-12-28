@@ -31,7 +31,8 @@ public:
     // Wheel notches; positive is down and right.
     virtual void scroll(int horizontal, int vertical) = 0;
     // One combination such as {"ctrl", "shift", "t"}: modifiers go down in
-    // order, the last key is pressed and released, and everything goes up.
+    // order, the last key is pressed and released, and everything goes up. A
+    // key can also be a place on the keyboard: "code:10" is the 1.
     virtual bool combination(const QStringList &keys) = 0;
     // Asks before each character whether to go on, and says false when not.
     using Going = std::function<bool(uint character)>;

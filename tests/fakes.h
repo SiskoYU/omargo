@@ -149,6 +149,26 @@ public:
     }
 };
 
+// Shortcuts as Omarchy has them: some by the place of a key, some to hold.
+inline const QByteArray someBinds = R"json([
+    {"modmask":64,"submap":"","key":"W","keycode":0,"description":"Close window","dispatcher":"HL.Dispatcher(close)"},
+    {"modmask":64,"submap":"","key":"T","keycode":0,"description":"Toggle window floating/tiling","dispatcher":"HL.Dispatcher(float)"},
+    {"modmask":65,"submap":"","key":"","keycode":10,"description":"Move window to workspace 1","dispatcher":"function: 0x1"},
+    {"modmask":65,"submap":"","key":"","keycode":11,"description":"Move window to workspace 2","dispatcher":"function: 0x2"},
+    {"modmask":65,"submap":"","key":"","keycode":12,"description":"Move window to workspace 3","dispatcher":"function: 0x3"},
+    {"modmask":64,"submap":"","key":"SPACE","keycode":0,"description":"Omarchy menu","dispatcher":"HL.Dispatcher(global)"},
+    {"modmask":65,"submap":"","key":"B","keycode":0,"description":"Browser","dispatcher":"HL.Dispatcher(exec_cmd)"},
+    {"modmask":65,"submap":"","key":"RETURN","keycode":0,"description":"Browser","dispatcher":"HL.Dispatcher(exec_cmd)"},
+    {"modmask":12,"submap":"","key":"DELETE","keycode":0,"description":"Close all windows","dispatcher":"HL.Dispatcher(exec_cmd)"},
+    {"modmask":8,"submap":"","key":"TAB","keycode":0,"description":"Focus on next window","dispatcher":"HL.Dispatcher(cycle_next)"},
+    {"modmask":0,"submap":"","key":"F9","keycode":0,"description":"Start dictation (push-to-talk)","dispatcher":"function: 0x4"},
+    {"modmask":0,"submap":"","key":"F9","keycode":0,"description":"Stop dictation (push-to-talk)","dispatcher":"function: 0x5","release":true},
+    {"modmask":64,"submap":"","key":"mouse:272","keycode":0,"description":"Move window","dispatcher":"HL.Dispatcher(drag)","mouse":true},
+    {"modmask":64,"submap":"","key":"V","keycode":0,"description":"Universal paste","dispatcher":"function: 0x6"},
+    {"modmask":64,"submap":"resize","key":"R","keycode":0,"description":"Leave resizing","dispatcher":"HL.Dispatcher(submap)"},
+    {"modmask":0,"submap":"","key":"switch:on:Lid Switch","keycode":0,"description":"","dispatcher":"HL.Dispatcher(exec_cmd)"},
+    {"modmask":72,"submap":"","key":"O","keycode":0,"description":"Omargo","dispatcher":"HL.Dispatcher(event)"}])json";
+
 // Writes down what it is told, and moves the fake pointer.
 class FakeInput : public Input {
 public:
@@ -165,7 +185,7 @@ public:
         made = true;
         const QByteArray more = another ? ",{\"name\":\"keychron-k2\"}" : "";
         desktop->answer("j/devices", named ? R"({"mice":[{"name":"mouse"},{"name":"unknown-device-1"}],
-            "keyboards":[{"name":"keyboard"},{"name":"hl-virtual-keyboard-unknown"},{"name":"hl-virtual-keyboard-unknown-1"})" + more + "]}"
+            "keyboards":[{"name":"keyboard"},{"name":"hl-virtual-keyboard-unknown"},{"name":"hl-virtual-keyboard-unknown-1"},{"name":"hl-virtual-keyboard-unknown-2"})" + more + "]}"
                                            : R"({"mice":[{"name":"mouse"}],"keyboards":[{"name":"keyboard"}]})");
         return true;
     }

@@ -75,10 +75,10 @@ struct Hands::Worker : QObject {
             own.keyboards.removeOne(name);
         for (const QString &name : before.pointers)
             own.pointers.removeOne(name);
-        // Two keyboards, one for text and one for shortcuts, and a pointer. With
+        // Three keyboards, two for text and one for shortcuts, and a pointer. With
         // anything else among them, or nothing known of before, one of them
         // may be the user's.
-        if (before.keyboards.isEmpty() || own.keyboards.size() != 2 || own.pointers.size() != 1 || !hyprland->evaluate(Hyprland::ownShortcuts(false, own.keyboards))) {
+        if (before.keyboards.isEmpty() || own.keyboards.size() != 3 || own.pointers.size() != 1 || !hyprland->evaluate(Hyprland::ownShortcuts(false, own.keyboards))) {
             input.reset();
             return Hands::tr("Hyprland doesn't tell which keyboard is Omargo's, so what it types could set off your own shortcuts.");
         }
@@ -202,11 +202,12 @@ struct Hands::Worker : QObject {
                 }) && !stop && !taken)
                 return lost.isEmpty() ? Hands::tr("The text couldn't be typed.") : lost;
             break;
+        case Action::Shortcut:
         case Action::Key: {
             // For these the user's own shortcuts do the work, with whatever
             // they show on screen, and only while the key is pressed. Which
             // window has the keyboard makes no difference to them.
-            const bool desktops = isDesktopKey(action.keys) && hyprland->available();
+            const bool desktops = (action.type == Action::Shortcut || isDesktopKey(action.keys)) && hyprland->available();
             if (desktops)
                 hyprland->evaluate(Hyprland::ownShortcuts(true, keyboards));
             bool known = true;

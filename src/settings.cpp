@@ -24,6 +24,7 @@ const QJsonObject &defaults() {
         {"privateApps", QJsonArray{"1password", "com.onepassword.OnePassword", "org.keepassxc.KeePassXC", "Bitwarden",
                                    "com.bitwarden.desktop", "org.gnome.seahorse.Application", "Proton Pass", "Enpass",
                                    "dashlane", "pinentry-qt", "gcr-prompter", "polkit-gnome-authentication-agent-1"}},
+        {"cookies", ""},
         {"speechLanguage", ""},
         {"startAtLogin", false},
         {"keepLog", true},
@@ -35,7 +36,7 @@ const QJsonObject &defaults() {
 // The settings that are one of a few, and what they can be.
 const QHash<QString, QStringList> &choices() {
     static const QHash<QString, QStringList> known{{"view", {"screen", "window"}}, {"confirm", {"risky", "always"}},
-                                                   {"speed", {"calm", "balanced", "fast"}}};
+                                                   {"speed", {"calm", "balanced", "fast"}}, {"cookies", {"", "accept", "refuse", "ask"}}};
     return known;
 }
 

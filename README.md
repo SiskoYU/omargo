@@ -6,7 +6,8 @@ Ask your desktop. Press a shortcut, type or talk, and Omargo shows you where som
 
 - **"Where do I turn on dark mode?"** draws a circle around it. Nothing is clicked.
 - **"Turn on dark mode"** does it, and you see every step.
-- **"Open Firefox"**, **"mute"**, **"go to workspace 3"** are done at once, without any AI.
+- **"Open Firefox"**, **"mute"**, **"go to workspace 3"**, **"move this window to workspace 2"** are done at once, without any AI.
+- It knows the shortcuts of your desktop, your own ones too, by what they are called: **"full screen"** presses the keys you would.
 - **"Press Save"** does too, when the app says what its buttons are and only one is called that.
 - **"Open Firefox and search for tea"** opens Firefox at once, while the AI thinks about the rest.
 - **"Open my notes"** is worked out by the AI once. After that Omargo knows what you mean, and it is instant too.
@@ -73,7 +74,8 @@ Everything can be done from the command line too, so you can bind your own keys:
 
 An AI that works your mouse reads whatever is on your screen, and somebody may have written that to fool it. So the rules are in Omargo's own code, not in the AI's instructions:
 
-- **It asks first** before it sends, publishes, pays, deletes, installs, signs in, changes security settings, closes a window or runs a command. It looks at what the button itself says, not only at what the AI says about it. No answer within 45 seconds is a no.
+- **It asks first** before it sends, publishes, pays, deletes, installs, signs in, changes security settings, closes a window or runs a command. It looks at what the button itself says, not only at what the AI says about it. Without an answer within 45 seconds it leaves it alone. Taking out text or cells in a document isn't asked about: undo brings those back.
+- **Cookies** are up to you. The first time a website asks about them, so does Omargo: always refuse, always accept, or ask each time.
 - **It refuses** to type passwords, to run commands as administrator, and to do anything in an app on your private list.
 - **You always win.** Your own mouse, keyboard or Escape interrupts it at once, and it goes on only when you say so.
 - **Private apps**, such as password managers, are blacked out in the picture. The AI is told that there is a private app, and not which. Making an app private starts a new conversation, so older pictures of it aren't sent again.

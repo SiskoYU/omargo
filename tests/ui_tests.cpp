@@ -906,6 +906,32 @@ private slots:
         QVERIFY(rings[1]->scale() > 1);
     }
 
+    void marksComeInTheColorAskedFor() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left");
+        QVariantMap red = mark("box", QRect(500, 400, 40, 30), "Out"), green = mark("box", QRect(900, 700, 40, 30), "In"), plain = mark("box", QRect(200, 200, 40, 30), "This");
+        red["color"] = "red";
+        green["color"] = "green";
+        ui.set("marks", QVariantList{red, green, plain});
+        QList<QColor> inks;
+        QTRY_VERIFY([&] {
+            inks.clear();
+            walk(left->contentItem(), [&](QQuickItem *one) {
+                if (one->objectName() == "ring")
+                    inks << one->parentItem()->property("ink").value<QColor>();
+            });
+            return inks.size() == 3;
+        }());
+        QVERIFY(inks[0].red() > 200 && inks[0].green() < 100);
+        QVERIFY(inks[1].green() > 150 && inks[1].red() < 100);
+        QCOMPARE(inks[2], ui.theme.accent());
+        // A label is read on the colour it stands on.
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty()) {
+            QTest::qWait(400);
+            left->grabWindow().save(path + "/marks.png");
+        }
+    }
+
     void labelsKeepToTheScreenAndApart() {
         Ui ui;
         QQuickWindow *left = ui.overlay("left");
@@ -1223,6 +1249,14 @@ private slots:
         QCOMPARE(ui.settings.confirm(), QString("always"));
         Ui::reach(ui.inSettings("choice-calm"));
         QCOMPARE(ui.settings.speed(), QString("calm"));
+        // Nothing is chosen for cookies until the user does.
+        for (const char *choice : {"choice-refuse", "choice-accept", "choice-ask"})
+            QVERIFY(!ui.inSettings(choice)->property("checked").toBool());
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+            window->grabWindow().save(path + "/settings-general.png");
+        QMetaObject::invokeMethod(ui.inSettings("choice-refuse"), "click");
+        QCOMPARE(ui.settings.cookies(), QString("refuse"));
+        QVERIFY(ui.inSettings("choice-refuse")->property("checked").toBool());
         QMetaObject::invokeMethod(ui.inSettings("startAtLogin"), "click");
         QVERIFY(ui.settings.startAtLogin());
         ui.inSettings("instructions")->forceActiveFocus();

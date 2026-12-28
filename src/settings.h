@@ -21,6 +21,9 @@ class Settings : public QObject {
     Q_PROPERTY(QString instructions READ instructions WRITE setInstructions NOTIFY changed)
     // Window classes that are never captured, read or acted on.
     Q_PROPERTY(QStringList privateApps READ privateApps WRITE setPrivateApps NOTIFY changed)
+    // What to do when a website asks about cookies: "accept", "refuse", "ask" each
+    // time, or empty as long as the user hasn't said.
+    Q_PROPERTY(QString cookies READ cookies WRITE setCookies NOTIFY changed)
     // The language the user speaks, such as "nl"; empty for what Voxtype is set to.
     Q_PROPERTY(QString speechLanguage READ speechLanguage WRITE setSpeechLanguage NOTIFY changed)
     Q_PROPERTY(bool startAtLogin READ startAtLogin WRITE setStartAtLogin NOTIFY changed)
@@ -47,6 +50,8 @@ public:
     void setInstructions(const QString &value) { set("instructions", value); }
     QStringList privateApps() const;
     void setPrivateApps(const QStringList &value);
+    QString cookies() const { return text("cookies"); }
+    void setCookies(const QString &value) { set("cookies", value); }
     QString speechLanguage() const { return text("speechLanguage"); }
     void setSpeechLanguage(const QString &value) { set("speechLanguage", value); }
     bool startAtLogin() const { return value("startAtLogin").toBool(); }
