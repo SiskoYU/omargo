@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkInterface>
+#include <QNetworkProxy>
 #include <QSignalSpy>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -114,6 +115,8 @@ public:
         QTimer::singleShot(5, this, [this, name, value, done] {
             if (!locked)
                 values[name] = value;
+            if (meanwhile)
+                std::exchange(meanwhile, {})();
             done(!locked, locked ? "locked" : "");
         });
     }
@@ -129,6 +132,7 @@ public:
     QHash<QString, QString> values;
     QStringList reads;
     bool locked = false;
+    std::function<void()> meanwhile; // Happens once, right before it says that something is stored.
 };
 
 // An engine that does what a test tells it to with each message.
@@ -223,6 +227,7 @@ public:
     int refreshes = 0;
     int revoked = 0;
     Reply refuse; // For a refresh, when its status isn't 200.
+    QByteArrayList withdrawn; // Tokens it no longer takes, however new they are.
     bool wrongNonce = false;
 
 private:
@@ -233,8 +238,9 @@ private:
             return {200, ""};
         }
         if (path == "/v1/models")
-            return request.headers.value("authorization").startsWith("Bearer access-") ? Reply{200, json(openAiModels())}
-                                                                                       : Reply{401, "{}"};
+            return request.headers.value("authorization").startsWith("Bearer access-")
+                    && !withdrawn.contains(request.headers.value("authorization").mid(7))
+                ? Reply{200, json(openAiModels())} : Reply{401, "{}"};
         if (path != "/token")
             return {404, "{}"};
         if (request.field("grant_type") == "refresh_token") {
@@ -289,6 +295,7 @@ struct Desk {
         places.openAi = places.anthropic = places.gemini = places.mistral = places.openRouter = nowhere;
         places.omarchyState = dir.path() + "/omarchy";
         places.omarchyKey = dir.path() + "/omarchy-key";
+        places.graphicsCards = dir.path() + "/no-cards";
         places.chatGpt.authorize = places.chatGpt.token = places.chatGpt.revoke = nowhere + "/";
         places.chatGpt.open = [](const QUrl &) { return false; };
         places.openRouterLogin.authorize = places.openRouterLogin.exchange = nowhere + "/";
@@ -665,11 +672,16 @@ private slots:
         FakeServer server([](const Request &) { return Reply{200, "{\"models\": []}"}; });
         desk.places.ollama = server.address();
         Providers providers(&desk.settings, &desk.secrets, desk.places);
-        for (const auto &[memory, model] : {std::pair(6, "ollama pull qwen3.5:4b"), std::pair(16, "ollama pull qwen3.5:9b")}) {
+        for (const auto &[memory, model] : {std::pair(6, "ollama pull qwen3.5:4b"), std::pair(16, "ollama pull qwen3.5:9b"),
+                                            std::pair(0, "ollama pull qwen3.5:4b")}) {
             desk.videoMemory(memory);
             providers.refreshOne("ollama");
             QTRY_COMPARE(providers.find("ollama").value("command").toString(), model);
             QCOMPARE(state(providers, "ollama"), "model");
+            // Without knowing the memory, it says what each of the two takes.
+            const QString status = providers.find("ollama").value("status").toString();
+            QCOMPARE(status.contains("Qwen3.5-4B") && status.contains("Qwen3.5-9B"), memory == 0);
+            QCOMPARE(status.contains("6 GB or more") && status.contains("8 GB or more"), memory == 0);
         }
         QString why;
         providers.choose("ollama");
@@ -695,6 +707,32 @@ private slots:
         QCOMPARE(desk.built.last().address, server.address() + "/v1");
         QCOMPARE(desk.built.last().model, "some.gguf");
         QVERIFY(desk.built.last().local);
+    }
+
+    void aKeyGoesOnlyToTheLlamaCppThatAsked() {
+        Desk desk;
+        FakeServer website;
+        FakeServer server([](const Request &request) {
+            if (request.headers.value("authorization") != "Bearer my-key")
+                return Reply{401, "{}"};
+            if (request.url.path() == "/props")
+                return Reply{200, "{\"modalities\":{\"vision\":true},\"chat_template_caps\":{\"supports_tools\":true}}"};
+            return Reply{200, "{\"data\":[{\"id\":\"some.gguf\"}]}"};
+        });
+        desk.places.llamaCpp = {website.address(), server.address()};
+        {
+            Providers providers(&desk.settings, &desk.secrets, desk.places);
+            providers.choose("llamacpp");
+            QTRY_COMPARE(state(providers, "llamacpp"), "key");
+            providers.setKey("llamacpp", "my-key");
+            QTRY_COMPARE(state(providers, "llamacpp"), "ready");
+        }
+        // Another day it still knows which one.
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.refresh();
+        QTRY_COMPARE(modelIds(providers, "llamacpp"), QStringList("some.gguf"));
+        for (const Request &request : std::as_const(website.requests))
+            QVERIFY(!request.headers.contains("authorization"));
     }
 
     void llamaCppStillLoadingSaysSo() {
@@ -794,6 +832,48 @@ private slots:
         QVERIFY2(custom.value("privacy").toString().contains(says), qPrintable(custom.value("privacy").toString()));
     }
 
+    void whatStaysOnThisPcNeedsNoProxy() {
+        FakeServer proxy, server([](const Request &) { return Reply{200, "{\"data\":[{\"id\":\"any\"}]}"}; });
+        QNetworkProxy::setApplicationProxy({QNetworkProxy::HttpProxy, "127.0.0.1", quint16(QUrl(proxy.address()).port())});
+        const auto restore = qScopeGuard([] { QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy); });
+        const QString address = server.address().replace("127.0.0.1", "0.0.0.0") + "/v1";
+        Desk desk;
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.setAddress("custom", address);
+        QTRY_COMPARE(state(providers, "custom"), "ready");
+        QCOMPARE(providers.find("custom").value("leavesPc").toBool(), false);
+        ChatEngine engine({address, "any", {}, "custom", true});
+        engine.send({"hello", {}});
+        QTRY_COMPARE(server.count("/v1/chat/completions"), 1);
+        QCOMPARE(proxy.requests.size(), 0);
+        for (const char *here : {"http://ai.localhost:8000", "http://[::]:8000", "http://localhost"})
+            QVERIFY(JsonRequests::isThisPc(QUrl(here)));
+        for (const char *elsewhere : {"http://localhost.example.com", "http://192.168.1.20:8000", "http://notlocalhost"})
+            QVERIFY(!JsonRequests::isThisPc(QUrl(elsewhere)));
+    }
+
+    // It works, as long as the user knows what to ask for.
+    void aServerWithoutAListGetsAName() {
+        bool lists = false;
+        FakeServer server([&](const Request &) { return lists ? Reply{200, "{\"data\":[{\"id\":\"other\"}]}"} : Reply{404, "{}"}; });
+        Desk desk;
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.choose("custom");
+        providers.setAddress("custom", server.address());
+        QTRY_COMPARE(state(providers, "custom"), "model");
+        QVERIFY(providers.current().value("byName").toBool());
+        QVERIFY(!providers.engine());
+        providers.setModel("custom", "some-vl");
+        QCOMPARE(state(providers, "custom"), "ready");
+        // Still, for a slip in the name.
+        QVERIFY(providers.current().value("byName").toBool());
+        QVERIFY(providers.engine());
+        QCOMPARE(desk.built.last().model, "some-vl");
+        lists = true;
+        providers.refreshOne("custom");
+        QTRY_VERIFY(!providers.current().value("byName").toBool());
+    }
+
     void anotherServerNeedsAnotherYes() {
         Desk desk;
         Providers providers(&desk.settings, &desk.secrets, desk.places);
@@ -830,6 +910,23 @@ private slots:
         QVERIFY(providers.engine() && !desk.built.last().fast);
         // A key pays by use, so it isn't offered there.
         QVERIFY(!providers.find("openai").value("canBeFast").toBool());
+    }
+
+    void onlyTheLastLookAsksCodexForItsModels() {
+        Desk desk;
+        int lists = 0;
+        desk.places.codexAccount = [](QObject *context, std::function<void(bool, bool, const QString &)> done) {
+            QTimer::singleShot(0, context, [done] { done(true, true, "Plus"); });
+        };
+        desk.places.codexModels = [&](QObject *context, std::function<void(const QList<CodexEngine::Model> &)> done) {
+            ++lists;
+            QTimer::singleShot(0, context, [done] { done({}); });
+        };
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        for (int i = 0; i < 3; ++i)
+            providers.refreshOne("codex");
+        QTRY_COMPARE(state(providers, "codex"), "model");
+        QCOMPARE(lists, 1);
     }
 
     void whatIsTypedBecomesAnAddress() {
@@ -1054,6 +1151,27 @@ private slots:
         QCOMPARE(desk.built.last().model, "eyes:9b");
         QCOMPARE(desk.built.size(), 3);
         QTRY_VERIFY(!engine);
+    }
+
+    void aListThatComesLaterEndsNoConversation() {
+        Desk desk;
+        bool there = false;
+        FakeServer server([&](const Request &) {
+            return there ? Reply{200, "{\"data\":[{\"id\":\"gpt-6.1-terra\"},{\"id\":\"gpt-6.2-terra\"}]}"} : Reply{500, "{}"};
+        });
+        desk.places.openAi = server.address();
+        desk.save("openai", "key-openai");
+        desk.settings.setProvider("openai");
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.refresh();
+        QTRY_COMPARE(state(providers, "openai"), "ready");
+        QVERIFY(providers.engine());
+        QSignalSpy engineChanged(&providers, &Providers::engineChanged);
+        there = true;
+        providers.refreshOne("openai");
+        QTRY_COMPARE(modelIds(providers, "openai").size(), 2);
+        QCOMPARE(providers.current().value("model").toString(), desk.built.last().model);
+        QCOMPARE(engineChanged.size(), 0);
     }
 
     void aChoiceIsRemembered() {
@@ -1312,6 +1430,47 @@ private slots:
         QCOMPARE(desk.secrets.reads.count("chatgpt"), 1);
     }
 
+    void chatGptRenewsATokenThatIsWithdrawn() {
+        Desk desk;
+        FakeOpenAi openAi;
+        desk.places.chatGpt = openAi.places();
+        desk.places.openAi = openAi.server.address() + "/v1";
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.signIn("chatgpt");
+        openAi.agree();
+        QTRY_COMPARE(modelIds(providers, "chatgpt").size(), 2);
+        openAi.withdrawn << "access-0";
+        providers.refreshOne("chatgpt");
+        QTRY_COMPARE(openAi.server.count("/v1/models"), 3);
+        QTRY_COMPARE(state(providers, "chatgpt"), "ready");
+        QCOMPARE(openAi.refreshes, 1);
+        // When a new one is no better, it is the sign-in. That is asked once.
+        openAi.withdrawn << "access-1" << "access-2";
+        providers.refreshOne("chatgpt");
+        QTRY_COMPARE(state(providers, "chatgpt"), "signin");
+        QCOMPARE(openAi.refreshes, 2);
+    }
+
+    void chatGptSignedOutWhileTheKeyringWrites() {
+        Desk desk;
+        FakeOpenAi openAi;
+        ChatGptLogin login(&desk.settings, &desk.secrets, openAi.places());
+        QSignalSpy finished(&login, &ChatGptLogin::finished);
+        login.signIn();
+        openAi.agree();
+        QTRY_COMPARE(finished.size(), 1);
+        QVERIFY(login.signedIn());
+        login.signIn();
+        desk.secrets.meanwhile = [&] { login.signOut(); };
+        openAi.agree();
+        QTRY_COMPARE(finished.size(), 2);
+        QCOMPARE(finished[1][0].toBool(), false);
+        QVERIFY(!login.signedIn());
+        QTRY_VERIFY(!desk.secrets.values.contains("chatgpt"));
+        // The one before as well as the new one.
+        QTRY_COMPARE(openAi.revoked, 2);
+    }
+
     void chatGptKnowsAnEndFromAHiccup() {
         Desk desk;
         FakeOpenAi openAi;
@@ -1390,17 +1549,54 @@ private slots:
         providers.cancelSignIn();
         QCOMPARE(finished.size(), 3);
 
+        // A key that can't be kept is no sign-in.
+        desk.secrets.locked = true;
         providers.signIn("openrouter");
         back = QUrl(asked("callback_url"));
         QCOMPARE(visit(withQuery(back, {{"code", "code-1"}, {"state", asked("state")}})), 200);
         QTRY_COMPARE(finished.size(), 4);
-        QVERIFY2(finished[3][1].toBool(), qPrintable(finished[3][2].toString()));
+        QCOMPARE(finished[3][1].toBool(), false);
+        QCOMPARE(finished[3][2].toString(), "locked");
+        desk.secrets.locked = false;
+
+        providers.signIn("openrouter");
+        back = QUrl(asked("callback_url"));
+        QCOMPARE(visit(withQuery(back, {{"code", "code-1"}, {"state", asked("state")}})), 200);
+        QTRY_COMPARE(finished.size(), 5);
+        QVERIFY2(finished[4][1].toBool(), qPrintable(finished[4][2].toString()));
         QTRY_COMPARE(modelIds(providers, "openrouter"), QStringList({"anthropic/claude-sonnet-5.6", "b/other"}));
         QCOMPARE(desk.secrets.values.value("openrouter"), "sk-or-1");
         QVERIFY(!everythingShown(providers).contains("sk-or-1"));
         providers.signOut("openrouter");
         QTRY_COMPARE(state(providers, "openrouter"), "signin");
         QTRY_VERIFY(!desk.secrets.values.contains("openrouter"));
+    }
+
+    void aSignInCancelledAsTheBrowserComesBack() {
+        Desk desk;
+        QUrl opened;
+        desk.places.openRouterLogin.open = [&](const QUrl &url) {
+            opened = url;
+            return true;
+        };
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        QSignalSpy finished(&providers, &Providers::signInFinished);
+        providers.signIn("openrouter");
+        const QUrlQuery asked(opened);
+        const QUrl back(asked.queryItemValue("callback_url", QUrl::FullyDecoded));
+        // Its answer has arrived, but nobody has looked at it yet.
+        QTcpSocket browser;
+        browser.connectToHost(QHostAddress::LocalHost, quint16(back.port()));
+        QVERIFY(browser.waitForConnected());
+        browser.write("GET /callback?code=code-1&state=" + asked.queryItemValue("state").toLatin1() + " HTTP/1.1\r\n\r\n");
+        QVERIFY(browser.waitForBytesWritten());
+        providers.cancelSignIn();
+        // Unlike QTRY_VERIFY, this leaves what is to be deleted a while longer.
+        for (QDeadlineTimer soon(2000); !browser.bytesAvailable() && !soon.hasExpired();)
+            QCoreApplication::processEvents(QEventLoop::WaitForMoreEvents, 50);
+        QVERIFY(browser.bytesAvailable());
+        QCOMPARE(finished.size(), 1);
+        QCOMPARE(finished[0][1].toBool(), false);
     }
 
     // The test of a model

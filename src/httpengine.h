@@ -85,6 +85,8 @@ protected:
     virtual QString service() const = 0;
     virtual QString model() const = 0;
     virtual bool local() const { return false; }
+    // How many pictures go along at most, and how many are left when there are more.
+    virtual int mostPictures() const { return 6; }
     virtual int keptPictures() const { return 3; }
     virtual void authorize(std::function<void(const QString &secret, const QString &error)> done) = 0;
     virtual bool needsKey() const { return true; }
@@ -142,6 +144,7 @@ private:
     void handle(const Trouble &trouble);
     void letGo(bool abort);
     void trimPictures();
+    static void leaveOutList(QString *text);
     Trouble networkTrouble() const;
     // How long the server asks to wait, or -1.
     int retryAfter() const;

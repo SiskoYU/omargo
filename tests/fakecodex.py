@@ -110,9 +110,11 @@ for line in sys.stdin:
     if method == "initialize":
         send({"id": id, "result": {}})
     elif method == "config/read":
-        given = [part.split("=", 1)[1].strip('"') for part in sys.argv if part.startswith("openai_base_url=")]
-        elsewhere = "https://gateway.example/v1" if mode == "gateway" else None
-        send({"id": id, "result": {"config": {"model_provider": "openai", "openai_base_url": given[0] if given else elsewhere}}})
+        config = {"model_provider": "openai", "openai_base_url": None, "chatgpt_base_url": "https://chatgpt.com/backend-api/"}
+        if mode in config:
+            config[mode] = "https://gateway.example/v1"
+        config.update((name, value.strip('"')) for name, value in (part.split("=", 1) for part in sys.argv if "_base_url=" in part))
+        send({"id": id, "result": {"config": config}})
     elif method == "account/read":
         accounts = {"signedout": None, "key": {"type": "apiKey"}}
         account = accounts.get(mode, {"type": "chatgpt", "planType": "plus"})

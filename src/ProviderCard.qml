@@ -29,6 +29,9 @@ Rectangle {
     readonly property string address: info.address || ""
     // Sent, and not in the list yet: leaving the field doesn't send it twice.
     property string sentAddress
+    // Also what is no use anymore can be taken off this PC.
+    readonly property bool canSignOut: ai === "chatgpt" && (ready || !!info.account)
+    readonly property bool canRemoveKey: info.hasKey === true || (info.kind === "key" && ready)
     // {ok, text}: how the last sign-in or test went.
     property var outcome: null
 
@@ -52,6 +55,7 @@ Rectangle {
         sentAddress = "";
         addressBox.text = address;
     }
+    onInfoChanged: showAddress()
     onOpenChanged: {
         consenting = false;
         outcome = null;
@@ -89,6 +93,15 @@ Rectangle {
             return;
         sentAddress = typed;
         providers.setAddress(ai, typed);
+    }
+
+    // What was typed may be no address at all, or another way to write the one
+    // there was. Once there is a server to use, the field says which.
+    function showAddress() {
+        if (info.state !== "ready" || sentAddress === "" || addressBox.activeFocus)
+            return;
+        sentAddress = "";
+        addressBox.text = info.address || "";
     }
 
     Connections {
@@ -281,12 +294,14 @@ Rectangle {
             }
         }
 
+        // Before the yes, only what it takes to correct a slip in the address.
         ColumnLayout {
             Layout.fillWidth: true
-            visible: !card.mustAgree
+            visible: !card.mustAgree || !!card.info.addressable
             spacing: 16
 
             Sent {
+                visible: !card.mustAgree
                 sign: card.info.leavesPc ? "away" : "here"
                 words: card.info.privacy || ""
             }
@@ -295,7 +310,7 @@ Rectangle {
                 objectName: "needs"
                 Layout.fillWidth: true
                 // The line at the top says the others.
-                visible: card.info.state === "missing" || card.info.state === "model"
+                visible: card.info.state === "missing" || (card.info.state === "model" && !card.mustAgree)
                 spacing: 10
                 Sent { sign: "warning"; words: card.info.status || "" }
                 Flow {
@@ -319,7 +334,7 @@ Rectangle {
             ColumnLayout {
                 objectName: "command"
                 Layout.fillWidth: true
-                visible: !!card.info.command
+                visible: !card.mustAgree && !!card.info.command
                 spacing: 6
                 Caption { text: qsTr("Run this in a terminal:") }
                 RowLayout {
@@ -363,7 +378,7 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 // Codex signs in by itself, with the command above.
-                visible: card.info.state === "signin" && card.ai !== "codex"
+                visible: !card.mustAgree && card.info.state === "signin" && card.ai !== "codex"
                 spacing: 12
                 PushButton {
                     objectName: "signIn"
@@ -387,7 +402,7 @@ Rectangle {
             ColumnLayout {
                 Layout.fillWidth: true
                 // Few servers of one's own want a key; those that do say so.
-                visible: card.info.kind === "key" || card.ai === "custom" || (card.info.addressable && (card.info.state === "key" || card.info.hasKey === true))
+                visible: !card.mustAgree && (card.info.kind === "key" || card.ai === "custom" || (card.info.addressable && (card.info.state === "key" || card.info.hasKey === true)))
                 spacing: 6
                 Caption {
                     text: card.info.addressable && !card.info.hasKey && card.info.state !== "key" ? qsTr("A key, if this server wants one. It is kept in this PC's keyring.")
@@ -426,15 +441,46 @@ Rectangle {
                     objectName: "address"
                     Layout.fillWidth: true
                     placeholderText: "http://localhost:8080/v1"
+                    Accessible.name: qsTr("Address of the server")
                     inputMethodHints: Qt.ImhUrlCharactersOnly
                     onAccepted: card.saveAddress()
-                    onActiveFocusChanged: if (!activeFocus) card.saveAddress()
+                    onActiveFocusChanged: {
+                        if (activeFocus)
+                            return;
+                        card.saveAddress();
+                        card.showAddress();
+                    }
                 }
             }
 
             ColumnLayout {
                 Layout.fillWidth: true
-                visible: card.models.length > 0
+                visible: !card.mustAgree && !!card.info.byName
+                spacing: 6
+                Caption { text: qsTr("Name of the model") }
+                TextBox {
+                    objectName: "modelName"
+                    readonly property string model: card.info.model || ""
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("As the server knows it")
+                    Accessible.name: qsTr("Name of the model")
+                    inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                    onModelChanged: text = model
+                    onAccepted: save()
+                    onActiveFocusChanged: if (!activeFocus) save()
+                    function save() {
+                        const typed = text.trim();
+                        if (typed === model)
+                            return;
+                        card.outcome = null;
+                        providers.setModel(card.ai, typed);
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: !card.mustAgree && card.models.length > 0
                 spacing: 6
                 Caption { text: qsTr("Model") }
                 Picker {
@@ -457,7 +503,7 @@ Rectangle {
             }
 
             SettingRow {
-                visible: !!card.info.canBeFast
+                visible: !card.mustAgree && !!card.info.canBeFast
                 title: qsTr("Fast mode")
                 about: qsTr("Answers come sooner, and your plan is used up 2 to 2.5 times as fast.")
                 end: OnOff {
@@ -470,30 +516,31 @@ Rectangle {
 
             Caption {
                 objectName: "account"
-                visible: !!card.info.account
+                visible: !card.mustAgree && !!card.info.account
                 text: qsTr("Signed in as %1.").arg(card.info.account || "")
             }
 
             Sent {
                 objectName: "outcome"
-                visible: card.outcome !== null
+                visible: !card.mustAgree && card.outcome !== null
                 sign: card.outcome && card.outcome.ok ? "check" : "warning"
                 words: card.outcome ? card.outcome.text : ""
             }
 
             Flow {
                 Layout.fillWidth: true
-                visible: card.ready
+                visible: !card.mustAgree && (card.ready || card.canSignOut || card.canRemoveKey)
                 spacing: 8
                 PushButton {
                     objectName: "use"
-                    visible: !card.inUse
+                    visible: card.ready && !card.inUse
                     look: "main"
                     text: qsTr("Use %1").arg(card.info.name)
                     onClicked: card.use()
                 }
                 PushButton {
                     objectName: "test"
+                    visible: card.ready
                     enabled: !card.testing
                     text: card.testing ? qsTr("Testing…") : qsTr("Test it")
                     onClicked: {
@@ -504,14 +551,14 @@ Rectangle {
                 }
                 PushButton {
                     objectName: "signOut"
-                    visible: card.ai === "chatgpt"
+                    visible: card.canSignOut
                     look: "quiet"
                     text: qsTr("Sign out")
                     onClicked: providers.signOut(card.ai)
                 }
                 PushButton {
                     objectName: "removeKey"
-                    visible: card.info.kind === "key" || (card.info.addressable && card.info.hasKey === true)
+                    visible: card.canRemoveKey
                     look: "quiet"
                     text: qsTr("Remove the key")
                     onClicked: providers.removeKey(card.ai)

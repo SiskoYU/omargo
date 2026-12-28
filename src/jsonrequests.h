@@ -34,12 +34,15 @@ public:
     void postJson(const QUrl &url, const QJsonObject &body, const Headers &headers, int timeout, const Done &done);
     void postForm(const QUrl &url, const Fields &fields, int timeout, const Done &done);
 
+    // Whether an address stays on this PC, where no proxy has any business.
+    static bool isThisPc(const QUrl &address);
     static Headers bearer(const QString &key);
     // As in a web form or an address, with everything but letters and digits escaped.
     static QByteArray encoded(const Fields &fields);
 
 private:
+    QNetworkAccessManager &network(const QUrl &url) { return isThisPc(url) ? m_here : m_network; }
     void watch(QNetworkReply *reply, const Done &done);
 
-    QNetworkAccessManager m_network;
+    QNetworkAccessManager m_network, m_here;
 };

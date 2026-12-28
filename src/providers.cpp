@@ -33,6 +33,8 @@ const int kKnockHere = 250;
 const int kKnockNearby = 2000;
 const int kLocalTimeout = 4000;
 const int kHostedTimeout = 15000;
+// What a graphics card with 8 GB says it has, at the least.
+const double kLargeCard = 7.5 * (1 << 30);
 
 struct Kind {
     const char *id;
@@ -103,13 +105,10 @@ QString firstGuess(const QString &id) {
 enum class Reach { ThisPc, Nearby, Internet };
 
 Reach reachOf(const QString &address) {
-    const QString host = QUrl(address).host();
-    if (host == "localhost" || host.endsWith(".localhost"))
+    if (JsonRequests::isThisPc(QUrl(address)))
         return Reach::ThisPc;
     // A name can point anywhere, so only a number counts as nearby.
-    const QHostAddress ip(host);
-    if (ip.isLoopback() || ip == QHostAddress::AnyIPv4 || ip == QHostAddress::AnyIPv6)
-        return Reach::ThisPc;
+    const QHostAddress ip(QUrl(address).host());
     return ip.isPrivateUse() || ip.isLinkLocal() ? Reach::Nearby : Reach::Internet;
 }
 
@@ -215,6 +214,11 @@ struct Providers::Private {
 
     QString addressOf(const Entry &entry) const;
     QString chosen(const Entry &entry) const;
+    // A server that was found, but has no list. It works all the same, as long
+    // as the user knows a name.
+    static bool byName(const Entry &entry) {
+        return entry.id == "custom" && entry.state == "ready" && !entry.listed && !entry.address.isEmpty();
+    }
     Found shown(const Entry &entry) const;
     QVariantMap map(const Entry &entry) const;
 
@@ -231,16 +235,18 @@ struct Providers::Private {
     void askLmStudio(const QString &base, const QString &key, const Told &told);
     void askCustom(const QString &base, const QString &key, const Told &told);
     void lookHosted(const QString &id, int round, const QString &key);
-    void lookChatGpt(int round);
+    void lookChatGpt(int round, bool again = false);
     void lookCodex(int round);
     Found omarchy();
     Found absent(const QString &id) const;
     Found local(const QString &id, const QString &base, QList<AiModel> models) const;
-    Suggestion suggestion(const QString &id) const;
+    static Suggestion suggestion(const QString &id, bool large);
+    static QString orLarger(const QString &id);
     static Found trouble(const JsonAnswer &answer);
     void knock(const QString &address, const std::function<void(bool)> &done);
 
     double videoMemory() const;
+    void saveKey(const QString &id, const QString &key, const std::function<void(bool ok, const QString &error)> &told);
     void forgetKey(const QString &id);
     void dropModels(Entry &entry);
 
@@ -367,7 +373,7 @@ Found Providers::Private::shown(const Entry &entry) const {
         return found;
     const QString model = chosen(entry);
     if (model.isEmpty())
-        return {"model", tr("Pick a model."), {}, {}, {}, false};
+        return {"model", byName(entry) ? tr("Fill in the name of the model to use.") : tr("Pick a model."), {}, {}, {}, false};
     if (!entry.listed)
         return found;
     for (const AiModel &candidate : entry.models)
@@ -403,6 +409,7 @@ QVariantMap Providers::Private::map(const Entry &entry) const {
             {"addressable", kind.addressable},
             {"model", model},
             {"models", models},
+            {"byName", byName(entry)},
             {"link", kind.link},
             {"command", now.command},
             {"account", entry.id == "chatgpt" ? chatGpt->account() : QString()},
@@ -492,6 +499,9 @@ void Providers::Private::finish(const QString &id, int round, const Found &found
     if (found.listed) {
         entry.models = found.models;
         entry.listed = true;
+        // The first list may come after a conversation has begun.
+        if (entry.automatic.isEmpty() && engine && made.provider == id)
+            entry.automatic = made.model;
         bool there = false;
         for (const AiModel &model : found.models)
             there = there || model.id == entry.automatic;
@@ -598,23 +608,33 @@ Found Providers::Private::trouble(const JsonAnswer &answer) {
 
 // A server that is there, with the models it has that can do the work.
 Found Providers::Private::local(const QString &id, const QString &base, QList<AiModel> models) const {
-    ModelLists::sortLocal(models, qint64(videoMemory()));
+    const double memory = videoMemory();
+    ModelLists::sortLocal(models, qint64(memory));
     Found found{"ready", tr("Ready."), {}, base, models, true};
     if (!models.isEmpty())
         return found;
 
-    const Suggestion better = suggestion(id);
+    const Suggestion better = suggestion(id, memory >= kLargeCard);
     found.state = "model";
     found.status = tr("%1 runs, but has no model that can see pictures and use tools. "
                       "%2 can. It's a download of about %3 GB, for a graphics card with %4 GB or more.")
                        .arg(nameOf(id), better.name, better.size, better.memory);
+    if (memory <= 0)
+        found.status += ' ' + orLarger(id);
     found.command = better.command;
     return found;
 }
 
-// A model that can do the work, and as good a one as this PC has the memory for.
-Suggestion Providers::Private::suggestion(const QString &id) const {
-    const bool large = videoMemory() >= 7.5 * (1 << 30);
+// For when it isn't known how much memory the graphics card has: the smaller
+// model is the safe guess, and this lets the user do better.
+QString Providers::Private::orLarger(const QString &id) {
+    const Suggestion large = suggestion(id, true);
+    return tr("Omargo can't tell how much memory your card has: with %1 GB or more, %2 is better, a download of about %3 GB.")
+        .arg(large.memory, large.name, large.size);
+}
+
+// A model that can do the work, for a large graphics card or a small one.
+Suggestion Providers::Private::suggestion(const QString &id, bool large) {
     Suggestion found;
     found.name = large ? "Qwen3.5-9B" : "Qwen3.5-4B";
     found.size = QLocale().toString(large ? 6.6 : 3.4, 'f', 1);
@@ -638,10 +658,12 @@ Found Providers::Private::absent(const QString &id) const {
     if (!installed)
         return {"missing", tr("%1 isn't running, or isn't on this PC yet.").arg(nameOf(id)), {}, {}, {}, false};
     if (id == "llamacpp") {
-        const Suggestion good = suggestion(id);
-        return {"missing", tr("%1 isn't running. This starts it with %2, which can see pictures and use tools. "
-                              "The first time that's a download of about %3 GB.").arg(nameOf(id), good.name, good.size),
-                good.command, {}, {}, false};
+        const double memory = videoMemory();
+        const Suggestion good = suggestion(id, memory >= kLargeCard);
+        const QString status = tr("%1 isn't running. This starts it with %2, which can see pictures and use tools. The first time "
+                                  "that's a download of about %3 GB, for a graphics card with %4 GB or more.")
+                                   .arg(nameOf(id), good.name, good.size, good.memory);
+        return {"missing", memory > 0 ? status : status + ' ' + orLarger(id), good.command, {}, {}, false};
     }
     return {"missing", tr("%1 isn't running. Start it first.").arg(nameOf(id)),
             id == "ollama" ? "sudo systemctl start ollama" : "lms server start", {}, {}, false};
@@ -696,8 +718,13 @@ void Providers::Private::askLlamaCpp(const QString &base, const QString &key, co
             return;
         const QJsonObject about = (*props)->body;
         if (!(*models)->ok() || !(*props)->ok()) {
-            const Found found = trouble(*(*props));
-            told(found.state.isEmpty() ? trouble(*(*models)) : found);
+            Found found = trouble(*(*props));
+            if (found.state.isEmpty())
+                found = trouble(*(*models));
+            // The one that wants a key, for setKey().
+            if (found.state == "key")
+                found.address = base;
+            told(found);
             return;
         }
         // The older port is popular: make sure this is llama.cpp and not
@@ -749,7 +776,6 @@ void Providers::Private::askCustom(const QString &base, const QString &key, cons
             }
             told(found);
         } else if (answer.status == 404 || answer.status == 405) {
-            // It needn't have a list to work, as long as the user knows a name.
             told({"ready", tr("This server doesn't say which models it has."), {}, base, {}, false});
         } else {
             told(trouble(answer));
@@ -855,8 +881,8 @@ void Providers::Private::lookHosted(const QString &id, int round, const QString 
     });
 }
 
-void Providers::Private::lookChatGpt(int round) {
-    chatGpt->token([this, round](const QString &token, const QString &error) {
+void Providers::Private::lookChatGpt(int round, bool again) {
+    chatGpt->token([this, round, again](const QString &token, const QString &error) {
         if (entry("chatgpt")->round != round)
             return;
         if (token.isEmpty()) {
@@ -866,7 +892,16 @@ void Providers::Private::lookChatGpt(int round) {
             finish("chatgpt", round, {in ? "ready" : "signin", error, {}, {}, {}, false});
             return;
         }
-        web->get(places.openAi + "/models", JsonRequests::bearer(token), kHostedTimeout, [this, round](const JsonAnswer &answer) {
+        web->get(places.openAi + "/models", JsonRequests::bearer(token), kHostedTimeout,
+                 [this, round, again, token](const JsonAnswer &answer) {
+            if (entry("chatgpt")->round != round)
+                return;
+            // A new token may do where this one doesn't, without a new sign-in.
+            if (answer.status == 401 && !again) {
+                chatGpt->refused(token);
+                lookChatGpt(round, true);
+                return;
+            }
             if (answer.ok() && answer.body.value("models").isArray())
                 finish("chatgpt", round, {"ready", tr("Using ChatGPT plan"), {}, {}, ModelLists::chatGpt(answer.body), true});
             else if (answer.status == 401)
@@ -887,6 +922,8 @@ void Providers::Private::lookCodex(int round) {
             finish("codex", round, {"missing", tr("Codex doesn't answer. Try again."), {}, {}, {}, false});
     });
     places.codexAccount(q, [this, round](bool installed, bool signedIn, const QString &plan) {
+        if (entry("codex")->round != round)
+            return;
         if (!installed) {
             finish("codex", round, {"missing", tr("Codex isn't on this PC yet."), {}, {}, {}, false});
             return;
@@ -923,7 +960,7 @@ double Providers::Private::videoMemory() const {
     if (omarchy > 0)
         return omarchy * (1 << 30);
     double most = 0;
-    const QDir cards("/sys/class/drm");
+    const QDir cards(places.graphicsCards);
     for (const QString &card : cards.entryList({"card*"}, QDir::Dirs)) {
         QFile file(cards.filePath(card + "/device/mem_info_vram_total"));
         if (file.open(QIODevice::ReadOnly))
@@ -946,6 +983,47 @@ void Providers::Private::forgetKey(const QString &id) {
     settings->setProviderOption(id, "key", "");
     if (secrets)
         secrets->remove(id);
+}
+
+void Providers::Private::saveKey(const QString &id, const QString &key, const std::function<void(bool, const QString &)> &told) {
+    Entry *entry = this->entry(id);
+    if (!secrets)
+        return;
+    auto refuse = [this, id, told](const QString &why) {
+        finish(id, ++this->entry(id)->round, {"key", why, {}, {}, {}, false});
+        if (told)
+            told(false, why);
+    };
+    // Anything else can't be part of a request, and is a slip of the clipboard.
+    static const QRegularExpression valid("^[\\x21-\\x7e]+$");
+    if (!valid.match(key).hasMatch()) {
+        refuse(tr("That doesn't look like a key. Copy it once more."));
+        return;
+    }
+    // llama.cpp is looked for in two places. The key is for the one that asked
+    // for it, so whatever is at the other isn't asked anything anymore.
+    if (id == "llamacpp" && !entry->address.isEmpty() && settings->providerOption(id, "address").isEmpty())
+        settings->setProviderOption(id, "address", entry->address);
+    const int change = ++keyChanges[id];
+    savingKey.insert(id);
+    ++entry->round;
+    entry->state = "checking";
+    entry->busy = true;
+    emit q->changed();
+    secrets->set(id, key, [this, id, change, key, refuse, told, guard = QPointer<Providers>(q)](bool ok, const QString &error) {
+        if (!guard || keyChanges.value(id) != change)
+            return;
+        savingKey.remove(id);
+        if (!ok) {
+            refuse(error);
+            return;
+        }
+        keys.insert(id, key);
+        settings->setProviderOption(id, "key", "saved");
+        look(id, true);
+        if (told)
+            told(true, {});
+    });
 }
 
 ProviderPlaces::Recipe Providers::Private::recipe(const Entry &entry) const {
@@ -1108,9 +1186,13 @@ Providers::Providers(Settings *settings, Secrets *secrets, const ProviderPlaces 
         emit signInFinished("chatgpt", ok, message);
     });
     connect(d->openRouter, &OpenRouterLogin::finished, this, [this](const QString &key, const QString &problem) {
-        if (!key.isEmpty())
-            setKey("openrouter", key);
-        emit signInFinished("openrouter", !key.isEmpty(), key.isEmpty() ? problem : tr("You're signed in to OpenRouter."));
+        if (key.isEmpty()) {
+            emit signInFinished("openrouter", false, problem);
+            return;
+        }
+        d->saveKey("openrouter", key, [this](bool ok, const QString &error) {
+            emit signInFinished("openrouter", ok, ok ? tr("You're signed in to OpenRouter.") : error);
+        });
     });
 }
 
@@ -1197,38 +1279,12 @@ void Providers::setAddress(const QString &id, const QString &address) {
 }
 
 void Providers::setKey(const QString &id, const QString &key) {
-    Entry *entry = d->entry(id);
-    if (!entry || !d->takesKey(id) || !d->secrets)
+    if (!d->entry(id) || !d->takesKey(id))
         return;
-    const QString clean = key.trimmed();
-    if (clean.isEmpty()) {
+    if (key.trimmed().isEmpty())
         removeKey(id);
-        return;
-    }
-    // Anything else can't be part of a request, and is a slip of the clipboard.
-    static const QRegularExpression valid("^[\\x21-\\x7e]+$");
-    if (!valid.match(clean).hasMatch()) {
-        d->finish(id, ++entry->round, {"key", tr("That doesn't look like a key. Copy it once more."), {}, {}, {}, false});
-        return;
-    }
-    const int change = ++d->keyChanges[id];
-    d->savingKey.insert(id);
-    ++entry->round;
-    entry->state = "checking";
-    entry->busy = true;
-    emit changed();
-    d->secrets->set(id, clean, [this, id, change, clean, guard = QPointer<Providers>(this)](bool ok, const QString &error) {
-        if (!guard || d->keyChanges.value(id) != change)
-            return;
-        d->savingKey.remove(id);
-        if (!ok) {
-            d->finish(id, ++d->entry(id)->round, {"key", error, {}, {}, {}, false});
-            return;
-        }
-        d->keys.insert(id, clean);
-        m_settings->setProviderOption(id, "key", "saved");
-        d->look(id, true);
-    });
+    else
+        d->saveKey(id, key.trimmed(), {});
 }
 
 void Providers::removeKey(const QString &id) {

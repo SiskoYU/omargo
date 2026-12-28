@@ -1,5 +1,6 @@
 #include "ui_fakes.h"
 
+#include <QAccessible>
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
@@ -1153,6 +1154,89 @@ private slots:
                          qPrintable(QString("%1 on %2: %3").arg(ink, paper).arg(contrast(colour(ink), colour(paper)))));
         QVERIFY(contrast(colour("accent"), colour("surface")) >= 4.5);
         QVERIFY(contrast(theme.accentForeground(), theme.accent()) >= 4.5);
+    }
+
+    void aModelIsNamedWhereThereIsNoList() {
+        Ui ui("custom");
+        QVERIFY(ui.openSettings());
+        ui.providers.change("custom", {{"address", "http://localhost:8000/v1"}, {"state", "model"}, {"byName", true}});
+        QQuickItem *name = ui.inCard("custom", "modelName");
+        QVERIFY(name && name->isVisible());
+        QVERIFY(!ui.inCard("custom", "model")->isVisible());
+        ui.providers.calls.clear();
+        Ui::reach(name);
+        Ui::type(ui.settingsWindow(), "some-vl ");
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
+        ui.providers.change("custom", {{"state", "ready"}});
+        // Leaving the field has nothing more to save, and it stays for a slip in the name.
+        ui.inCard("custom", "test")->forceActiveFocus();
+        QCOMPARE(ui.providers.calls, QStringList{"setModel custom some-vl"});
+        QVERIFY(name->isVisible());
+        QCOMPARE(name->property("text").toString(), QString("some-vl"));
+        ui.providers.change("custom", {{"byName", false}});
+        QVERIFY(!name->isVisible());
+    }
+
+    void whatNoLongerWorksCanStillBeTakenAway() {
+        Ui ui("anthropic");
+        QVERIFY(ui.openSettings());
+        ui.settings.setConsented("anthropic", true);
+        for (const char *state : {"key", "missing", "model"}) {
+            ui.providers.change("anthropic", {{"state", state}, {"hasKey", true}});
+            QVERIFY(ui.inCard("anthropic", "removeKey")->isVisible());
+            QVERIFY(!ui.inCard("anthropic", "test")->isVisible());
+        }
+        ui.providers.change("anthropic", {{"state", "key"}, {"hasKey", false}});
+        QVERIFY(!ui.inCard("anthropic", "removeKey")->isVisible());
+
+        QMetaObject::invokeMethod(ui.inSettings("header-chatgpt"), "clicked");
+        ui.providers.change("chatgpt", {{"state", "signin"}});
+        QVERIFY(ui.inCard("chatgpt", "signIn")->isVisible());
+        QVERIFY(ui.inCard("chatgpt", "signOut")->isVisible());
+        ui.providers.change("chatgpt", {{"account", ""}});
+        QVERIFY(!ui.inCard("chatgpt", "signOut")->isVisible());
+    }
+
+    void aSlipInTheAddressNeedsNoYes() {
+        Ui ui("custom");
+        QVERIFY(ui.openSettings());
+        ui.providers.change("custom", {{"address", "http://192.168.1.2:8000/v1"}, {"state", "ready"}, {"leavesPc", true}});
+        QVERIFY(ui.inCard("custom", "consent")->isVisible());
+        QVERIFY(!ui.inCard("custom", "test")->isVisible());
+        QVERIFY(!ui.inCard("custom", "key")->isVisible());
+        QQuickItem *address = ui.inCard("custom", "address");
+        QVERIFY(address->isVisible());
+        QCOMPARE(QAccessible::queryAccessibleInterface(address)->text(QAccessible::Name), QString("Address of the server"));
+        ui.providers.calls.clear();
+        Ui::reach(address);
+        QMetaObject::invokeMethod(address, "clear");
+        Ui::type(ui.settingsWindow(), "http://192.168.1.20:8000/v1");
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
+        QCOMPARE(ui.providers.calls, QStringList{"setAddress custom http://192.168.1.20:8000/v1"});
+        QVERIFY(!ui.settings.consented("custom"));
+    }
+
+    void theAddressFieldSaysWhichServerIsInUse() {
+        Ui ui("custom");
+        QVERIFY(ui.openSettings());
+        const QString inUse = "http://localhost:8000/v1";
+        ui.providers.change("custom", {{"address", inUse}, {"state", "ready"}});
+        QQuickItem *address = ui.inCard("custom", "address"), *key = ui.inCard("custom", "key");
+        // Another way to write the same one.
+        Ui::reach(address);
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_End);
+        Ui::type(ui.settingsWindow(), "/");
+        key->forceActiveFocus();
+        QCOMPARE(address->property("text").toString(), inUse);
+        // While there is no server to use, it is what the message is about.
+        ui.providers.change("custom", {{"state", "missing"}});
+        address->forceActiveFocus();
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_End);
+        Ui::type(ui.settingsWindow(), "/");
+        key->forceActiveFocus();
+        QCOMPARE(address->property("text").toString(), inUse + '/');
+        ui.providers.change("custom", {{"state", "ready"}});
+        QCOMPARE(address->property("text").toString(), inUse);
     }
 };
 

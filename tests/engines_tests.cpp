@@ -15,6 +15,7 @@
 #include "chatengine.h"
 #include "eventstream.h"
 #include "responsesengine.h"
+#include "tools.h"
 
 namespace {
 
@@ -524,7 +525,7 @@ private slots:
         FakeServer server;
         const auto engine = make(kind, server);
         Listener heard(engine.get());
-        const int steps = 6;
+        const int steps = 8;
         for (int i = 0; i < steps; ++i)
             server.answers.append(whole(kind, stream(kind, {}, {{QString("callCCCC%1").arg(i), "look", {}}})));
         server.answers.append(whole(kind, stream(kind, "Done.")));
@@ -535,19 +536,59 @@ private slots:
                                {QString("Look %1").arg(i), {{"picture " + QByteArray::number(i), "image/png"}}}, true);
         }
         QTRY_COMPARE(heard.finished.size(), 1);
-        const int kept = kind == Ollama ? 1 : 3;
+        // Six at most, and then back to three. A model on this PC sees one.
+        const QList<int> kept = kind == Ollama ? QList<int>(9, 1) : QList<int>{1, 2, 3, 4, 5, 6, 3, 4, 5};
+        // The conversation without the marks for Claude's cache, which move along.
+        const auto told = [&](int i) {
+            QByteArray all = json({{"all", server.requests.at(i).body[kind == Responses ? "input" : "messages"]}});
+            return all.replace("\"cache_control\":{\"type\":\"ephemeral\"},", "");
+        };
         for (int i = 0; i <= steps; ++i) {
             const QJsonObject body = server.requests.at(i).body;
-            QCOMPARE(picturesIn(body), qMin(kept, i + 1));
+            QCOMPARE(picturesIn(body), kept.at(i));
             QCOMPARE(flawIn(kind, body), QString());
+            // In between it only grows, so what was read before needn't be read again.
+            if (i > 0)
+                QCOMPARE(told(i).startsWith(told(i - 1).chopped(2)), kept.at(i) > kept.at(i - 1));
         }
         const QByteArray last = json(server.requests.last().body);
-        QVERIFY(last.contains(QByteArray("picture 5").toBase64()));
-        QCOMPARE(last.contains(QByteArray("picture 3").toBase64()), kept == 3);
+        QVERIFY(last.contains(QByteArray("picture 7").toBase64()));
+        QCOMPARE(last.contains(QByteArray("picture 3").toBase64()), kind != Ollama);
         QVERIFY(!last.contains(QByteArray("picture 2").toBase64()));
         // The words that came with an old picture stay.
         QVERIFY(last.contains("Look 0"));
         QVERIFY(last.contains("out of date"));
+    }
+
+    void aLongTaskFitsAModelOnThisPc() {
+        const QString list = Tools::describe({}, {});
+        const QByteArray request = "Compare <screen> with this:\\n<screen>\\nmine\\n</screen>";
+        for (const QString &provider : {QString("ollama"), QString("lmstudio")}) {
+            const Kind kind = provider == "ollama" ? Ollama : Chat;
+            FakeServer server;
+            const int steps = 12;
+            for (int i = 0; i < steps; ++i)
+                server.answers.append(whole(kind, stream(kind, {}, {{QString("callHHHH%1").arg(i), "look", {}}})));
+            server.answers.append(whole(kind, stream(kind, "Done.")));
+            ChatEngine engine({server.address("/v1"), "some-vl:8b", {}, provider, true});
+            engine.setUp("You help.", tools);
+            Listener heard(&engine);
+            connect(&engine, &Engine::toolCall, &engine, [&](const QString &id) {
+                engine.answerTool(id, {QString("Outcome %1.\n\n").arg(heard.calls.size()) + list, {picture}}, true);
+            });
+            engine.send({"Compare <screen> with this:\n<screen>\nmine\n</screen>\n\n" + list, {picture}});
+            QTRY_COMPARE(heard.finished.size(), 1);
+            QCOMPARE(server.requests.size(), steps + 1);
+            for (int i = 0; i <= steps; ++i) {
+                const QByteArray sent = json(server.requests.at(i).body);
+                QCOMPARE(sent.count("Windows:"), 1);
+                QCOMPARE(sent.count("list of windows and controls that was here"), i);
+                QVERIFY(sent.contains(request));
+                for (int outcome = 1; outcome <= i; ++outcome)
+                    QVERIFY(sent.contains(QString("Outcome %1.").arg(outcome).toUtf8()));
+                QCOMPARE(flawIn(kind, server.requests.at(i).body), QString());
+            }
+        }
     }
 
     void steersAlongWithTheToolAnswer_data() { kinds(); }
@@ -587,6 +628,22 @@ private slots:
         QVERIFY(json(server.requests.at(1).body).contains("And the other?"));
     }
 
+    void forgetsWhatWasAddedToAFailedRequest_data() { kinds(); }
+    void forgetsWhatWasAddedToAFailedRequest() {
+        QFETCH(int, number);
+        const Kind kind = Kind(number);
+        FakeServer server;
+        server.answers = {error(401, {{"error", QJsonObject{{"message", "no"}}}}), whole(kind, stream(kind, "Yes."))};
+        const auto engine = make(kind, server);
+        Listener heard(engine.get());
+        engine->send({"Mail Anna", {}});
+        engine->steer("And say it's urgent");
+        QTRY_COMPARE(heard.failed.size(), 1);
+        engine->send({"What time is it?", {}});
+        QTRY_COMPARE(heard.finished.size(), 1);
+        QVERIFY(!json(server.requests.at(1).body).contains("urgent"));
+    }
+
     void interruptsHalfAnAnswer_data() { kinds(); }
     void interruptsHalfAnAnswer() {
         QFETCH(int, number);
@@ -616,6 +673,9 @@ private slots:
         QVERIFY(json(body).contains("One two three four"));
         QVERIFY(json(body).contains("The user stopped you here"));
         QVERIFY(!json(body).contains("callEEEE1"));
+        // What was on the screen then stays out of it, and what was asked doesn't.
+        QCOMPARE(picturesIn(body), 0);
+        QVERIFY(json(body).contains("Count"));
     }
 
     void interruptsBetweenCalls_data() { kinds(); }
@@ -640,9 +700,29 @@ private slots:
         engine->send({"Hello", {}});
         QTRY_COMPARE(heard.finished.size(), 1);
         QCOMPARE(flawIn(kind, server.requests.at(1).body), QString());
+        QCOMPARE(picturesIn(server.requests.at(1).body), 0);
         QVERIFY(json(server.requests.at(1).body).contains("stopped this before it was done"));
         QVERIFY(!json(server.requests.at(1).body).contains("Clicked"));
         QVERIFY(heard.failed.isEmpty());
+    }
+
+    void interruptsBeforeAnythingIsSent() {
+        FakeServer server;
+        server.answers = {whole(Responses, stream(Responses, "Hello."))};
+        std::function<void(const QString &, const QString &)> later;
+        ResponsesEngine engine({server.address("/v1"), "gpt-6.2-sol", true}, [&](auto done) { later = done; });
+        engine.setUp("You help.", tools);
+        Listener heard(&engine);
+        engine.send({"Go", {picture}});
+        QTRY_VERIFY(later);
+        engine.interrupt();
+        std::exchange(later, {})(key, {});
+        engine.send({"Hello", {}});
+        QTRY_VERIFY(later);
+        later(key, {});
+        QTRY_COMPARE(heard.finished.size(), 1);
+        QCOMPARE(server.requests.size(), 1);
+        QCOMPARE(picturesIn(server.requests.first().body), 0);
     }
 
     void interruptsFromWithinTheText_data() { kinds(); }
@@ -1046,6 +1126,18 @@ private slots:
         QCOMPARE(flawIn(Chat, server.requests.at(1).body), QString());
     }
 
+    void findsACallAfterThoughtsWithoutABeginning() {
+        FakeServer server;
+        server.answers = {whole(Chat, chatChunk({{"content", "Let me see."}}) + chatChunk({{"content", "</think>"}})
+                                          + stream(Chat, "{\"name\": \"click\", \"arguments\": {\"element\": 7}}"))};
+        const auto engine = make(Chat, server);
+        Listener heard(engine.get());
+        engine->send({"Go", {}});
+        QTRY_VERIFY(!heard.finished.isEmpty() || !heard.calls.isEmpty());
+        QCOMPARE(heard.calls.size(), 1);
+        QCOMPARE(heard.calls.first().at(2).toJsonObject()["element"].toInt(), 7);
+    }
+
     void showsTextThatOnlyLooksLikeACall() {
         for (const QString &text : {QString("{\"name\": \"Anna\", \"arguments\": \"none\"}"), QString("```\nls -l\n```"),
                                     QString("{ is an opening brace"), QString("<tool_calls> is a tag")}) {
@@ -1121,6 +1213,26 @@ private slots:
         QTRY_COMPARE(heard.failed.size(), 1);
         QCOMPARE(heard.problem(), Engine::Problem::Failed);
         QCOMPARE(heard.calls.size(), 1);
+    }
+
+    void handsBackArgumentsThatAreNoObject_data() {
+        QTest::addColumn<QByteArray>("bytes");
+        QTest::newRow("a list") << chatChunk({{"tool_calls", QJsonArray{QJsonObject{{"index", 0}, {"id", "a"},
+            {"function", QJsonObject{{"name", "click"}, {"arguments", QJsonArray{3}}}}}}}});
+        QTest::newRow("a list, written as text") << chatChunk({{"content", "{\"name\":\"click\",\"arguments\":[3]}"}});
+        QTest::newRow("a number, written as text") << chatChunk({{"content", "{\"name\":\"click\",\"arguments\":3}"}});
+    }
+    void handsBackArgumentsThatAreNoObject() {
+        QFETCH(QByteArray, bytes);
+        FakeServer server;
+        server.answers = {whole(Chat, bytes + stream(Chat, {})), whole(Chat, stream(Chat, "Done."))};
+        const auto engine = make(Chat, server);
+        Listener heard(engine.get());
+        engine->send({"Go", {}});
+        QTRY_VERIFY(!heard.finished.isEmpty() || !heard.calls.isEmpty());
+        QVERIFY(heard.calls.isEmpty());
+        QVERIFY(json(server.requests.at(1).body).contains("not a complete JSON object"));
+        QCOMPARE(flawIn(Chat, server.requests.at(1).body), QString());
     }
 
     void picturesFollowTheToolMessages() {
@@ -1236,6 +1348,15 @@ private slots:
             QCOMPARE(heard.problem(), Engine::Problem::Unsupported);
             QCOMPARE(server.requests.size(), 1);
         }
+        // Some say it with a status that means all is well, and in capitals.
+        FakeServer server;
+        server.answers = {error(200, {{"error", messages.first().second}})};
+        server.answers.first().type = "Application/JSON";
+        const auto engine = make(Chat, server);
+        Listener heard(engine.get());
+        engine->send({"Go", {}});
+        QTRY_COMPARE(heard.failed.size(), 1);
+        QCOMPARE(heard.problem(), Engine::Problem::Unsupported);
     }
 
     // Responses
@@ -1389,10 +1510,10 @@ private slots:
         FakeServer server;
         const auto engine = make(Anthropic, server);
         Listener heard(engine.get());
-        for (int i = 0; i < 5; ++i)
+        for (int i = 0; i < 7; ++i)
             server.answers.append(whole(Anthropic, stream(Anthropic, "Step.", {{QString("toolu_%1").arg(i), "click", {{"element", i}}}})));
         server.answers.append(whole(Anthropic, stream(Anthropic, "Done.")));
-        connect(engine.get(), &Engine::toolCall, engine.get(), [&](const QString &id) { engine->answerTool(id, {"OK", {picture}}, id != "toolu_4"); });
+        connect(engine.get(), &Engine::toolCall, engine.get(), [&](const QString &id) { engine->answerTool(id, {"OK", {picture}}, id != "toolu_6"); });
         engine->send({"Go", {}});
         QTRY_COMPARE(heard.finished.size(), 1);
 
@@ -1412,22 +1533,22 @@ private slots:
         QCOMPARE(body["tools"][0]["input_schema"].toObject(), tools.first()["parameters"].toObject());
 
         const QJsonArray messages = body["messages"].toArray();
-        QCOMPARE(messages.size(), 11);
+        QCOMPARE(messages.size(), 15);
         // An answer goes back as it came, thoughts and all.
         const QJsonValue answer = messages.at(1)["content"];
         QCOMPARE(answer[0].toObject(), (QJsonObject{{"type", "thinking"}, {"thinking", ""}, {"signature", "signed"}}));
         QCOMPARE(answer[1]["text"].toString(), "Step.");
         QCOMPARE(answer[2]["input"].toObject(), (QJsonObject{{"element", 0}}));
-        // Three pictures, and a mark at the end and one right before them.
+        // Three pictures are left, and there is a mark at the end and one right before them.
         QCOMPARE(picturesIn(body), 3);
         QStringList marked;
         for (qsizetype i = 0; i < messages.size(); ++i)
             for (const QJsonValue &block : messages.at(i)["content"].toArray())
                 if (block.toObject().contains("cache_control"))
                     marked.append(QString::number(i));
-        QCOMPARE(marked, (QStringList{"4", "10"}));
+        QCOMPARE(marked, (QStringList{"8", "14"}));
         // Claude takes no picture in an error, so it's only an error in words.
-        const QJsonValue failed = messages.at(10)["content"][0];
+        const QJsonValue failed = messages.at(14)["content"][0];
         QVERIFY(failed["is_error"].isUndefined());
         QCOMPARE(failed["content"][0]["text"].toString(), "Error: OK");
         QCOMPARE(failed["content"][1]["source"]["media_type"].toString(), "image/jpeg");

@@ -24,7 +24,8 @@ protected:
     QString model() const override { return m_options.model; }
     bool local() const override { return m_options.local; }
     // Looking at a picture is most of the wait on a PC's own hardware.
-    int keptPictures() const override { return m_options.local ? 1 : 3; }
+    int mostPictures() const override { return m_options.local ? 1 : HttpEngine::mostPictures(); }
+    int keptPictures() const override { return m_options.local ? 1 : HttpEngine::keptPictures(); }
     void authorize(std::function<void(const QString &, const QString &)> done) override { done(m_options.key, {}); }
     // A server of the user's own says so itself when it wants one.
     bool needsKey() const override { return QStringList{"openrouter", "mistral", "gemini"}.contains(m_options.provider); }

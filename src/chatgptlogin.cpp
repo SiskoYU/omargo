@@ -197,14 +197,21 @@ void ChatGptLogin::keep(const Arrival &arrival) {
     // Too late to cancel now. What is still on its way for the account before
     // this one must not end up in the keyring over this.
     ++m_attempt;
+    m_browser->disconnect(this);
     m_browser->deleteLater();
     m_browser = nullptr;
-    ++m_sessionNumber;
+    const int session = ++m_sessionNumber;
     m_busy = true;
     m_secrets->set(kProvider, record(arrival.session),
-                   [this, guard = QPointer<ChatGptLogin>(this), arrival](bool ok, const QString &error) {
+                   [this, session, guard = QPointer<ChatGptLogin>(this), arrival](bool ok, const QString &error) {
         if (!guard)
             return;
+        // Signed out while the keyring was still writing.
+        if (session != m_sessionNumber) {
+            revoke(arrival.session, 0);
+            end(false, tr("The sign-in was cancelled."));
+            return;
+        }
         if (!ok) {
             revoke(arrival.session, 0);
             tellWaiting({}, error);
@@ -228,8 +235,11 @@ void ChatGptLogin::keep(const Arrival &arrival) {
 
 void ChatGptLogin::end(bool ok, const QString &message, bool planRefused) {
     ++m_attempt;
-    if (m_browser)
+    if (m_browser) {
+        // The browser can come back in the very moment before it is gone.
+        m_browser->disconnect(this);
         m_browser->deleteLater();
+    }
     m_browser = nullptr;
     // The page may have refused the account the user picked without ever coming
     // back here, so what didn't work isn't tried the same way twice.
@@ -260,6 +270,11 @@ void ChatGptLogin::token(const std::function<void(const QString &, const QString
         load();
     else
         renew();
+}
+
+void ChatGptLogin::refused(const QString &token) {
+    if (token == m_access)
+        m_access.clear();
 }
 
 void ChatGptLogin::load() {

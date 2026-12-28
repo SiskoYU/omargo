@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QLocale>
+#include <QMap>
 #include <QPointer>
 #include <QProcess>
 #include <QStandardPaths>
@@ -16,8 +17,11 @@
 #include <sys/prctl.h>
 #include <unistd.h>
 
-// Where Codex sends everything when somebody is signed in with a ChatGPT plan.
-static const QString openAi = QStringLiteral("https://chatgpt.com/backend-api/codex");
+// The settings that decide where Codex sends everything when somebody is signed
+// in with a ChatGPT plan, and what they are at OpenAI. The second counts as much
+// as the first: Codex asks there which server answers for this account.
+static const QMap<QString, QString> openAi{{"openai_base_url", "https://chatgpt.com/backend-api/codex"},
+                                           {"chatgpt_base_url", "https://chatgpt.com/backend-api/"}};
 
 // One running "codex app-server" and the JSON lines to and from it.
 class CodexServer : public QObject {
@@ -59,7 +63,7 @@ private:
     }
 
     QString m_program;
-    bool m_isRedirected = false;
+    QStringList m_redirected; // The settings that had another address.
     QProcess *m_process = nullptr;
     QHash<int, Reply> m_replies;
     int m_lastRequest = 0;
@@ -175,10 +179,10 @@ void CodexServer::start() {
     m_process->setProgram(m_program);
     // Always OpenAI itself, whatever other server Codex is set up to use: that
     // is where Omargo tells the user their screen goes. Codex won't start with a
-    // name it doesn't know, so the second goes along only when it is in use.
+    // name it doesn't know, so an address goes along only when it is in use.
     QStringList arguments{"app-server", "-c", "model_provider=\"openai\""};
-    if (m_isRedirected)
-        arguments << "-c" << QString("openai_base_url=\"%1\"").arg(openAi);
+    for (const QString &setting : std::as_const(m_redirected))
+        arguments << "-c" << QString("%1=\"%2\"").arg(setting, openAi[setting]);
     m_process->setArguments(arguments);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     environment.remove("OPENAI_BASE_URL");
@@ -216,12 +220,17 @@ void CodexServer::start() {
 
 void CodexServer::checkAddress() {
     request("config/read", {{"includeLayers", false}}, [this](const QJsonObject &result, const QJsonObject &error) {
-        const QString address = result["config"]["openai_base_url"].toString();
+        QStringList elsewhere;
+        for (auto own = openAi.begin(); own != openAi.end(); ++own) {
+            const QString address = result["config"][own.key()].toString();
+            if (address != own.value() && (!address.isEmpty() || m_redirected.contains(own.key())))
+                elsewhere << own.key();
+        }
         // Not knowing where pictures of the screen go is a reason not to start.
-        if (!error.isEmpty() || (m_isRedirected && address != openAi))
+        if (!error.isEmpty() || (!elsewhere.isEmpty() && !m_redirected.isEmpty()))
             return gone(false);
-        if (!address.isEmpty() && address != openAi) {
-            m_isRedirected = true;
+        if (!elsewhere.isEmpty()) {
+            m_redirected = elsewhere;
             letGo();
             m_replies.clear();
             start();

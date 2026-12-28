@@ -1,6 +1,8 @@
 #include "jsonrequests.h"
 
+#include <QHostAddress>
 #include <QJsonDocument>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 
@@ -26,7 +28,14 @@ QNetworkRequest request(const QUrl &url, const JsonRequests::Headers &headers, i
 
 } // namespace
 
-JsonRequests::JsonRequests(QObject *parent) : QObject(parent) {}
+JsonRequests::JsonRequests(QObject *parent) : QObject(parent) { m_here.setProxy(QNetworkProxy::NoProxy); }
+
+bool JsonRequests::isThisPc(const QUrl &address) {
+    const QString host = address.host();
+    const QHostAddress ip(host);
+    return host == "localhost" || host.endsWith(".localhost") || ip.isLoopback() || ip == QHostAddress::AnyIPv4
+        || ip == QHostAddress::AnyIPv6;
+}
 
 JsonRequests::Headers JsonRequests::bearer(const QString &key) {
     return key.isEmpty() ? Headers() : Headers{{"Authorization", "Bearer " + key.toUtf8()}};
@@ -40,20 +49,20 @@ QByteArray JsonRequests::encoded(const Fields &fields) {
 }
 
 void JsonRequests::get(const QUrl &url, const Headers &headers, int timeout, const Done &done) {
-    watch(m_network.get(request(url, headers, timeout)), done);
+    watch(network(url).get(request(url, headers, timeout)), done);
 }
 
 void JsonRequests::postJson(const QUrl &url, const QJsonObject &body, const Headers &headers, int timeout,
                             const Done &done) {
     QNetworkRequest post = request(url, headers, timeout);
     post.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    watch(m_network.post(post, QJsonDocument(body).toJson(QJsonDocument::Compact)), done);
+    watch(network(url).post(post, QJsonDocument(body).toJson(QJsonDocument::Compact)), done);
 }
 
 void JsonRequests::postForm(const QUrl &url, const Fields &fields, int timeout, const Done &done) {
     QNetworkRequest post = request(url, {}, timeout);
     post.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
-    watch(m_network.post(post, encoded(fields)), done);
+    watch(network(url).post(post, encoded(fields)), done);
 }
 
 void JsonRequests::watch(QNetworkReply *reply, const Done &done) {

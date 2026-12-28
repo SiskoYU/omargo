@@ -53,6 +53,8 @@ public:
     // A token that is good for a while yet, renewed first when it isn't. However
     // many ask at once, it is renewed only once: the old one is void after that.
     void token(const std::function<void(const QString &token, const QString &error)> &done);
+    // OpenAI doesn't take this one, although it should still be good.
+    void refused(const QString &token);
 
 signals:
     // Signed in or out, or the account became known.
