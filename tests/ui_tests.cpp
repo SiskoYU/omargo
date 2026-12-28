@@ -299,6 +299,56 @@ private slots:
         QVERIFY(!talk->isVisible());
     }
 
+    // A hand that holds a button down is never quite still.
+    void lettingGoEndsTheTalking_data() {
+        QTest::addColumn<QPoint>("moved");
+        QTest::newRow("dead still") << QPoint();
+        QTest::newRow("one pixel") << QPoint(1, 0);
+        QTest::newRow("far away") << QPoint(-200, 150);
+    }
+    void lettingGoEndsTheTalking() {
+        QFETCH(QPoint, moved);
+        Ui ui;
+        QVERIFY(ui.open());
+        const QPoint at = Ui::middle(ui.find("talk"));
+        QTest::mousePress(ui.panel(), Qt::LeftButton, {}, at);
+        QTest::qWait(400);
+        QTest::mouseMove(ui.panel(), at + moved);
+        QTest::mouseRelease(ui.panel(), Qt::LeftButton, {}, at + moved);
+        QCOMPARE(ui.taken(), QStringList({"startListening", "finishListening"}));
+    }
+
+    void aSecondClickOnTheSameSpotSends() {
+        Ui ui;
+        QVERIFY(ui.open());
+        const QPoint at = Ui::middle(ui.find("talk"));
+        QTest::mouseClick(ui.panel(), Qt::LeftButton, {}, at);
+        QTRY_VERIFY(!ui.shows("field"));
+        // Drawn, it also has everything in its new place.
+        ui.panel()->grabWindow();
+        QTest::mouseClick(ui.panel(), Qt::LeftButton, {}, at);
+        QCOMPARE(ui.taken(), QStringList({"startListening", "finishListening"}));
+    }
+
+    void talkingByKeyboard_data() {
+        QTest::addColumn<int>("key");
+        QTest::newRow("Return") << int(Qt::Key_Return);
+        QTest::newRow("Enter") << int(Qt::Key_Enter);
+        QTest::newRow("Space") << int(Qt::Key_Space);
+    }
+    void talkingByKeyboard() {
+        QFETCH(int, key);
+        Ui ui;
+        QVERIFY(ui.open());
+        QTRY_VERIFY(ui.find("field")->hasActiveFocus());
+        QTest::keyClick(ui.panel(), Qt::Key_Tab);
+        QTest::keyClick(ui.panel(), Qt::Key(key));
+        QCOMPARE(ui.taken(), QStringList{"startListening"});
+        QCOMPARE(ui.text("hearing"), QString("Listening… click again to send"));
+        QTest::keyClick(ui.panel(), Qt::Key(key));
+        QCOMPARE(ui.taken(), QStringList{"finishListening"});
+    }
+
     void whileItWorks() {
         Ui ui;
         ui.set("request", "Mail the printer");
