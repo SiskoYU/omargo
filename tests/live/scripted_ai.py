@@ -24,6 +24,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP = os.environ.get("SCRIPTED_APP")
+# Omargo leaves an old list out for a model on this PC.
+LIST = re.compile("<screen>|The list of windows and controls that was here")
 CONTROL = re.compile(r'^\[(\d+)\] ([a-z ]+?)(?: "([^"]*)")?(?: |$)', re.M)
 
 
@@ -45,7 +47,7 @@ def reply(messages):
     """The next message: ("text", words) or ("tool", name, arguments)."""
     everything = [words_of(message) for message in messages]
     screen = next((text for text in reversed(everything) if "<screen>" in text), "")
-    asked = max(i for i, message in enumerate(messages) if message["role"] == "user" and "<screen>" in everything[i] and "The screen now" not in everything[i])
+    asked = max(i for i, message in enumerate(messages) if message["role"] == "user" and LIST.search(everything[i]) and "The screen now" not in everything[i])
     # A remark about the task before may come first, in brackets.
     request = next(line for line in everything[asked].split("\n") if line.strip() and not line.startswith("(")).strip()
     outcome = [text for message, text in zip(messages[asked + 1:], everything[asked + 1:]) if message["role"] == "tool"]
