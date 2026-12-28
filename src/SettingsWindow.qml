@@ -196,6 +196,9 @@ Window {
         height: Math.min(implicitHeight, win.height - 32)
         implicitHeight: contentItem.implicitHeight + 2 * padding
         padding: 24
+        // The scroll bar goes in the rest of the space beside the words.
+        leftPadding: 12
+        rightPadding: 12
         modal: true
         focus: true
         closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
@@ -207,46 +210,63 @@ Window {
             border.color: Look.edge
         }
 
-        contentItem: ColumnLayout {
-            spacing: 10
-            LayoutMirroring.enabled: Application.layoutDirection === Qt.RightToLeft
-            LayoutMirroring.childrenInherit: true
+        // More than fits in a low window scrolls, with the keys as well.
+        contentItem: Flickable {
+            id: scroller
+            implicitHeight: shortcuts.implicitHeight
+            contentWidth: width
+            contentHeight: shortcuts.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            focus: true
+            T.ScrollBar.vertical: ScrollLine {}
+            Keys.onUpPressed: contentY = Math.max(0, contentY - 60)
+            Keys.onDownPressed: contentY = Math.max(0, Math.min(contentHeight - height, contentY + 60))
 
-            Repeater {
-                model: [
-                    { title: qsTr("Anywhere") },
-                    { keys: settings.shortcut, what: qsTr("Open Omargo; hold to talk") },
-                    { title: qsTr("In the panel") },
-                    { keys: "Enter", what: qsTr("Send") },
-                    { keys: "Shift+Enter", what: qsTr("Start a new line") },
-                    { keys: "↑", what: qsTr("Bring back your last request") },
-                    { keys: "Esc", what: qsTr("Stop, or close") },
-                    { keys: "Ctrl+L", what: qsTr("Start over") },
-                    { keys: "Ctrl+,", what: qsTr("Settings") },
-                    { title: qsTr("In this window") },
-                    { keys: "Ctrl+Tab", what: qsTr("Next section") },
-                    { keys: "Ctrl+W", what: qsTr("Close") },
-                    { keys: "?", what: qsTr("Show or hide the shortcuts") }
-                ]
+            ColumnLayout {
+                id: shortcuts
+                x: 12
+                width: scroller.width - 24
+                spacing: 10
+                LayoutMirroring.enabled: Application.layoutDirection === Qt.RightToLeft
+                LayoutMirroring.childrenInherit: true
 
-                RowLayout {
-                    id: row
-                    required property var modelData
-                    required property int index
-                    Layout.fillWidth: true
-                    Layout.topMargin: modelData.title && index > 0 ? 10 : 0
-                    spacing: 16
+                Repeater {
+                    model: [
+                        { title: qsTr("Anywhere") },
+                        { keys: settings.shortcut, what: qsTr("Open Omargo; hold to talk") },
+                        { title: qsTr("In the panel") },
+                        { keys: "Enter", what: qsTr("Send") },
+                        { keys: "Shift+Enter", what: qsTr("Start a new line") },
+                        { keys: "↑", what: qsTr("Bring back your last request") },
+                        { keys: "Esc", what: qsTr("Stop, or close") },
+                        { keys: "Ctrl+L", what: qsTr("Start over") },
+                        { keys: "Ctrl+,", what: qsTr("Settings") },
+                        { title: qsTr("In this window") },
+                        { keys: "Ctrl+Tab", what: qsTr("Next section") },
+                        { keys: "Ctrl+W", what: qsTr("Close") },
+                        { keys: "?", what: qsTr("Show or hide the shortcuts") }
+                    ]
 
-                    Words {
+                    RowLayout {
+                        id: row
+                        required property var modelData
+                        required property int index
                         Layout.fillWidth: true
-                        text: row.modelData.title || row.modelData.what
-                        color: row.modelData.title ? Look.quiet : Look.text
-                        font.pixelSize: row.modelData.title ? 13 : Look.body
-                        font.weight: row.modelData.title ? Font.Medium : Font.Normal
-                    }
-                    KeyCaps {
-                        visible: !row.modelData.title
-                        keys: row.modelData.keys || ""
+                        Layout.topMargin: modelData.title && index > 0 ? 10 : 0
+                        spacing: 16
+
+                        Words {
+                            Layout.fillWidth: true
+                            text: row.modelData.title || row.modelData.what
+                            color: row.modelData.title ? Look.quiet : Look.text
+                            font.pixelSize: row.modelData.title ? 13 : Look.body
+                            font.weight: row.modelData.title ? Font.Medium : Font.Normal
+                        }
+                        KeyCaps {
+                            visible: !row.modelData.title
+                            keys: row.modelData.keys || ""
+                        }
                     }
                 }
             }

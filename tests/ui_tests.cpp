@@ -1,5 +1,6 @@
 #include "ui_fakes.h"
 
+#include <QAccessible>
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
@@ -131,6 +132,7 @@ struct Ui {
     QQuickItem *inCard(const QString &ai, const QString &name) const { return item(inSettings("card-" + ai), name); }
     bool shows(const QString &name) const { return find(name) && find(name)->isVisible(); }
     QString text(const QString &name) const { return find(name)->property("text").toString(); }
+    static QString focus(QQuickWindow *in) { return in->activeFocusItem() ? in->activeFocusItem()->objectName() : QString(); }
 
     void set(const char *name, const QVariant &value) { assistant.setProperty(name, value); }
     bool open(const QString &state = "ready") {
@@ -613,6 +615,38 @@ private slots:
         QCOMPARE(ui.panel()->property("boxTarget").toRectF().width(), 344.);
     }
 
+    void theKeyboardIsSeenWhereItIs() {
+        Ui ui;
+        ui.set("answer", "A page about birds.");
+        QVERIFY(ui.open("done"));
+        QTRY_VERIFY(ui.find("field")->hasActiveFocus());
+        const auto picture = [&](QQuickWindow *window, const QQuickItem *around) {
+            return window->grabWindow().copy(around->mapRectToScene(QRectF(0, 0, around->width(), around->height())).toRect().adjusted(-6, -6, 6, 6));
+        };
+        const QQuickItem *view = ui.find("answerView");
+        QTest::qWait(200);
+        const QImage without = picture(ui.panel(), view);
+        for (int i = 0; i < 4 && Ui::focus(ui.panel()) != "answer"; ++i)
+            QTest::keyClick(ui.panel(), Qt::Key_Tab);
+        QCOMPARE(Ui::focus(ui.panel()), QString("answer"));
+        QVERIFY(picture(ui.panel(), view) != without);
+        // Not when a click put it there.
+        ui.find("field")->forceActiveFocus();
+        Ui::click(ui.find("answer"));
+        QCOMPARE(Ui::focus(ui.panel()), QString("answer"));
+        QCOMPARE(picture(ui.panel(), view), without);
+
+        ui.fakes.history.fill();
+        QVERIFY(ui.openSettings());
+        ui.settingsWindow()->setProperty("section", 3);
+        QTRY_VERIFY(ui.inSettings("historyList"));
+        QQuickItem *list = ui.inSettings("historyList");
+        QTRY_VERIFY(list->height() > 100);
+        const QImage quiet = picture(ui.settingsWindow(), list);
+        list->forceActiveFocus(Qt::TabFocusReason);
+        QVERIFY(picture(ui.settingsWindow(), list) != quiet);
+    }
+
     void anAnswerFetchesNothing() {
         // What it says may come from a page that wants to know who reads it.
         QTcpServer spy;
@@ -930,6 +964,37 @@ private slots:
         QTest::keyPress(window, Qt::Key_W, Qt::ControlModifier);
         QTRY_VERIFY(!closing);
         QVERIFY(ui.openSettings());
+        // Also when that is asked in the same breath.
+        ui.settingsWindow()->close();
+        emit ui.assistant.settingsRequested();
+        QCoreApplication::sendPostedEvents();
+        QCoreApplication::processEvents();
+        QVERIFY(ui.settingsWindow() && ui.settingsWindow()->isVisible());
+    }
+
+    void theHelpFitsALowWindow() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->resize(880, 360);
+        QObject *help = window->findChild<QObject *>("help");
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        auto *body = help->property("contentItem").value<QQuickItem *>();
+        QVERIFY(body->clip());
+        QVERIFY(body->mapRectToScene(QRectF(0, 0, body->width(), body->height())).bottom() < 360);
+        const auto lowest = [&] {
+            qreal bottom = 0;
+            walk(body, [&](QQuickItem *one) {
+                if (one->inherits("QQuickText"))
+                    bottom = std::max(bottom, one->mapRectToItem(body, QRectF(0, 0, one->width(), one->height())).bottom());
+            });
+            return bottom;
+        };
+        QVERIFY(lowest() > body->height());
+        for (int i = 0; i < 5; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QVERIFY(lowest() <= body->height());
     }
 
     void nothingLeavesThePcBeforeItIsAgreedTo() {
@@ -1018,6 +1083,11 @@ private slots:
         QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
         QTest::qWait(100);
         QTest::keyClick(ui.settingsWindow(), Qt::Key_Down);
+        // What a screen reader hears of it.
+        QCOMPARE(QAccessible::queryAccessibleInterface(language)->role(), QAccessible::ComboBox);
+        QAccessibleInterface *row = QAccessible::queryAccessibleInterface(ui.settingsWindow()->activeFocusItem());
+        QCOMPARE(row->role(), QAccessible::ListItem);
+        QCOMPARE(row->text(QAccessible::Name), QString("Dutch, Nederlands"));
         QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
         QCOMPARE(ui.settings.speechLanguage(), QString("nl"));
         QCOMPARE(language->property("text").toString(), QString("Dutch"));
@@ -1152,6 +1222,71 @@ private slots:
         QVERIFY(!catcher->isVisible() && window->isVisible());
     }
 
+    void aNewShortcutGivesTheKeyboardBack_data() {
+        QTest::addColumn<int>("key");
+        QTest::addColumn<int>("modifiers");
+        QTest::addColumn<QString>("chosen");
+        QTest::newRow("a letter") << int(Qt::Key_K) << int(Qt::MetaModifier) << "SUPER + K";
+        // Letting go of these would press the button that gets the keyboard, or move on from it.
+        QTest::newRow("the space bar") << int(Qt::Key_Space) << int(Qt::MetaModifier) << "SUPER + SPACE";
+        QTest::newRow("Tab with Shift") << int(Qt::Key_Backtab) << int(Qt::MetaModifier | Qt::ShiftModifier) << "SUPER + SHIFT + TAB";
+        QTest::newRow("Enter with the digits") << int(Qt::Key_Enter) << int(Qt::MetaModifier | Qt::KeypadModifier) << "SUPER + KP_ENTER";
+        QTest::newRow("what closes this window") << int(Qt::Key_W) << int(Qt::ControlModifier) << "CTRL + W";
+        QTest::newRow("Escape") << int(Qt::Key_Escape) << 0 << "SUPER + ALT + O";
+    }
+    void aNewShortcutGivesTheKeyboardBack() {
+        QFETCH(int, key);
+        QFETCH(int, modifiers);
+        QFETCH(QString, chosen);
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("changeShortcut"));
+        QQuickItem *change = ui.inSettings("changeShortcut"), *catcher = ui.inSettings("shortcutCatcher");
+        Ui::reach(change);
+        QVERIFY(catcher->hasActiveFocus());
+        QTest::keyPress(window, Qt::Key(key), Qt::KeyboardModifiers(modifiers));
+        QCOMPARE(ui.settings.shortcut(), chosen);
+        // Held a little long, it repeats.
+        QKeyEvent again(QEvent::KeyPress, key, Qt::KeyboardModifiers(modifiers), QString(), true);
+        QCoreApplication::sendEvent(window, &again);
+        QTest::keyRelease(window, Qt::Key(key), Qt::KeyboardModifiers(modifiers));
+        QVERIFY(change->hasActiveFocus() && !catcher->isVisible());
+        QVERIFY(window->isVisible());
+
+        QPointer<QQuickWindow> closing(window);
+        QTest::keyPress(window, Qt::Key_W, Qt::ControlModifier);
+        QCOMPARE(ui.settings.shortcut(), chosen);
+        QTRY_VERIFY(!closing);
+    }
+
+    void whatWasWrongWithAnotherShortcutGoes() {
+        Ui ui;
+        ui.fakes.shortcut.taken = "SUPER + K";
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("changeShortcut"));
+        QQuickItem *problem = ui.inSettings("shortcutProblem");
+        Ui::reach(ui.inSettings("changeShortcut"));
+        for (const Qt::KeyboardModifiers held : {Qt::KeyboardModifiers(Qt::MetaModifier), Qt::KeyboardModifiers()}) {
+            QTest::keyClick(window, Qt::Key_K, held);
+            QVERIFY(problem->isVisible());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QVERIFY(!problem->isVisible());
+            QTest::keyClick(window, Qt::Key_Return);
+        }
+        // What is wrong with the one in use stays.
+        QTest::keyClick(window, Qt::Key_Escape);
+        ui.settings.setShortcut("SUPER + K");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_K, Qt::MetaModifier);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(problem->property("text").toString(), QString("The desktop already uses that one."));
+        QVERIFY(problem->isVisible());
+    }
+
     void overlaysStartOnTheirMonitor() {
         Ui ui;
         for (QWindow *window : QGuiApplication::topLevelWindows())
@@ -1242,6 +1377,7 @@ private slots:
         Ui::reach(ui.inSettings("clearHistory"));
         QCOMPARE(ui.fakes.history.entries.size(), 0);
         QVERIFY(ui.inSettings("noHistory")->isVisible());
+        QVERIFY(window->activeFocusItem()->isVisible());
 
         emit ui.settings.saveFailed("No space left");
         QVERIFY(ui.inSettings("trouble")->isVisible());

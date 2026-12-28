@@ -18,7 +18,9 @@ Row {
         model: caps.keys.split("+").map(key => key.trim()).filter(key => key !== "")
 
         Rectangle {
+            id: cap
             required property string modelData
+            readonly property string said: modelData.replace(/^KP_/i, "Num ")
 
             width: Math.max(height, name.implicitWidth + 14)
             height: 24
@@ -30,8 +32,7 @@ Row {
             Text {
                 id: name
                 anchors.centerIn: parent
-                text: parent.modelData.length > 1 ? parent.modelData[0].toUpperCase() + parent.modelData.slice(1).toLowerCase()
-                                                  : parent.modelData.toUpperCase()
+                text: cap.said[0].toUpperCase() + cap.said.slice(1).toLowerCase()
                 color: Look.text
                 font.pixelSize: Look.small
                 font.weight: Font.Medium
