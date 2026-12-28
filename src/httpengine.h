@@ -15,7 +15,7 @@
 class QNetworkReply;
 
 // What the engines that speak HTTP have in common: the conversation, the turn
-// with its tool calls one at a time, and a request that is given up on, tried
+// with its tool calls, and a request that is given up on, tried
 // once more, or explained in words the user understands. Each of them only
 // knows how its own provider wants a request written and an answer read.
 //
@@ -139,6 +139,7 @@ private:
     void ended();
     void conclude();
     void proceed();
+    void handOver();
     void finish();
     void fail(const Trouble &trouble);
     void handle(const Trouble &trouble);

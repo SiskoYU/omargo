@@ -1887,11 +1887,12 @@ void Assistant::retry() {
 }
 
 void Assistant::repair() {
-    QString error;
-    if (Accessibility::repair(&error))
-        d->set(&Assistant::m_needsRepair, false, &Assistant::needsRepairChanged);
-    else
-        d->problem(error, {});
+    Accessibility::repair(this, [this](const QString &error) {
+        if (error.isEmpty())
+            d->set(&Assistant::m_needsRepair, false, &Assistant::needsRepairChanged);
+        else
+            d->problem(error, {});
+    });
 }
 
 void Assistant::clearMarks() { d->set(&Assistant::m_marks, QVariantList(), &Assistant::marksChanged); }

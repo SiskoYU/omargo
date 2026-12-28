@@ -144,19 +144,18 @@ void HttpEngine::steer(const QString &text) {
 void HttpEngine::answerTool(const QString &callId, const Message &result, bool ok) {
     if (!m_acting)
         return;
-    // Only the call the app is working on. An answer to anything else is one
-    // that comes after the turn it was for.
-    for (Call &call : m_history.last().calls) {
-        if (call.answered)
-            continue;
-        if (call.id != callId)
-            return;
-        call.answered = true;
-        call.ok = ok;
-        call.result = result;
-        m_next.start(0);
+    // Only a call that waits for one. An answer to anything else is one that
+    // comes after the turn it was for.
+    QList<Call> &calls = m_history.last().calls;
+    const auto waits = [](const Call &call) { return !call.answered; };
+    const auto call = std::find_if(calls.begin(), calls.end(), [&](const Call &one) { return waits(one) && one.id == callId; });
+    if (call == calls.end())
         return;
-    }
+    call->answered = true;
+    call->ok = ok;
+    call->result = result;
+    if (std::none_of(calls.begin(), calls.end(), waits))
+        m_next.start(0);
 }
 
 void HttpEngine::interrupt() {
@@ -270,18 +269,29 @@ void HttpEngine::request() {
 }
 
 void HttpEngine::proceed() {
-    if (!m_acting)
-        return ask();
-    // One at a time: the desktop is different after each, and the app may have
-    // to ask the user about any of them.
-    for (const Call &call : std::as_const(m_history.last().calls)) {
+    if (m_acting)
+        request();
+    else
+        ask();
+}
+
+// All that are in one answer, right away: they were written for the screen as it
+// is now, and that is how the app knows, once it gets to the second, that this
+// one is about how things were.
+void HttpEngine::handOver() {
+    const QList<Call> calls = m_history.last().calls;
+    if (std::all_of(calls.begin(), calls.end(), [](const Call &call) { return call.answered; }))
+        return request();
+    const QPointer<HttpEngine> self = this;
+    const int attempt = m_attempt;
+    for (const Call &call : calls) {
         if (call.answered)
             continue;
-        const Call wanted = call;
-        emit toolCall(wanted.id, wanted.name, wanted.arguments);
-        return;
+        emit toolCall(call.id, call.name, call.arguments);
+        // Whoever heard of it may have had enough.
+        if (!self || !m_acting || m_attempt != attempt)
+            return;
     }
-    request();
 }
 
 void HttpEngine::ask() {
@@ -437,7 +447,7 @@ void HttpEngine::conclude() {
     m_stumbled = broken;
     m_history.append(m_answer);
     m_acting = true;
-    proceed();
+    handOver();
 }
 
 void HttpEngine::finish() {

@@ -1429,12 +1429,3 @@ void Accessibility::repair(QObject *asker, std::function<void(const QString &)> 
     QTimer::singleShot(5000, systemctl, &QProcess::kill);
     systemctl->start("systemctl", restart);
 }
-
-bool Accessibility::repair(QString *error) {
-    QProcess systemctl;
-    systemctl.start("systemctl", restart);
-    const QString trouble = outcome(systemctl, systemctl.waitForFinished(5000));
-    if (error)
-        *error = trouble;
-    return trouble.isEmpty();
-}

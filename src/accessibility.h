@@ -51,7 +51,6 @@ public:
     // That takes a moment, so done hears later how it went, with an empty text
     // when it worked, and not at all when asker is gone by then.
     static void repair(QObject *asker, std::function<void(const QString &error)> done);
-    static bool repair(QString *error = nullptr);
 
 private:
     struct Private;

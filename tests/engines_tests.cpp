@@ -459,8 +459,8 @@ private slots:
         }
     }
 
-    void callsOneAtATime_data() { kinds(); }
-    void callsOneAtATime() {
+    void handsOverTwoCallsAtOnce_data() { kinds(); }
+    void handsOverTwoCallsAtOnce() {
         QFETCH(int, number);
         const Kind kind = Kind(number);
         FakeServer server;
@@ -470,21 +470,19 @@ private slots:
         const auto engine = make(kind, server);
         Listener heard(engine.get());
         engine->send({"Press both", {picture}});
-        QTRY_COMPARE(heard.calls.size(), 1);
+        QTRY_COMPARE(heard.calls.size(), 2);
         QCOMPARE(heard.calls.at(0).at(0).toString(), "callAAAA1");
         QCOMPARE(heard.calls.at(0).at(1).toString(), "click");
         QCOMPARE(heard.calls.at(0).at(2).toJsonObject(), (QJsonObject{{"element", 3}}));
 
-        // The second waits for the first, and an answer to another call is none.
-        QTest::qWait(30);
-        QCOMPARE(heard.calls.size(), 1);
-        engine->answerTool("callAAAA2", {"Too early.", {}}, true);
-        QCOMPARE(heard.calls.size(), 1);
-        engine->answerTool("callAAAA1", {"Clicked.", {picture}}, true);
-        QCOMPARE(heard.calls.size(), 1);
-        QTRY_COMPARE(heard.calls.size(), 2);
         QCOMPARE(heard.calls.at(1).at(0).toString(), "callAAAA2");
+
+        // It goes on when both are answered, once each, and an answer to another call is none.
+        engine->answerTool("callZZZZ9", {"Nobody asked.", {}}, true);
+        engine->answerTool("callAAAA1", {"Clicked.", {picture}}, true);
+        engine->answerTool("callAAAA1", {"Clicked again.", {}}, true);
         QTest::qWait(30);
+        QCOMPARE(heard.calls.size(), 2);
         QCOMPARE(server.requests.size(), 1);
         engine->answerTool("callAAAA2", {"There is no window.", {}}, false);
         QTRY_COMPARE(heard.finished.size(), 1);
@@ -497,9 +495,29 @@ private slots:
         const QByteArray sent = json(body);
         QVERIFY(sent.contains("Clicked."));
         QVERIFY(sent.contains("There is no window."));
-        QVERIFY(!sent.contains("Too early"));
+        QVERIFY(!sent.contains("Nobody asked") && !sent.contains("Clicked again"));
         // The next request takes the same connection.
         QCOMPARE(server.requests.at(1).connection, server.requests.at(0).connection);
+    }
+
+    void stopsBetweenTwoCalls_data() { kinds(); }
+    void stopsBetweenTwoCalls() {
+        QFETCH(int, number);
+        const Kind kind = Kind(number);
+        FakeServer server;
+        server.answers = {whole(kind, stream(kind, {}, {{"callBBBB1", "look", {}}, {"callBBBB2", "look", {}}})),
+                          whole(kind, stream(kind, "Fine."))};
+        const auto engine = make(kind, server);
+        Listener heard(engine.get());
+        connect(engine.get(), &Engine::toolCall, engine.get(), [&] { engine->interrupt(); });
+        engine->send({"Look", {}});
+        QTRY_COMPARE(heard.calls.size(), 1);
+        QTest::qWait(30);
+        QCOMPARE(heard.calls.size(), 1);
+        QVERIFY(!engine->busy());
+        engine->send({"Never mind", {}});
+        QTRY_COMPARE(heard.finished.size(), 1);
+        QCOMPARE(flawIn(kind, server.requests.at(1).body), QString());
     }
 
     void answersFromWithinTheCall_data() { kinds(); }
