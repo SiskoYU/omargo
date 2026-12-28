@@ -239,13 +239,22 @@ void Cli::welcome(QLocalSocket *client) {
 void Cli::watch(QLocalSocket *client) {
     m_watchers << client;
     connect(client, &QLocalSocket::disconnected, this, [this, client] {
+        m_unseen.removeAll(client);
         if (m_watchers.removeAll(client))
             emit watchersChanged();
     });
+    // This one knows nothing yet, whatever the last one was told.
+    m_told.clear();
     client->write(line(m_watched ? m_watched() : QJsonObject()));
     const auto read = [this, client] {
         while (client->canReadLine()) {
             const Command command{QJsonDocument::fromJson(client->readLine()).object().value("command").toString(), {}, false};
+            if (command.name == "seen" || command.name == "unseen") {
+                m_unseen.removeAll(client);
+                if (command.name == "unseen")
+                    m_unseen << client;
+                emit watchersChanged();
+            }
             if (names().contains(command.name) && command.name != "ask" && command.name != "status")
                 emit received(command);
         }

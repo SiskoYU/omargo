@@ -503,6 +503,12 @@ private slots:
         // A reload of the configuration forgets what was registered.
         desktop.tell("configreloaded>>");
         QTRY_COMPARE(desktop.evaluated().size(), before + 2);
+        // While it thinks or talks the user may type, and Escape still ends it.
+        takeover.watch(Takeover::ClicksAndEscape);
+        const QByteArray some = desktop.evaluated().last();
+        QVERIFY(some.contains("watch(\"ESCAPE\"") && some.contains("mouse:272") && some.size() < watching.size());
+        takeover.watch(Takeover::Clicks);
+        QVERIFY(!desktop.evaluated().last().contains("ESCAPE"));
         takeover.watch(Takeover::Nothing);
         QVERIFY(!desktop.evaluated().last().contains("hl.bind"));
     }

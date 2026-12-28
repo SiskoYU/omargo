@@ -12,7 +12,9 @@ public:
     using QObject::QObject;
     static constexpr int rate = 48000; // Samples a second, on one channel.
 
-    virtual void open() = 0;
+    // Apps that record already are no reason to wait. Again: it was open a moment
+    // ago, and those that came after that still are one.
+    virtual void open(bool again = false) = 0;
     virtual void close() = 0;
     // Something on this PC makes a sound, so not all that is heard is the user.
     virtual bool playing() const { return false; }

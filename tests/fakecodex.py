@@ -55,6 +55,7 @@ errors = {
     "busy": trouble("serverOverloaded"),
     "policy": trouble("cyberPolicy"),
     "long": trouble("contextWindowExceeded"),
+    "sound": trouble("badRequest", "Invalid 'input': total audio is too long."),
     "cut": trouble("other", "stream disconnected before completion"),
     "strange": trouble("other", "secret-detail"),
 }

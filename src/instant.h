@@ -56,6 +56,10 @@ public:
         Filler, // "Okay", "thanks": nothing to do anything with.
     };
     static Word word(const QString &said);
+    // Omargo is called by its name first: "Omargo, open the mail".
+    static bool isAddressed(const QString &said);
+    // "No, the other one", "nee, doe dat niet".
+    static bool beginsWithNo(const QString &said);
     // The end of it promises more: "open the browser and", "put it in the".
     static bool isUnfinished(const QString &said);
 };

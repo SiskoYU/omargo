@@ -264,7 +264,11 @@ Rectangle {
                 Layout.topMargin: 6
                 text: qsTr("With each request Omargo sends:")
             }
-            Sent { words: qsTr("What you ask. Speech is turned into text on this PC first.") }
+            Sent {
+                objectName: "saying"
+                words: card.ai === "codex" ? qsTr("What you ask, and the sound of it when you say it. While Omargo listens, that is anything that sounds like speech, also what you say to somebody else.")
+                                           : qsTr("What you ask. Speech is turned into text on this PC first. While Omargo listens, that is anything that sounds like speech, also what you say to somebody else.")
+            }
             Sent {
                 words: settings.view === "window" ? qsTr("Pictures of the window in front, while it works on your request.")
                                                   : qsTr("Pictures of the screen you are on, while it works on your request.")

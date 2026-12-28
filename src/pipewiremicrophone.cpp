@@ -53,11 +53,13 @@ struct PipeWireMicrophone::Private {
 
     bool start();
     void stop();
-    void listen();
+    void listen(bool withoutEcho);
     void leaveStream();
     void judge();
     void setEcho(bool on);
     void judgeEcho();
+    void judgeOthers();
+    void dropEcho();
     void changed(uint32_t id, bool input, bool running);
     // Runs it over there, as long as the microphone wasn't closed since.
     template <typename Function> void tell(Function function) {
@@ -81,14 +83,15 @@ struct PipeWireMicrophone::Private {
     pw_core *core = nullptr;
     pw_registry *registry = nullptr;
     pw_stream *stream = nullptr;
-    pw_impl_module *echo = nullptr;
-    spa_hook coreListener{}, registryListener{}, streamListener{};
+    // Has a connection of its own, and is gone by itself when that breaks.
+    std::atomic<pw_impl_module *> echo = nullptr;
+    spa_hook coreListener{}, registryListener{}, streamListener{}, echoListener{};
     QHash<uint32_t, Node *> nodes; // Of the other thread, or with the loop locked.
 
-    // Which others record and play. Those that recorded before this was opened
-    // are no reason to be silent: the user knows about them.
+    // Which others record and play. Those that recorded before the user had this
+    // opened are no reason to be silent: they know about them.
     QSet<uint32_t> recording, before, playing;
-    bool settled = false, elsewhere = false, expected = false;
+    bool settled = false, elsewhere = false, expected = false, again = false;
     QTimer echoWait;
 };
 
@@ -116,8 +119,11 @@ void PipeWireMicrophone::expectSound(bool expected) {
     d->setEcho(true);
 }
 
-void PipeWireMicrophone::open() {
-    if (d->loop || d->start())
+void PipeWireMicrophone::open(bool again) {
+    if (d->loop)
+        return;
+    d->again = again;
+    if (d->start())
         return;
     d->stop();
     // Not before whoever asked for it is done asking.
@@ -156,8 +162,12 @@ bool PipeWireMicrophone::Private::start() {
                     QTimer::singleShot(150, d->q, [d, opened = d->opened.load()] {
                         if (opened != d->opened)
                             return;
-                        d->before = d->recording;
+                        if (d->again)
+                            d->before &= d->recording;
+                        else
+                            d->before = d->recording;
                         d->settled = true;
+                        d->judgeOthers();
                     });
                 });
             };
@@ -174,7 +184,7 @@ bool PipeWireMicrophone::Private::start() {
         }();
         pw_registry_add_listener(registry, &registryListener, &registryEvents, this);
         pw_core_sync(core, PW_ID_CORE, 0);
-        listen();
+        listen(false);
     }
     const bool started = core && stream;
     pw_thread_loop_unlock(loop);
@@ -185,15 +195,13 @@ void PipeWireMicrophone::Private::stop() {
     ++opened;
     echoWait.stop();
     recording.clear();
-    before.clear();
     playing.clear();
     if (!loop)
         return;
     // Its thread is over after this, so nothing has to be locked any more.
     pw_thread_loop_stop(loop);
     leaveStream();
-    if (echo)
-        pw_impl_module_destroy(std::exchange(echo, nullptr));
+    dropEcho();
     for (Node *node : std::exchange(nodes, {})) {
         spa_hook_remove(&node->listener);
         pw_proxy_destroy(node->proxy);
@@ -213,12 +221,12 @@ void PipeWireMicrophone::Private::stop() {
 }
 
 // With the loop locked.
-void PipeWireMicrophone::Private::listen() {
+void PipeWireMicrophone::Private::listen(bool withoutEcho) {
     leaveStream();
     pw_properties *properties = pw_properties_new(
         PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_NODE_NAME, "omargo-microphone",
         PW_KEY_NODE_DESCRIPTION, "Omargo", PW_KEY_NODE_LATENCY, "1920/48000", nullptr);
-    if (echo)
+    if (withoutEcho)
         pw_properties_set(properties, PW_KEY_TARGET_OBJECT, echoFree);
     stream = pw_stream_new(core, "Omargo", properties);
     if (!stream)
@@ -257,16 +265,25 @@ void PipeWireMicrophone::Private::setEcho(bool on) {
     if (!loop || on == bool(echo))
         return;
     pw_thread_loop_lock(loop);
-    if (on)
+    if (on) {
         echo = pw_context_load_module(context, "libpipewire-module-echo-cancel", echoArguments, nullptr);
-    if (!on || echo) {
-        if (!on) {
-            pw_impl_module *gone = std::exchange(echo, nullptr);
-            listen();
-            pw_impl_module_destroy(gone);
-        } else {
-            listen();
+        static const pw_impl_module_events events = [] {
+            pw_impl_module_events some{};
+            some.version = PW_VERSION_IMPL_MODULE_EVENTS;
+            some.destroy = [](void *data) {
+                auto *d = static_cast<Private *>(data);
+                spa_hook_remove(&d->echoListener);
+                d->echo = nullptr;
+            };
+            return some;
+        }();
+        if (echo) {
+            pw_impl_module_add_listener(echo, &echoListener, &events, this);
+            listen(true);
         }
+    } else {
+        listen(false);
+        dropEcho();
     }
     const bool fine = stream;
     pw_thread_loop_unlock(loop);
@@ -274,6 +291,12 @@ void PipeWireMicrophone::Private::setEcho(bool on) {
         stop();
         emit q->lost();
     }
+}
+
+// With the loop locked, or stopped.
+void PipeWireMicrophone::Private::dropEcho() {
+    if (echo)
+        pw_impl_module_destroy(echo);
 }
 
 void PipeWireMicrophone::Private::judgeEcho() {
@@ -298,6 +321,10 @@ void PipeWireMicrophone::Private::changed(uint32_t id, bool input, bool running)
         return;
     // One that stops and starts again is news.
     before &= recording;
+    judgeOthers();
+}
+
+void PipeWireMicrophone::Private::judgeOthers() {
     const bool now = !(recording - before).isEmpty();
     if (now == elsewhere)
         return;
@@ -337,7 +364,9 @@ void PipeWireMicrophone::Private::onInfo(void *data, const pw_node_info *info) {
             return value && spa_atob(value);
         };
         // A meter in a mixer, and a recording of what the speakers play.
-        node->aside = node->input && (is(PW_KEY_STREAM_MONITOR) || is(PW_KEY_STREAM_CAPTURE_SINK));
+        // Or a filter, such as one that takes the noise out of the microphone and
+        // that Omargo itself listens through.
+        node->aside = node->input && (is(PW_KEY_STREAM_MONITOR) || is(PW_KEY_STREAM_CAPTURE_SINK) || spa_dict_lookup(info->props, PW_KEY_NODE_LINK_GROUP));
     }
     if (info->change_mask & PW_NODE_CHANGE_MASK_STATE && !node->aside)
         node->d->tell([d = node->d, id = node->id, input = node->input, running = info->state == PW_NODE_STATE_RUNNING] { d->changed(id, input, running); });

@@ -32,6 +32,9 @@ QtObject {
     }
 
     function openSettings() {
+        // Voices and the icon can come and go outside of Omargo.
+        speaker.lookAgain();
+        barIcon.refresh();
         settingsLoader.active = true;
         settingsWindow.come();
     }

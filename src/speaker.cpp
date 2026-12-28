@@ -136,12 +136,14 @@ void Speaker::say(const QString &markdown) {
         if (error == QProcess::FailedToStart)
             finished(maker);
     });
-    if (voice.isEmpty()) {
+    const QStringList machine{"-v", language.isEmpty() ? "en" : language, "-s", "165", "--stdin"};
+    if (voice.isEmpty() && m_player.isEmpty()) {
         connect(m_maker, &QProcess::finished, this, [this, maker = m_maker] { finished(maker); });
-        m_maker->start(m_espeak, {"-v", language.isEmpty() ? "en" : language, "-s", "165", "--stdin"});
+        m_maker->start(m_espeak, machine);
     } else {
         // What it makes goes straight on to the player, so that the first words
-        // are heard while it works on the last.
+        // are heard while it works on the last. The name is how the microphone
+        // tells it from somebody else's sound.
         QFile about(voice + ".json");
         const int rate = about.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(about.readAll())["audio"]["sample_rate"].toInt(22050) : 22050;
         m_playing = new QProcess(this);
@@ -152,8 +154,12 @@ void Speaker::say(const QString &markdown) {
                 finished(player);
         });
         m_maker->setStandardOutputProcess(m_playing);
-        m_playing->start(m_player, {"--raw", "--rate", QString::number(rate), "--channels", "1", "--format", "s16", "--media-role", "Notification", "-"});
-        m_maker->start(m_piper, {"--model", voice, "--output-raw"});
+        m_playing->start(m_player, {"--raw", "--rate", QString::number(rate), "--channels", "1", "--format", "s16", "--media-role", "Notification",
+                                      "--properties", "{ \"node.name\": \"omargo-voice\" }", "-"});
+        if (voice.isEmpty())
+            m_maker->start(m_espeak, QStringList{"--stdout"} + machine);
+        else
+            m_maker->start(m_piper, {"--model", voice, "--output-raw"});
     }
     m_maker->setStandardErrorFile(QProcess::nullDevice());
     setSpeaking(true);

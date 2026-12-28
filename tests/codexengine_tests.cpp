@@ -462,6 +462,7 @@ private slots:
         row("busy", Engine::Problem::Failed);
         row("policy", Engine::Problem::Refused);
         row("long", Engine::Problem::Failed);
+        row("sound", Engine::Problem::Failed);
         row("cut", Engine::Problem::Unreachable);
         row("strange", Engine::Problem::Failed);
     }
@@ -473,6 +474,7 @@ private slots:
         QCOMPARE(int(talk.problem()), problem);
         QVERIFY(!talk.message().isEmpty());
         QVERIFY(!talk.message().contains("secret-detail"));
+        QCOMPARE(talk.message().contains("Start over"), QStringList({"long", "sound"}).contains(QTest::currentDataTag()));
         QTest::qWait(30);
         QCOMPARE(talk.failed.size() + talk.finished.size(), 1);
         talk.engine.send({"hello", {}});

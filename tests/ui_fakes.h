@@ -247,9 +247,10 @@ class FakeVoice : public QObject {
 
 public:
     using QObject::QObject;
-    bool available = true, listening = false, speaking = false;
+    bool available = true, listening = false, speaking = false, writes = true;
     QString obstacle;
     qreal level = 0;
+    Q_INVOKABLE bool canWrite() const { return writes; }
     Q_INVOKABLE QVariantList languages() const {
         return {QVariantMap{{"id", "nl"}, {"name", "Dutch"}, {"note", "Nederlands"}},
                 QVariantMap{{"id", "en"}, {"name", "English"}, {"note", ""}}};
@@ -274,6 +275,8 @@ class FakeSpeaker : public QObject {
 public:
     using QObject::QObject;
     bool available = true;
+    int looked = 0;
+    Q_INVOKABLE void lookAgain() { ++looked; }
 
 signals:
     void availableChanged();
@@ -294,7 +297,8 @@ public:
         shown = on;
         emit changed();
     }
-    Q_INVOKABLE void refresh() {}
+    int refreshed = 0;
+    Q_INVOKABLE void refresh() { ++refreshed; }
 
 signals:
     void changed();

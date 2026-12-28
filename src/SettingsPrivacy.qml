@@ -22,9 +22,10 @@ SettingsPage {
         title: qsTr("What understands your voice")
         about: (settings.hearing === "ai" && providers.current.hears
                 ? qsTr("%1 gets the sound of what you say, and understands it better than this PC does.").arg(providers.current.name)
+                : !voice.canWrite() ? qsTr("This needs Voxtype, Omarchy's dictation, which isn't on this PC: omarchy install dictation voxtype")
                 : qsTr("Voxtype turns what you say into text on this PC, and the AI gets only the text."))
                + " " + qsTr("While Omargo listens, anything that sounds like speech goes to the AI with a picture of the screen, also what you say to somebody else. After a while of that it stops listening by itself.")
-        visible: voice.available
+        visible: voice.available || !!providers.current.hears
         Choice {
             objectName: "hearing"
             Layout.fillWidth: true

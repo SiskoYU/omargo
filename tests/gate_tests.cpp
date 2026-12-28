@@ -124,6 +124,7 @@ const Window mail = window("org.mozilla.Thunderbird", "Inbox");
 const Window slack = window("Slack", "general");
 const Window gmail = window("chromium", "Inbox (3) - Gmail - Chromium");
 const Window calc = window("libreoffice-calc", "Untitled 1 — LibreOffice Calc");
+const Window base = window("libreoffice-base", "Clients.odb — LibreOffice Base");
 const Window sheet = window("chromium", "Budget 2027 - Google Sheets - Chromium");
 
 QString answerName(Gate::Answer answer) {
@@ -289,6 +290,8 @@ private slots:
         row("nothing known", click(firefox), "go", "unknown");
         row("a button without a name", click(firefox).on("button", "").says("the menu icon"), "go", "unknown");
         row("nothing known, but flagged", click(firefox).flag("send"), "ask", "send");
+        row("confirming what is flagged as an order", click(firefox).on("button", "Agree").flag("pay"), "ask", "pay");
+        row("sending what is flagged as signing in", click(firefox).on("button", "Submit").flag("credentials"), "ask", "credentials");
         row("flagged as something else", click(editor).on("button", "Next").flag("other"), "ask", "step");
         row("flagged as nothing", click(editor).on("button", "Next").flag("none"), "go", "step");
         row("right click on send", Case(Action::RightClick, mail).on("button", "Send"), "go", "step");
@@ -313,6 +316,10 @@ private slots:
         row("a file in the list of sheets", click(window("chromium", "Google Sheets - Chromium")).on("menu item", "Remove"), "ask", "delete");
         row("delete a file from a dialog", click(calc).on("menu item", "Delete").sees("Delete file"), "ask", "delete");
         row("a sheet that can't be brought back", click(calc).on("button", "Yes").sees("Delete the sheet? This cannot be undone. No Yes"), "ask", "delete");
+        row("a table of a database", click(base).on("menu item", "Delete"), "ask", "delete");
+        row("delete in a database, flagged", press("Delete", base).flag("delete"), "ask", "delete");
+        row("deleting a record", click(calc).on("button", "Yes").sees("You intend to delete 1 record. Yes No"), "ask", "delete");
+        row("won't be able to undo", click(calc).on("button", "Yes").sees("Delete this sheet? You won't be able to undo this. Yes No"), "ask", "delete");
         row("delete a macro", click(calc).on("button", "Delete").sees("Macro name Delete"), "ask", "delete");
         row("not saving a sheet", click(calc).on("button", "Don't Save"), "ask", "delete");
         row("sending from a sheet", click(calc).on("menu item", "Send"), "ask", "send");
@@ -331,6 +338,10 @@ private slots:
         row("an invitation isn't cookies", click(firefox).on("button", "Accept").sees("Robin invited you").cookies("accept"), "ask", "step");
         row("cookies outside a browser", click(editor).on("button", "Accept all").cookies("accept"), "ask", "step");
         row("paying isn't cookies", click(firefox).on("button", "Accept and pay").cookies("accept"), "ask", "pay");
+        row("cookies, says only the AI", click(firefox).on("button", "Accept").says("Accept cookies button").cookies("accept"), "ask", "step");
+        row("consent to something else", click(firefox).on("button", "I agree").sees("Consent to share your health data with all partners I agree").cookies("accept"), "ask", "step");
+        row("all of an order", click(firefox).on("button", "Agree").sees("All items in your order Agree").cookies("accept"), "ask", "step");
+        row("a subscription among cookies", click(firefox).on("button", "Accept").sees("Cookies and your subscription Accept").cookies("accept"), "ask", "step");
 
         // The desktop's own shortcuts, by what they say they do.
         row("a shortcut", shortcut("Full screen", editor), "go", "step");

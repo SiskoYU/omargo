@@ -260,7 +260,8 @@ private slots:
         for (const char *text : {"Thanks for watching!", "Thank you very much for watching.", "Ondertitels ingediend door de Amara.org gemeenschap", "TV GELDERLAND 2021", "you",
                                  "Untertitelung des ZDF, 2020", "Subtitles by the community"})
             QTest::newRow(text) << QByteArray(text) << true;
-        for (const char *text : {"Thanks, now open the settings.", "You can close it", "Turn on subtitles", "Close the subtitles window"})
+        for (const char *text : {"Thanks, now open the settings.", "You can close it", "Turn on subtitles", "Close the subtitles window", "Subtitles on.", "Subtitles off, please.",
+                                 "Subtitles in English.", "Ondertitels aan.", "Untertitel ausschalten."})
             QTest::newRow(text) << QByteArray(text) << false;
     }
     void leavesOutWhatIsMadeUp() {
@@ -341,9 +342,9 @@ private slots:
         Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
         QSignalSpy heard(&voice, &Voice::heard);
         voice.start(Voice::Always);
-        studio.microphone.say(1, 1);
+        studio.microphone.say(1, 2);
         QTRY_COMPARE(read(studio.path("n")).trimmed(), "1");
-        studio.microphone.say(1, 1);
+        studio.microphone.say(1, 2);
         QTRY_COMPARE(heard.size(), 2);
         // In the order in which it was said.
         QCOMPARE(said(heard, 0).text, "first");
@@ -385,6 +386,77 @@ private slots:
         studio.microphone.say();
         voice.finish();
         QTRY_COMPARE(heard.size(), 2);
+    }
+
+    // An interruption the user didn't ask for: a call that goes on is still one.
+    void knowsWhenItOnlyGoesOn() {
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        QVERIFY(!studio.microphone.goesOn);
+        voice.start(Voice::Held, true);
+        QVERIFY(studio.microphone.goesOn);
+        voice.cancel();
+        voice.start(Voice::Always, true);
+        QVERIFY(studio.microphone.goesOn);
+
+        // Who else records is found out again after it was lost.
+        emit studio.microphone.shared(true);
+        QCOMPARE(voice.obstacle(), "taken");
+        studio.microphone.isOpen = studio.microphone.goesOn = false;
+        emit studio.microphone.lost();
+        QCOMPARE(voice.obstacle(), "");
+        QTRY_VERIFY(studio.microphone.isOpen);
+        QVERIFY(studio.microphone.goesOn);
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 1);
+    }
+
+    // Until there is a text, nobody knows whether they are done.
+    void waitsForTheTextOfHalfASentence() {
+        Studio studio;
+        studio.script("sleep 0.4\necho 'Open the'\n");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.setPatience([](const QString &) { return 1700; });
+        voice.start(Voice::Always);
+        studio.microphone.play(hiss(0.2) + ::voice(1) + hiss(1.2));
+        QVERIFY(voice.speaking());
+        studio.microphone.play(::voice(1) + hiss(2));
+        QTRY_COMPARE(heard.size(), 1);
+        QVERIFY(Studio::seconds(said(heard).sound) > 3);
+        // And one that is slower than the longest wait doesn't hold it up.
+        studio.script("sleep 1\necho done\n");
+        studio.microphone.say(1, 2);
+        QVERIFY(!voice.speaking());
+        QTRY_COMPARE(heard.size(), 2);
+    }
+
+    void listeningCanGoOnFromWhatWasHeard() {
+        // Without Voxtype it is heard at once, while finish() is at work.
+        Studio studio;
+        Voice voice(&studio.microphone, studio.path("nowhere"), FakeMicrophone::detect);
+        voice.setSoundWillDo(true);
+        int heard = 0;
+        connect(&voice, &Voice::heard, &voice, [&] {
+            ++heard;
+            voice.start(Voice::Always, true);
+        });
+        voice.start();
+        studio.microphone.say();
+        voice.finish();
+        QTRY_COMPARE(heard, 1);
+        QVERIFY(voice.listening() && studio.microphone.isOpen);
+        studio.microphone.say();
+        QTRY_COMPARE(heard, 2);
+
+        // Now only a text will do, and nothing here makes one.
+        QSignalSpy failed(&voice, &Voice::failed);
+        voice.setSoundWillDo(false);
+        QCOMPARE(failed.size(), 1);
+        QVERIFY(failed[0][0].toString().contains("oxtype"));
+        QVERIFY(!voice.listening() && !studio.microphone.isOpen);
     }
 
     void tellsWhetherAnythingElseWasPlaying() {

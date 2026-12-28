@@ -11,8 +11,9 @@ class FakeMicrophone : public Microphone {
 public:
     using Sound = QList<qint16>;
 
-    void open() override {
+    void open(bool again = false) override {
         ++opened;
+        goesOn = again;
         isOpen = !broken;
         if (broken)
             QMetaObject::invokeMethod(this, [this] { emit lost(); }, Qt::QueuedConnection);
@@ -55,6 +56,6 @@ public:
         return std::sqrt(sum / (rate / 100)) > 700 ? 1 : 0;
     }
 
-    bool isOpen = false, broken = false, others = false, expects = false;
+    bool isOpen = false, goesOn = false, broken = false, others = false, expects = false;
     int opened = 0;
 };

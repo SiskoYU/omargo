@@ -54,6 +54,9 @@ public:
     Q_INVOKABLE static QVariantList languages();
     // The AI takes the sound, so it also goes without Voxtype.
     void setSoundWillDo(bool will);
+    // Voxtype is there, so that Said has a text.
+    bool writes() const;
+    Q_INVOKABLE bool canWrite() const { return writes(); }
     // How long a silence, in milliseconds, means that the user is done, going by
     // what they said until then.
     void setPatience(const std::function<int(const QString &text)> &patience);
@@ -64,7 +67,9 @@ public:
     QString obstacle() const { return m_obstacle; }
     static qint64 now();
 
-    void start(Mode mode = Held);
+    // It goes on when this comes after something that only interrupted it: what
+    // it waits for then is what it waited for before.
+    void start(Mode mode = Held, bool goesOn = false);
     // Closes the microphone; what was said so far still ends in heard(), or failed().
     void finish();
     void cancel();

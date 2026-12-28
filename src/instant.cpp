@@ -481,6 +481,19 @@ Instant::Word Instant::word(const QString &said) {
     return all.value(plain.remove(please).trimmed(), Word::None);
 }
 
+bool Instant::isAddressed(const QString &said) {
+    // And what a small speech model makes of the name.
+    static const QRegularExpression name("^\\W*((hey|hé|hi|hallo|hello|ok|oké|okay|ja|yes|nou)\\W+)?(omargo|omar ?go|o,? ?margo|amargo|omarga|omargot)\\b",
+                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    return name.match(said).hasMatch();
+}
+
+bool Instant::beginsWithNo(const QString &said) {
+    static const QRegularExpression no("^\\W*(no|nope|don't|do not|nee|niet|nein|non|stop|wait|wacht|warte)\\b",
+                                       QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    return no.match(QString(said).replace(QChar(0x2019), '\'')).hasMatch();
+}
+
 bool Instant::isUnfinished(const QString &said) {
     static const QRegularExpression more("(,|-|…|\\.\\.\\.|\\b(and|or|but|the|a|an|to|in|on|at|of|for|with|from|then|that|because|if|when|my|en|of|maar|de|het|een|naar|op|aan|van|voor"
                                          "|met|uit|dan|dat|die|omdat|als|mijn|und|oder|aber|der|die|das|ein|eine|zu|im|auf|mit|von|für|et|ou|mais|le|la|les|un|une|à|dans|sur|avec|pour"

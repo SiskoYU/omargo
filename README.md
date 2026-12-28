@@ -43,8 +43,8 @@ Then start Omargo from the launcher. The first time it asks which AI you want.
 Press Super + Alt + O and Omargo listens. Say what you want, wait for it or go on talking, and say the next thing. It goes on listening until you press the shortcut again, say **"stop listening"**, or click its icon in the bar.
 
 - **"Stop"** ends what it is doing, **"wait"** and **"go on"** do what they say, and **"yes"** or **"no"** answers its question. These work without any AI.
-- Something else you say while it works is added to the task.
-- What isn't meant for Omargo it leaves alone. The AI decides that, so what you say to somebody else reaches the AI too: turn listening off for a conversation. After eight things in a row that weren't for it, Omargo stops listening by itself.
+- Something else you say while it works is added to the task. After you took over the mouse it waits for "go on", or for a sentence that begins with its name: "Omargo, make them blue".
+- What isn't meant for Omargo it leaves alone. The AI decides that, so what you say to somebody else reaches the AI too: turn listening off for a conversation. After eight things in a row that weren't for it, Omargo stops listening by itself. While you type to it, it only listens for "stop".
 - The sound of your speakers is taken out of what it hears, and it waits while another app uses the microphone, such as a call.
 - Hold the shortcut down to say one thing. In Settings you can make that the only way.
 
@@ -92,13 +92,13 @@ Everything can be done from the command line too, so you can bind your own keys:
 An AI that works your mouse reads whatever is on your screen, and somebody may have written that to fool it. So the rules are in Omargo's own code, not in the AI's instructions:
 
 - **It asks first** before it sends, publishes, pays, deletes, installs, signs in, changes security settings, closes a window or runs a command. It looks at what the button itself says, not only at what the AI says about it. Without an answer within 45 seconds it leaves it alone. Taking out text or cells in a document isn't asked about: undo brings those back.
-- **Cookies** are up to you. The first time a website asks about them, so does Omargo: always refuse, always accept, or ask each time.
+- **Cookies** are up to you. The first time a website asks about them, so does Omargo: always refuse, always accept, or ask each time. An AI can't choose to always accept by itself: you say so, or Omargo asks you.
 - **It refuses** to type passwords, to run commands as administrator, and to do anything in an app on your private list.
 - **You always win.** Your own mouse, keyboard or Escape interrupts it at once, and it goes on only when you say so.
 - **Private apps**, such as password managers, are blacked out in the picture. The AI is told that there is a private app, and not which. Making an app private starts a new conversation, so older pictures of it aren't sent again.
 - **Two things are kept**, both only on your PC: a log of what you asked, what it answered and what it did, without pictures and without what was typed, and the names it learned. You can read, erase and turn off both in Settings.
-- **The microphone** is open only while Omargo listens, which the icon in the bar or the panel shows all that time. It starts listening when you ask it to, never by itself. What sounds like speech goes to the AI you chose, with a picture of the screen; nothing else that is heard leaves Omargo, and no sound is kept.
-- **A voice can't do everything.** A "yes" counts only after the question is there, and not while something else plays, because a video could say it too. Paying and signing in always take a click or a key, and a locked screen isn't listened to.
+- **The microphone** is open only while Omargo listens, which the icon in the bar shows all that time, or the panel when the bar can't be seen. It starts listening when you ask it to, never by itself. What sounds like speech goes to the AI you chose, with a picture of the screen; nothing else that is heard leaves Omargo, and no sound is kept.
+- **A voice can't do everything.** A "yes" counts only after the question is there, and not while something else plays, because a video could say it too. Paying and signing in always take a click or a key, and a locked screen isn't listened to. What may come from a video or from somebody else never presses a key without the AI's judgement of whom it was meant for.
 
 No such list is complete, and an AI makes mistakes. Keep an eye on it, and don't let it work unattended on something that matters.
 

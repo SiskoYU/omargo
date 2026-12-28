@@ -21,9 +21,9 @@ public:
 
     // Omargo's own, as Hyprland calls them; anything else is the user.
     void setOwn(const QStringList &keyboards, const QStringList &pointers);
-    // While a task runs, everything; beside an open panel only a click, which
-    // takes the keyboard to where it lands.
-    enum Watch { Nothing, Clicks, Everything };
+    // While a task is at work, everything; beside an open panel only a click,
+    // which takes the keyboard to where it lands. The panel gets Escape itself.
+    enum Watch { Nothing, Clicks, ClicksAndEscape, Everything };
     void watch(Watch what);
     Watch watching() const { return m_watching; }
 

@@ -133,11 +133,6 @@ int main(int argc, char *argv[]) {
 
     QObject::connect(&shortcut, &Shortcut::down, &assistant, [&assistant] { assistant.press(true); });
     QObject::connect(&shortcut, &Shortcut::up, &assistant, [&assistant] { assistant.press(false); });
-    // Voices and the icon can come and go outside of Omargo.
-    QObject::connect(&assistant, &Assistant::settingsRequested, &app, [&] {
-        speaker.lookAgain();
-        barIcon.refresh();
-    });
     hyprland.follow();
 
     QQmlApplicationEngine engine;

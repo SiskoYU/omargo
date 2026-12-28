@@ -45,7 +45,8 @@ public:
     // this for every change after that, and sends its clicks as commands.
     void setWatched(std::function<QJsonObject()> watched) { m_watched = std::move(watched); }
     void tellWatchers();
-    int watchers() const { return m_watchers.size(); }
+    // Those the user can see: the bar can be hidden, or have a film over it.
+    int watchers() const { return m_watchers.size() - m_unseen.size(); }
 
 signals:
     // Every command but status, which is answered here.
@@ -58,8 +59,9 @@ private:
     void watch(QLocalSocket *client);
 
     QString m_socket;
-    QLocalServer m_server;
     std::function<QJsonObject()> m_status, m_watched;
-    QList<QLocalSocket *> m_watchers;
+    QList<QLocalSocket *> m_watchers, m_unseen;
     QByteArray m_told;
+    // Goes first: its connections end with it, and take themselves off the lists.
+    QLocalServer m_server;
 };

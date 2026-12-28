@@ -25,6 +25,18 @@ BarWidget {
   property string mood: "hidden"
   property string obstacle: ""
 
+  // Whether anybody can see it. When not, Omargo shows itself that it listens.
+  property bool inTraySection: false
+  property bool underFullscreen: false
+  readonly property bool acceptsUnderFullscreen: true
+  readonly property bool inSight: !inTraySection && !underFullscreen && !(bar && bar.barHidden === true)
+  onInSightChanged: tellInSight()
+  function tellInSight() {
+    if (!link.connected) return
+    link.write(inSight ? "{\"command\":\"seen\"}\n" : "{\"command\":\"unseen\"}\n")
+    link.flush()
+  }
+
   readonly property bool working: mood === "thinking" || mood === "acting"
   readonly property bool wantsYou: mood === "confirming" || mood === "problem" || mood === "paused"
   readonly property bool deaf: listening && obstacle !== ""
@@ -60,7 +72,9 @@ BarWidget {
     if (link.connected && root.running) {
       link.write(JSON.stringify({ command: command }) + "\n")
       link.flush()
-    } else if (root.bar) {
+    } else if (root.bar && command !== "stop") {
+      retry.interval = 1000
+      retry.restart()
       // An Omargo in ~/.local/bin may not be where the shell looks.
       root.bar.run("PATH=\"$PATH:$HOME/.local/bin\"; exec omargo " + (command === "listen" ? "listen" : ""))
     }
@@ -77,18 +91,24 @@ BarWidget {
       if (connected) {
         write("{\"command\":\"watch\"}\n")
         flush()
+        retry.interval = 3000
+        if (!root.inSight) root.tellInSight()
       } else {
         root.gone()
       }
     }
   }
-  // Omargo may be started later. Nothing tells of that, and trying a socket
-  // that isn't there costs next to nothing.
+  // Omargo may be started later. Nothing tells of that, so it tries, soon at
+  // first and in the end once a minute.
   Timer {
+    id: retry
     interval: 3000
     running: !link.connected
     repeat: true
-    onTriggered: link.connected = true
+    onTriggered: {
+      link.connected = true
+      interval = Math.min(60000, interval * 1.5)
+    }
   }
 
   implicitWidth: button.implicitWidth
@@ -135,6 +155,8 @@ BarWidget {
     property real phase: 0
     readonly property bool busy: root.mood === "thinking" || root.talking
     readonly property bool moves: root.bars && !root.deaf && Style.duration(1) > 0
+    // Without animations, being at work is all bars as high as each other.
+    readonly property bool still: busy && Style.duration(1) === 0
 
     // Thinking or talking, one wave follows the other. Listening to a quiet
     // room, there is one every few seconds: enough to see that it is awake,
@@ -156,7 +178,7 @@ BarWidget {
         readonly property real distance: Math.abs(wave.phase * 8 - 2 - index)
         readonly property real swell: wave.phase > 0 && distance < 2 ? (1 + Math.cos(Math.PI * distance / 2)) / 2 : 0
         // At rest it is a voice drawn small: the middle is the highest.
-        readonly property real rest: [0.22, 0.4, 0.55, 0.4, 0.22][index]
+        readonly property real rest: wave.still ? 0.7 : [0.22, 0.4, 0.55, 0.4, 0.22][index]
         readonly property real heard: [0.5, 0.8, 1, 0.75, 0.45][index] * (0.35 + root.level * 0.65)
 
         anchors.verticalCenter: parent.verticalCenter

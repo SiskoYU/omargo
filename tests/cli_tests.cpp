@@ -342,12 +342,45 @@ private slots:
         QCOMPARE(received[2][0].value<Cli::Command>().name, QString("toggle"));
         QCOMPARE(one.state(), QLocalSocket::ConnectedState);
 
-        other.abort();
+        // The bar is hidden, or a film lies over it.
+        one.write("{\"command\":\"unseen\"}\n");
         QTRY_COMPARE(cli.watchers(), 1);
-        QCOMPARE(watchers.size(), 3);
+        one.write("{\"command\":\"unseen\"}\n{\"command\":\"seen\"}\n");
+        QTRY_COMPARE(cli.watchers(), 2);
+        QCOMPARE(received.size(), 3);
+        one.write("{\"command\":\"unseen\"}\n");
+        QTRY_COMPARE(cli.watchers(), 1);
+        other.abort();
+        QTRY_COMPARE(cli.watchers(), 0);
+        one.write("{\"command\":\"seen\"}\n");
+        QTRY_COMPARE(cli.watchers(), 1);
+        // A new one hears it all, also when nothing changed since the last was told.
+        QLocalSocket third;
+        third.connectToServer(socket());
+        third.write("{\"command\":\"watch\"}\n");
+        QCOMPARE(next(third), state);
+        state = "hidden";
+        cli.tellWatchers();
+        QCOMPARE(next(third), state);
+        third.abort();
+        QTRY_COMPARE(cli.watchers(), 1);
+        QCOMPARE(watchers.size(), 10);
         one.write(QByteArray(70000, 'a'));
         QTRY_COMPARE(one.state(), QLocalSocket::UnconnectedState);
         QTRY_COMPARE(cli.watchers(), 0);
+    }
+
+    // Quitting with the icon there: its connection ends when the rest is gone.
+    void quitsWhileWatched() {
+        QLocalSocket one;
+        {
+            Cli cli;
+            QVERIFY(cli.listen());
+            one.connectToServer(socket());
+            one.write("{\"command\":\"watch\"}\n{\"command\":\"unseen\"}\n");
+            QTRY_VERIFY(one.canReadLine());
+        }
+        QTRY_COMPARE(one.state(), QLocalSocket::UnconnectedState);
     }
 
     // Other connections don't stay open for nothing.

@@ -11,7 +11,7 @@ public:
     explicit PipeWireMicrophone(QObject *parent = nullptr);
     ~PipeWireMicrophone() override;
 
-    void open() override;
+    void open(bool again = false) override;
     void close() override;
     bool playing() const override;
     void expectSound(bool expected) override;

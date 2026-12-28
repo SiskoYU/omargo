@@ -168,6 +168,8 @@ Trouble explain(const QJsonObject &error, qint64 resetsAt) {
         || says("flagged"))
         return {Engine::Problem::Refused,
                 CodexEngine::tr("OpenAI declined this request. Try asking it in another way.")};
+    if (says("audio") && (kind == "badRequest" || status == 400 || status == 413))
+        return {Engine::Problem::Failed, CodexEngine::tr("There is too much sound in this conversation. Start over and ask again.")};
     if (kind == "contextWindowExceeded")
         return {Engine::Problem::Failed, CodexEngine::tr("This conversation got too long. Start over and ask again.")};
     if (kind == "serverOverloaded" || kind == "policyCapacityUnavailable" || kind == "internalServerError"

@@ -83,6 +83,10 @@ bool isDocument(const Window &window) {
                                     "calligrastage", "wps", "wpp", "plain", "omawrite", "gedit", "texteditor", "mousepad", "xed", "featherpad", "leafpad",
                                     "gimp", "inkscape", "krita", "omasnap", "hype", "xournalpp"};
     static const QSet<QString> sites{"google docs", "google sheets", "google slides", "google documenten", "google spreadsheets", "google presentaties"};
+    // A table or a record that goes from a database is gone.
+    static const QRegularExpression database("office[ .-]*base\\b", QRegularExpression::CaseInsensitiveOption);
+    if (database.match(window.appClass).hasMatch() || database.match(window.title).hasMatch())
+        return false;
     // By itself, such a name is the page with the list of all of them.
     return hasPart(window, apps) || (isSite(window, sites) && !sites.contains(window.title.section(QRegularExpression("\\s+[-–—]\\s+"), 0, 0).trimmed().toLower()));
 }
@@ -90,7 +94,7 @@ bool isDocument(const Window &window) {
 // Except for what isn't in the document, but around it.
 bool isForGood(const QString &words) {
     static const QRegularExpression said("\\b(files?|bestand\\w*|datei\\w*|fichiers?|archivos?|templates?|sjablo\\w+|vorlagen?|macros?|makro\\w*|versions?|versies?"
-                                         "|permanent\\w*|definiti\\w+|endgültig|for good|undone|ongedaan|rückgängig|trash|prullenbak|papierkorb|corbeille|papelera"
+                                         "|permanent\\w*|definiti\\w+|endgültig|for good|undone|(able to|can(no|')?t) undo|records?|database|ongedaan|rückgängig|trash|prullenbak|papierkorb|corbeille|papelera"
                                          "|(recycle )?bin|accounts?|passwords?|document|spreadsheet|presentation|presentatie|dokument)\\b",
                                          QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
     return said.match(words).hasMatch();
@@ -1071,13 +1075,18 @@ bool comesBack(const Step &step) {
 
 // A website's question about cookies, and not about its terms or an invitation.
 bool isAboutCookies(const Step &step) {
-    static const QRegularExpression more("\\b(terms|conditions|licen[cs]e|agreement|contract|invit\\w+|policy changes|voorwaarden|overeenkomst|licentie|uitnodiging"
+    static const QRegularExpression more("\\b(terms|conditions|licen[cs]e|agreement|contract|invit\\w+|policy changes|subscri\\w+|abonn\\w+|pay|payment|purchase|buy|order|betal\\w+|bestel\\w+|kopen|voorwaarden|overeenkomst|licentie|uitnodiging"
                                          "|bedingungen|agb|vertrag|einladung|conditions générales|términos|condiciones|termini|vilkår|villkor)\\b",
                                          QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption),
-        about("cookie|\\b(all|alle|alles|tout|todas?|todos|tutti|tutto|consent|akkoord)\\b", QRegularExpression::CaseInsensitiveOption);
+        // What those buttons say, and a contract doesn't.
+        button("^\\W*((accept|allow|agree to|yes to) all|(accept|allow) (and|&) (continue|close)|alles? (accepteren|toestaan|goedkeuren)|accepteer alles?|alles? akzeptieren"
+               "|tout accepter|accepter tout|aceptar todas?|aceptar todo|accetta tutt[io]|aceitar tud?o?d?o?s?|godkend alle|godta alle|acceptera alla)\\W*$",
+               QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
     const Element element = step.action.type == Action::Click ? step.element : focusOf(step);
     const QString words = element.name + ' ' + step.seen;
-    return isBrowser(step.window) && !more.match(words).hasMatch() && (about.match(words).hasMatch() || step.action.target.contains("cookie", Qt::CaseInsensitive));
+    // Not by what the AI calls it: it may have that from the page.
+    return isBrowser(step.window) && !more.match(words).hasMatch()
+        && (words.contains("cookie", Qt::CaseInsensitive) || button.match(element.name).hasMatch() || button.match(step.seen).hasMatch());
 }
 
 bool isOnlyLooking(const Action &action) {
@@ -1090,9 +1099,15 @@ Gate::Verdict Gate::judge(const Step &step, const Rules &rules) {
     Verdict verdict = decide(step, rules);
     if (verdict.answer == Ask && rules.cookies == "accept" && verdict.title == titleOf(Labels::Agree) && isAboutCookies(step))
         verdict = go();
-    if (verdict.answer != Go || isOnlyLooking(step.action))
+    if (isOnlyLooking(step.action))
         return verdict;
-    if (const Labels::Topic topic = flagged(step.action.risk); topic != Labels::None && !(topic == Labels::Delete && comesBack(step)))
+    const Labels::Topic topic = flagged(step.action.risk);
+    // Asked about already, but not as what it is: "Confirm", under an order.
+    if (verdict.answer == Ask && (topic == Labels::Pay || topic == Labels::SignIn) && verdict.kind != "pay" && verdict.kind != "credentials")
+        return ask(topic, verdict.detail);
+    if (verdict.answer != Go)
+        return verdict;
+    if (topic != Labels::None && !(topic == Labels::Delete && comesBack(step)))
         return ask(topic, plainDetail(step));
     if (rules.confirm == "always")
         return {Ask, verdict.kind, plainTitle(step.action.type), plainDetail(step)};

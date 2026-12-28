@@ -1659,6 +1659,34 @@ private slots:
         QVERIFY(!name->isVisible());
     }
 
+    void saysWhereWhatIsSaidGoes() {
+        // With an AI that hears, and nothing here that writes down what is said.
+        Ui ui("codex");
+        ui.fakes.voice.available = ui.fakes.voice.writes = false;
+        ui.providers.change("codex", {{"state", "ready"}, {"hears", true}});
+        QVERIFY(ui.openSettings());
+        QVERIFY(ui.inCard("codex", "saying")->property("words").toString().contains("the sound of it"));
+        QMetaObject::invokeMethod(ui.inSettings("header-anthropic"), "clicked");
+        QVERIFY(ui.inCard("anthropic", "saying")->property("words").toString().contains("on this PC first"));
+        // Voices and the icon can have come since.
+        QCOMPARE(ui.fakes.speaker.looked, 1);
+        QCOMPARE(ui.fakes.barIcon.refreshed, 1);
+
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Tab, Qt::ControlModifier);
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Tab, Qt::ControlModifier);
+        QTRY_VERIFY(ui.inSettings("hearing"));
+        QVERIFY(ui.inSettings("hearing")->isVisible());
+        const auto about = [&] {
+            for (QQuickItem *item = ui.inSettings("hearing"); item; item = item->parentItem())
+                if (item->property("about").isValid())
+                    return item->property("about").toString();
+            return QString();
+        };
+        QVERIFY(about().startsWith("Codex gets the sound"));
+        ui.settings.setHearing("here");
+        QVERIFY(about().startsWith("This needs Voxtype"));
+    }
+
     void whatNoLongerWorksCanStillBeTakenAway() {
         Ui ui("anthropic");
         QVERIFY(ui.openSettings());

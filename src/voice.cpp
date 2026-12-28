@@ -33,7 +33,9 @@ constexpr int after = 20;
 constexpr int guessAfter = 30; // Then the text is worked out already.
 constexpr int shortest = 10; // Less speech than that is a cough, or a key.
 constexpr int longestHeld = 120 * perSecond, longest = 60 * perSecond;
-constexpr int usualPatience = 800;
+// In milliseconds. The longest is also for a text that isn't there yet: until
+// then nobody knows whether they are in the middle of a sentence.
+constexpr int usualPatience = 800, longestPatience = 1800;
 
 qreal loudness(const qint16 *samples, int count) {
     qreal sum = 0;
@@ -126,10 +128,12 @@ QString spoken(const QByteArray &output) {
     return said ? text : QString();
 }
 
-// What Whisper makes of a hum or a chair, from the films it learned from.
+// What Whisper makes of a hum or a chair, from the films it learned from. Of
+// subtitles only what credits say: "subtitles off" is something to do.
 bool isMadeUp(const QString &text) {
-    static const QRegularExpression known("^\\W*((thank you|thanks)( so much| very much)?( for (watching|listening))?|you|bye([ -]bye)?|(sub|onder|unter)tit(el|le)\\w*\\b.*"
-                                          "|sous-titr\\w*\\b.*|sottotitoli\\b.*|subtítulos\\b.*|.*\\bamara\\.org\\b.*|tv gelderland.*)\\W*$",
+    static const QRegularExpression known("^\\W*((thank you|thanks)( so much| very much)?( for (watching|listening))?|you|bye([ -]bye)?"
+                                          "|((sub|onder|unter)tit(el|le)\\w*|sous-titr\\w*|sottotitoli|subtítulos)(\\W+(\\w+\\W+)?(by|door|von|vom|des|der|par|di|a cura|por|von der|ingediend)\\b.*|.*\\b(19|20)\\d\\d)?"
+                                          "|.*\\bamara\\.org\\b.*|tv gelderland.*)\\W*$",
                                           QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
     return known.match(text).hasMatch();
 }
@@ -155,7 +159,7 @@ struct Voice::Private {
     void frame(const qint16 *samples);
     void forget();
     Clip *cut();
-    void close();
+    void close(bool andListening = false);
     void transcribe(Clip *clip);
     void transcribed(Clip *clip);
     void deliver();
@@ -209,6 +213,8 @@ Voice::Voice(Microphone *microphone, const QString &transcriber, const Detector 
         if (!m_listening)
             return;
         d->forget();
+        // Who else records is found out again.
+        d->setObstacle({});
         // PipeWire starts again when its settings change.
         if (d->mode == Always && ++d->losses < 6)
             QTimer::singleShot(1000, this, [this] { d->openAgain(); });
@@ -255,6 +261,10 @@ void Voice::setSoundWillDo(bool will) {
     if (const bool now = available(); now != d->wasAvailable) {
         d->wasAvailable = now;
         emit availableChanged();
+        // Without the sound for the AI there has to be a text, and nothing here
+        // that makes it.
+        if (!now && m_listening)
+            d->fail(missing());
     }
 }
 
@@ -280,7 +290,9 @@ QVariantList Voice::languages() {
     return byName.values();
 }
 
-void Voice::start(Mode mode) {
+bool Voice::writes() const { return d->canWrite(); }
+
+void Voice::start(Mode mode, bool goesOn) {
     if (m_listening && d->mode == mode)
         return;
     // Whoever starts talking again no longer cares about what came before.
@@ -300,7 +312,7 @@ void Voice::start(Mode mode) {
     d->silence.start();
     if (mode == Held)
         d->limit.start();
-    d->microphone->open();
+    d->microphone->open(goesOn);
     emit listeningChanged();
 }
 
@@ -309,10 +321,12 @@ void Voice::finish() {
         return;
     d->microphone->close();
     const bool said = d->voiced >= shortest;
-    if (said)
-        d->close();
+    if (said) {
+        d->close(true);
+        return;
+    }
     d->endListening();
-    if (said || d->mode == Always)
+    if (d->mode == Always)
         return;
     // Even a quiet room gives some noise. Nothing whatsoever means there is no
     // microphone, or it is muted.
@@ -346,7 +360,7 @@ void Voice::Private::openAgain() {
     if (!q->m_listening)
         return;
     detector = given ? given : rnnoise();
-    microphone->open();
+    microphone->open(true);
 }
 
 // Of what is being said now, and not of what is on its way.
@@ -463,7 +477,8 @@ void Voice::Private::frame(const qint16 *now) {
         transcribe(clips.last());
         return;
     }
-    if (quiet * 10 < (guessing ? clips.last()->patience : usualPatience) && frames < longest)
+    const int enough = !guessing ? usualPatience : clips.last()->done ? clips.last()->patience : longestPatience;
+    if (quiet * 10 < enough && frames < longest)
         return;
     if (voiced >= shortest)
         close();
@@ -482,16 +497,20 @@ Voice::Private::Clip *Voice::Private::cut() {
     return clip;
 }
 
-// This is all of it: what is being said now is over.
-void Voice::Private::close() {
-    if (clips.isEmpty() || clips.last()->closed) {
+// This is all of it: what is being said now is over. Whoever hears of it may
+// begin or end the listening, so in finish() that comes last.
+void Voice::Private::close(bool andListening) {
+    const bool guessed = !clips.isEmpty() && !clips.last()->closed;
+    if (!guessed)
         clips << cut();
-        clips.last()->closed = true;
-        transcribe(clips.last());
-        return;
-    }
-    clips.last()->closed = true;
-    deliver();
+    Clip *clip = clips.last();
+    clip->closed = true;
+    if (andListening)
+        endListening();
+    if (guessed)
+        deliver();
+    else
+        transcribe(clip);
 }
 
 void Voice::Private::drop(Clip *clip) {
@@ -581,6 +600,8 @@ void Voice::Private::deliver() {
             emit q->failed(tr("I didn't hear anything."));
             continue;
         }
+        if (clip->text.isEmpty() && !soundWillDo)
+            continue;
         if (written && (clip->text.isEmpty() || (mode == Always && isMadeUp(clip->text))))
             continue;
         emit q->heard({clip->text, wav(clip->samples), clip->began, clip->alone});

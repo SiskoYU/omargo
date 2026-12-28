@@ -119,12 +119,23 @@ private slots:
         QTRY_VERIFY(!speaker.speaking());
         QCOMPARE(speaking.size(), 2);
         QCOMPARE(read("espeak.said"), QByteArray("De map staat open, dat is het.\n"));
-        QCOMPARE(read("espeak.args"), QByteArray("-v nl -s 165 --stdin\n"));
+        // By this name the microphone knows it for Omargo's own.
+        QVERIFY(read("player.args").contains("omargo-voice"));
+        QCOMPARE(read("espeak.args"), QByteArray("--stdout -v nl -s 165 --stdin\n"));
         // What can't be told from the text goes by what the user speaks.
         speaker.setLanguage("de");
         speaker.say("LibreOffice Calc");
         QTRY_VERIFY(!speaker.speaking());
-        QCOMPARE(read("espeak.args"), QByteArray("-v de -s 165 --stdin\n"));
+        // It can also play it by itself.
+        Speaker alone({{"/nonexistent/piper"}, path("espeak.sh"), "/nonexistent/player", {}});
+        QVERIFY(alone.available());
+        alone.setLanguage("fr");
+        alone.say("LibreOffice Calc");
+        QTRY_VERIFY(!alone.speaking());
+        QCOMPARE(read("espeak.args"), QByteArray("-v fr -s 165 --stdin\n"));
+        speaker.say("LibreOffice Calc");
+        QTRY_VERIFY(!speaker.speaking());
+        QCOMPARE(read("espeak.args"), QByteArray("--stdout -v de -s 165 --stdin\n"));
         QVERIFY(findNoChildren(speaker));
     }
 
@@ -148,7 +159,7 @@ private slots:
         QFile::remove(path("piper.said"));
         speaker.say("Le dossier est ouvert dans une nouvelle fenêtre.");
         QTRY_VERIFY(!speaker.speaking());
-        QCOMPARE(read("espeak.args"), QByteArray("-v fr -s 165 --stdin\n"));
+        QCOMPARE(read("espeak.args"), QByteArray("--stdout -v fr -s 165 --stdin\n"));
         QCOMPARE(read("piper.said"), QByteArray());
     }
 
