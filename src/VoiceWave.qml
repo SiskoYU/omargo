@@ -7,7 +7,7 @@ Item {
 
     property bool live: false
     property var heard: []
-    readonly property int bars: 32
+    property int bars: 32
 
     implicitWidth: bars * 5 - 2
     implicitHeight: 28
@@ -16,7 +16,7 @@ Item {
 
     Connections {
         target: voice
-        enabled: wave.live
+        enabled: wave.live && wave.visible
         function onLevelChanged() {
             wave.heard = wave.heard.concat(voice.level).slice(-wave.bars);
         }

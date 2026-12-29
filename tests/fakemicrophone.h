@@ -21,6 +21,7 @@ public:
     void close() override { isOpen = false; }
     bool playing() const override { return others; }
     void expectSound(bool expected) override { expects = expected; }
+    bool withoutEcho() const override { return echoless; }
 
     // In pieces of 40 ms, as PipeWire gives it, but without the wait.
     void play(const Sound &some) {
@@ -56,6 +57,6 @@ public:
         return std::sqrt(sum / (rate / 100)) > 700 ? 1 : 0;
     }
 
-    bool isOpen = false, goesOn = false, broken = false, others = false, expects = false;
+    bool isOpen = false, goesOn = false, broken = false, others = false, expects = false, echoless = false;
     int opened = 0;
 };

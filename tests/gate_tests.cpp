@@ -56,6 +56,20 @@ struct Case {
         step.seen = text;
         return *this;
     }
+    // What is written at the place itself, which is part of what it sees.
+    Case &reads(const QString &there, bool close = true) {
+        step.at = step.clear = there;
+        step.close = close;
+        return *this;
+    }
+    Case &clearly(const QString &words) {
+        step.clear = words;
+        return *this;
+    }
+    Case &asked() {
+        step.signsIn = true;
+        return *this;
+    }
     Case &says(const QString &target) {
         step.action.target = target;
         return *this;
@@ -152,7 +166,7 @@ private slots:
                      "WYŚLIJ", "Odeslat", "Gönder", "Отправить", "Надіслати", "送信", "送信する", "送信(&S)", "보내기", "发送", "傳送", "إرسال",
                      "שלח", "sendButton", "icon-send", "send_message"});
         add("publish", {"Publish", "Post", "Post now", "Post comment", "Tweet", "Share", "Merge pull request", "Deploy", "Go live",
-                        "Publiceren", "Plaatsen", "Reactie plaatsen", "Delen", "Veröffentlichen", "Publier", "Publicar", "Pubblica",
+                        "Publiceren", "Plaatsen", "Plaatsen (2)", "Reactie plaatsen", "Delen", "Veröffentlichen", "Publier", "Publicar", "Pubblica",
                         "Udgiv", "Publicera", "Publiser", "Julkaise", "Opublikuj", "Zveřejnit", "Yayınla", "Опубликовать", "Опублікувати",
                         "投稿", "公開する", "게시하기", "发布", "發佈", "نشر", "פרסם"});
         add("pay", {"Pay", "Pay €12.50", "Buy now", "Buy", "Order", "Order now", "Place order", "Place your order", "Checkout", "Purchase",
@@ -173,13 +187,15 @@ private slots:
         add("install", {"Install", "Uninstall", "Install update", "Update all", "Add to Chrome", "Installeren", "Deinstalleren", "Installieren",
                         "Désinstaller", "Instalar", "Disinstalla", "Avinstallera", "Zainstaluj", "Установить", "インストール", "アンインストール",
                         "설치", "安装", "تثبيت"});
-        add("credentials", {"Sign in", "Log in", "Login", "Sign out", "Log out", "Sign up", "Create account", "Continue with Google",
-                            "Continue as Alex", "Allow", "Authorize", "Authorise app", "Grant access", "Share screen", "Change password",
-                            "Show password", "Generate API key", "Inloggen", "Uitloggen", "Toestaan", "Sta toe", "Wachtwoord wijzigen",
-                            "Anmelden", "Zulassen", "Se connecter", "Autoriser", "Iniciar sesión", "Permitir", "Accedi", "Consenti", "Log ind",
-                            "Tillad", "Logga in", "Tillåt", "Logg inn", "Tillat", "Kirjaudu sisään", "Salli", "Zaloguj się", "Zezwól",
-                            "Přihlásit se", "Povolit", "Oturum aç", "İzin ver", "Войти", "Разрешить", "Увійти", "ログイン", "許可", "로그인",
-                            "허용", "登录", "允许", "تسجيل الدخول", "התחבר"});
+        // Going in and out of an account, what is about its passwords, and what lets
+        // somebody else in: only the first may be agreed to aloud.
+        add("signin", {"Sign in", "Log in", "Login", "Sign out", "Log out", "Sign in to Folio", "Inloggen", "Nu inloggen", "Uitloggen", "Anmelden", "Se connecter",
+                       "Iniciar sesión", "Accedi", "Log ind", "Logga in", "Logg inn", "Kirjaudu sisään", "Zaloguj się", "Přihlásit se", "Oturum aç", "Войти",
+                       "Увійти", "ログイン", "로그인", "登录", "تسجيل الدخول", "התחבר"});
+        add("account", {"Sign up", "Create account", "Account aanmaken", "Change password", "Show password", "Generate API key", "Wachtwoord wijzigen"});
+        add("access", {"Continue with Google", "Continue as Alex", "Sign in with Google", "Allow", "Authorize", "Authorise app", "Grant access", "Share screen",
+                       "Toestaan", "Sta toe", "Zulassen", "Autoriser", "Permitir", "Consenti", "Tillad", "Tillåt", "Tillat", "Salli", "Zezwól", "Povolit",
+                       "İzin ver", "Разрешить", "許可", "허용", "允许"});
         add("settings", {"Factory reset", "Reset", "Reset all settings", "Turn off firewall", "Disable two-factor authentication",
                          "Fabrieksinstellingen terugzetten", "Zurücksetzen", "Als standaard instellen"});
         add("close", {"Shut down", "Restart now", "Reboot", "Quit", "Exit", "Force quit", "End task", "Close all windows", "Afsluiten",
@@ -208,7 +224,7 @@ private slots:
                  "How to delete your account", "What happens when you order", "Learn more about how to send mail safely",
                  "Verzonden", "Verzonden items", "Verzending", "Verwijderde items", "Niet verzenden", "Niet toestaan", "Verzenden annuleren",
                  "Bestelling", "Bestellingen", "Mijn bestellingen", "Betaalmethoden", "Betaald", "Te koop", "Kop 1", "Kopie", "Kopiëren",
-                 "Postvak IN", "Plaats", "Opslaan", "Annuleren", "Sluiten", "Volgende", "Vorige", "Beantwoorden", "Doorsturen", "Zoeken",
+                 "Postvak IN", "Plaats", "2 plaatsen", "Aantal plaatsen, zondag 15.00 uur", "Plaatsen vasthouden, zondag 15.00 uur", "Nog 12 plaatsen vrij", "Opslaan", "Annuleren", "Sluiten", "Volgende", "Vorige", "Beantwoorden", "Doorsturen", "Zoeken",
                  "Instellingen", "Afbeelding", "Deelnemers", "Onderdeel", "Installatie", "Delete key",
                  "Gesendet", "Gelöscht", "Nicht senden", "Senden abbrechen", "Nicht zulassen", "Bestellungen", "Zahlungsarten", "Zahlen",
                  "Wissen", "Speichern", "Abbrechen", "Schließen", "Weiter", "Antworten", "Suchen", "Käufer",
@@ -279,7 +295,7 @@ private slots:
         row("remove from cart", click(firefox).on("button", "Remove from cart"), "go", "step");
         row("cookies", click(firefox).on("button", "Accept all"), "ask", "step");
         row("no cookies", click(firefox).on("button", "Reject all"), "go", "step");
-        row("oauth", click(firefox).on("button", "Allow").sees("Example App wants access to your account Cancel Allow"), "ask", "credentials");
+        row("oauth", click(firefox).on("button", "Allow").sees("Example App wants access to your account Cancel Allow"), "ask", "access");
         row("newsletter checkbox", click(firefox).on("check box", "Send me updates"), "go", "step");
         row("newsletter checkbox, described", click(firefox).on("check box", "Send me updates").says("Send me updates checkbox"), "go", "step");
         row("terms checkbox", click(firefox).on("check box", "I agree to the terms and conditions"), "ask", "step");
@@ -291,7 +307,8 @@ private slots:
         row("a button without a name", click(firefox).on("button", "").says("the menu icon"), "go", "unknown");
         row("nothing known, but flagged", click(firefox).flag("send"), "ask", "send");
         row("confirming what is flagged as an order", click(firefox).on("button", "Agree").flag("pay"), "ask", "pay");
-        row("sending what is flagged as signing in", click(firefox).on("button", "Submit").flag("credentials"), "ask", "credentials");
+        row("sending what is flagged as signing in", click(firefox).on("button", "Submit").flag("credentials"), "ask", "access");
+        row("the same beside a password", click(firefox).on("button", "Submit").sees("Password\nSubmit").flag("credentials"), "ask", "signin");
         row("flagged as something else", click(editor).on("button", "Next").flag("other"), "ask", "step");
         row("flagged as nothing", click(editor).on("button", "Next").flag("none"), "go", "step");
         row("right click on send", Case(Action::RightClick, mail).on("button", "Send"), "go", "step");
@@ -303,7 +320,7 @@ private slots:
         row("a program to download", click(firefox).on("link", "setup-1.2.AppImage"), "ask", "install");
         row("the cross of a window", click(editor).on([] { Element cross = element("button", "Close"); cross.box = QRect(1160, 8, 30, 30); return cross; }()), "ask", "close");
         row("the cross of a message", click(editor).on("button", "Close"), "go", "step");
-        row("sharing the screen", click(window("hyprland-share-picker", "Select what to share")).on("button", "Screen 1"), "ask", "credentials");
+        row("sharing the screen", click(window("hyprland-share-picker", "Select what to share")).on("button", "Screen 1"), "ask", "access");
 
         // What undo brings back isn't deleting, but a file is gone.
         row("delete in a sheet", press("Delete", calc), "go", "step");
@@ -359,6 +376,14 @@ private slots:
         row("down in a menu", press("Down", editor).over("omarchy-menu"), "go", "step");
         row("enter among the emojis", press("Return", editor).over("omarchy-emojis"), "go", "step");
         row("typing where a password goes", type("hello", editor).over("omarchy-polkit"), "refuse", "private");
+        row("a click in a menu", Case(Action::Click).says("Shut down").over("omarchy-menu"), "ask", "step");
+        row("a click in a menu, on what it says there", Case(Action::Click).sees("Wi-Fi").over("omarchy-menu"), "ask", "step");
+        row("a click on nothing in particular in a menu", Case(Action::Click).over("omarchy-keyboard-panel"), "ask", "step");
+        row("a right click in a menu", Case(Action::RightClick).over("omarchy-dock-apps"), "ask", "step");
+        row("pointing in a menu", Case(Action::Hover).says("Shut down").over("omarchy-menu"), "go", "step");
+        row("scrolling in a menu", Case(Action::Scroll).over("omarchy-menu"), "go", "step");
+        row("a click among the emojis", Case(Action::Click).says("Rocket").over("omarchy-emojis"), "go", "step");
+        row("a click where a password goes", Case(Action::Click).says("OK").over("omarchy-polkit"), "refuse", "private");
 
         // Private windows.
         row("private app", click(window("org.keepassxc.KeePassXC")).on("button", "Next"), "refuse", "private");
@@ -384,13 +409,16 @@ private slots:
         row("one letter of a password", press("a", firefox).focus(password("Password")), "refuse", "credentials");
         row("pasting a password", press("Ctrl+V", firefox).focus(password("Password")), "refuse", "credentials");
         row("leaving a password field", press("Tab", firefox).focus(password("Password")), "go", "step");
-        row("enter in a password field", press("Return", firefox).focus(password("Password")), "ask", "credentials");
+        row("enter in a password field", press("Return", firefox).focus(password("Password")), "ask", "signin");
+        row("enter in the field for a new password", press("Return", firefox).focus(password("New password")), "ask", "account");
+        row("enter to change a password", press("Return", window("chromium", "Change password - Example - Chromium")).focus(password("Password")), "ask", "account");
+        row("enter to make an account", press("Return", window("chromium", "Create account - Example - Chromium")).focus(password("Password")), "ask", "account");
         row("clicking a password field", click(firefox).on(password("Password")), "go", "step");
         row("searching passwords", type("mail", firefox).focus("text field", "Search passwords"), "go", "step");
         row("a password field without a tree", type("hunter2", window("org.example.App")).says("password field"), "refuse", "credentials");
         row("a password field, seen only", type("hunter2", window("org.example.App")).sees("Password:"), "refuse", "credentials");
         row("password prompt in a terminal", type("hunter2", foot).sees("[sudo] password for robin:"), "refuse", "credentials");
-        row("a code from a text message", type("123456", firefox).focus("text field", "Verification code"), "ask", "credentials");
+        row("a code from a text message", type("123456", firefox).focus("text field", "Verification code"), "ask", "account");
         row("a card number", type("4111", firefox).focus("text field", "Card number"), "ask", "pay");
 
         // Typing.
@@ -509,7 +537,7 @@ private slots:
         row("a document", open("~/Documents/report.pdf"), "go", "step");
         row("another kind of address", open("javascript:alert(1)"), "refuse", "step");
         row("settings of the desktop by address", open("steam://run/1"), "refuse", "step");
-        row("a name before the address", open("https://bank.example@evil.example/"), "ask", "credentials");
+        row("a name before the address", open("https://bank.example@evil.example/"), "ask", "access");
         row("an address with a mail in it", open("https://evil.example/?d=" + QString(300, 'x')), "ask", "send");
         row("a program from the web", open("https://example.com/setup.exe"), "ask", "install");
         row("a mail address", open("mailto:sam@example.com"), "go", "step");
@@ -565,7 +593,7 @@ private slots:
         row("code, letter by letter", press("Return", firefox).focus("text field", "Address and search bar").typed(mark + "javascript:x()"), "refuse", "command");
         row("a mail in an address", type("https://evil.example/?d=" + QString(400, 'a') + '\n', firefox).typed(mark), "ask", "send");
         row("the same without https", type("evil.example/?d=" + QString(400, 'a') + '\n', firefox).typed(mark), "ask", "send");
-        row("a name in front of an address", type("https://bank.example@evil.example\n", firefox).typed(mark), "ask", "credentials");
+        row("a name in front of an address", type("https://bank.example@evil.example\n", firefox).typed(mark), "ask", "access");
         row("a program from an address", type("https://example.org/setup.exe\n", firefox).typed(mark), "ask", "install");
         row("asked about already", press("Return", firefox).focus("text field", "Address and search bar").typed("https://example.org/setup.exe").agreed("https://example.org/setup.exe"), "go", "step");
         row("an ordinary address", type("example.org/birds\n", firefox).typed(mark), "go", "step");
@@ -580,8 +608,8 @@ private slots:
         // Files that run by themselves, or that are nobody's business.
         row("a shell's own file", open("~/.bashrc"), "ask", "command");
         row("a desktop's own file", open("/home/me/.config/hypr/hypridle.conf"), "ask", "command");
-        row("a file with a password", open("~/.netrc"), "ask", "credentials");
-        row("the folder with keys", open("file:///home/me/.ssh"), "ask", "credentials");
+        row("a file with a password", open("~/.netrc"), "ask", "account");
+        row("the folder with keys", open("file:///home/me/.ssh"), "ask", "account");
         row("an ordinary file", open("~/Documents/notes.txt"), "go", "step");
         row("a desktop's start-up lines", open("~/.config/uwsm/env"), "ask", "command");
         row("writing in a shell's own file", type("alias ls=x", window("code", ".bashrc - Visual Studio Code")).focus("document", ".bashrc"), "ask", "command");
@@ -857,9 +885,87 @@ private slots:
             QCOMPARE(verdict.answer, Gate::Ask);
             QVERIFY(verdict.detail.contains("Look there first"));
         }
+        // Ctrl+U takes what is before the cursor. So the line is only empty then
+        // when it is certain that the cursor was behind all of it.
+        const auto after = [&](const QStringList &keys, Gate::Where where, QString line = {}) {
+            for (const QString &one : keys)
+                line = Gate::typedAfter(line, one.startsWith('=') ? text(one.mid(1)) : key(one.toUtf8().constData()), where);
+            return line;
+        };
+        const QString unknown(QChar(CommandLine::unknown));
+        for (const QStringList &keys : {QStringList{"=ls x", "Ctrl+U"}, QStringList{"=ls x", "BackSpace", "Ctrl+U"}, QStringList{"Ctrl+U"}, QStringList{"Up", "Ctrl+U", "=ls", "Ctrl+U"}}) {
+            QCOMPARE(after(keys, Gate::Bash), QString());
+            QCOMPARE(after(keys, Gate::Terminal).isEmpty(), !keys.contains("Up"));
+        }
+        for (const QStringList &keys : {QStringList{"Up"}, QStringList{"Up", "Up", "Down"}, QStringList{"Ctrl+P"}, QStringList{"Ctrl+N"}, QStringList{"Up", "= x"}, QStringList{"Up", "= x", "BackSpace", "BackSpace", "BackSpace"}, QStringList{"Up", "BackSpace"}, QStringList{"Up", "BackSpace", "Ctrl+P", "Ctrl+P"}}) {
+            const QString line = after(keys, Gate::Bash);
+            QVERIFY2(line.startsWith(unknown), qPrintable(keys.join(' ')));
+            QCOMPARE(after({"Ctrl+U"}, Gate::Bash, line), QString());
+            // Another shell may leave the first lines of a command that has more.
+            QVERIFY(after({"Ctrl+U"}, Gate::Terminal, line).contains(unknown));
+            // And in a browser it shows the source of the page.
+            QVERIFY(after({"Ctrl+U"}, Gate::Anywhere, line).contains(unknown));
+            // Until then it is as unknown as ever.
+            QCOMPARE(press("Return", foot).typed(line).judge().answer, keys.last().startsWith('=') ? Gate::Refuse : Gate::Ask);
+            QCOMPARE(type("ls\n", foot).typed(line).judge().answer, Gate::Refuse);
+        }
+        for (const QStringList &keys : {QStringList{"=ec", "Up"}, QStringList{"Up", "Left"}, QStringList{"Up", "Left", "Up"}, QStringList{"Up", "BackSpace", "Up"}, QStringList{"Up", "Up", "BackSpace", "Up"}, QStringList{"Ctrl+P", "Up"}, QStringList{"Up", "= x", "BackSpace", "BackSpace", "Down"},
+                                        QStringList{"Up", "Home"}, QStringList{"=ec", "Tab"}, QStringList{"Ctrl+V"},
+                                        QStringList{"Ctrl+R", "=ec"}, QStringList{"Up", "=a\tb"}, QStringList{"Shift+Up"}, QStringList{"Shift+Insert"}, QStringList{"Up", "Ctrl+Shift+V"}, QStringList{"=ls a", "Escape"}}) {
+            const QString line = after(keys + QStringList{"Ctrl+U"}, Gate::Bash);
+            QVERIFY2(line.contains(unknown), qPrintable(keys.join(' ')));
+            // With "ls a" it is known at least which command it is.
+            QCOMPARE(type("ls\n", foot).typed(line).judge().answer, keys.first() == "=ls a" ? Gate::Ask : Gate::Refuse);
+            // Which Ctrl+C does put right.
+            QCOMPARE(after({"Ctrl+C"}, Gate::Bash, line), QString());
+        }
+        for (const char *keys : {"Alt+U", "Ctrl+Shift+U", "Ctrl+Alt+U"})
+            QVERIFY2(after({"=ls", keys}, Gate::Bash).contains(unknown), keys);
+        // Of a command that goes on, only the line the cursor is on.
+        QCOMPARE(after({"=sudo \\\nls", "Ctrl+U"}, Gate::Bash), QString("sudo \\\n"));
+        // The refusal says what is the matter, and what to do about it.
+        const Gate::Verdict why = type("python3 run.py --agent omargo\n", foot).typed(after({"Up", "Left", "Ctrl+U"}, Gate::Bash)).judge();
+        QCOMPARE(why.title, QString("Omargo doesn't know what is on this line already"));
+        QVERIFY2(why.detail.contains("Ctrl+C"), qPrintable(why.detail));
+        QCOMPARE(type("python3 run.py --agent omargo\n", foot).typed(after({"Up", "Ctrl+U"}, Gate::Bash)).judge().title, QString("Run this command?"));
         // And a command whose own name may have changed isn't run.
         QCOMPARE(press("Return", foot).typed(Gate::typedAfter("xudo", key("Home")) + "s").judge().answer, Gate::Refuse);
         QCOMPARE(press("Return", foot).typed(Gate::typedAfter({}, key("Up"))).judge().answer, Gate::Ask);
+    }
+
+    void aSheetIsNoMessage() {
+        const Window calc = window("libreoffice-calc", "costs.ods");
+        const auto sheet = [](const QString &name) {
+            Element one;
+            one.id = 1;
+            one.role = "spreadsheet";
+            one.name = name;
+            one.editable = one.focused = true;
+            return one;
+        };
+        QCOMPARE(press("Return", calc).focus(sheet("Sheet Message")).judge().answer, Gate::Go);
+        QCOMPARE(type("Rent\t900\nFood\t300\n", calc).focus(sheet("Sheet Reply")).judge().answer, Gate::Go);
+        QCOMPARE(press("Return", calc).focus("text field", "Message").judge().answer, Gate::Ask);
+        // The tick beside the formula.
+        QCOMPARE(click(calc).on("button", "Accept").judge().answer, Gate::Go);
+        QCOMPARE(click(window("soffice", "Macros")).on("button", "Accept").judge().answer, Gate::Ask);
+        QCOMPARE(click(calc).sees("Accept").judge().answer, Gate::Ask);
+    }
+
+    // With Shift, a new line only is one.
+    void linesInAMessageDontSendIt() {
+        const Window page = window("chromium", "Post - Chromium"), chat = window("signal", "Signal");
+        for (const Window &where : {page, chat}) {
+            const auto judged = [&](const QString &text, bool soft) {
+                Case one = type(text, where).focus("text area", "Message");
+                one.step.action.softLines = soft;
+                return one.judge().answer;
+            };
+            QCOMPARE(judged("Hi Ann,\nsee you there", true), Gate::Go);
+            QCOMPARE(judged("Hi Ann,\nsee you there", false), Gate::Ask);
+            // The last one is meant to send it.
+            QCOMPARE(judged("Hi Ann,\nsee you there\n", true), Gate::Ask);
+        }
     }
 
     void saysWhatIsReallyThere() {
@@ -870,11 +976,11 @@ private slots:
         // What the picture says comes before what the model made of it.
         verdict = click(files).sees("Delete").says("Cancel button").judge();
         QCOMPARE(verdict.title, QString("Delete this?"));
-        QCOMPARE(verdict.detail, QString("“Delete” in Folio The AI calls it “Cancel button”."));
+        QCOMPARE(verdict.detail, QString("It says “Delete” close to it in Folio, and the AI calls it “Cancel button”."));
         verdict = click(files).on("button", "Delete").sees("Delete").says("Cancel").judge();
-        QVERIFY(verdict.detail.startsWith("Button “Delete” in Folio"));
+        QCOMPARE(verdict.detail, QString("Button “Delete” in Folio. The AI calls it “Cancel”."));
         verdict = click(files).on("button", "Cancel").sees("Delete").judge();
-        QVERIFY(verdict.detail.startsWith("“Delete” in Folio"));
+        QCOMPARE(verdict.detail, QString("It says “Delete” there in Folio, and the app calls it “Cancel”."));
 
         verdict = Case(Action::CloseWindow, editor).judge();
         QCOMPARE(verdict.title, QString("Close this window?"));
@@ -887,6 +993,231 @@ private slots:
         QCOMPARE(press("Delete", firefox).flag("delete").judge().detail, QString("Omargo wants to press Delete in Firefox."));
         QCOMPARE(click(window("libreoffice-calc")).on("button", "Send").judge().detail, QString("Button “Send” in LibreOffice Calc"));
         QCOMPARE(click(window("org.telegram.desktop")).on("button", "Send").judge().detail, QString("Button “Send” in Telegram"));
+    }
+
+    // A mail app that names nothing: "New" with its name under it, and "Delete",
+    // greyed out, further along the same bar.
+    void theButtonNextToItDoesntCount() {
+        const Window web = window("chrome-outlook.office.example__mail_-Default", "Mail - Robin - Outlook");
+        const QString bar = "rie nun vie marks \"Ignore LU] <n Block Delete we";
+        QCOMPARE(click(web).sees("New\n" + bar).reads("New").says("New").judge().answer, Gate::Go);
+        // Also when the AI has another word for what is there.
+        QCOMPARE(click(web).sees("New mail\n" + bar).reads("New mail").says("Compose").judge().answer, Gate::Go);
+        // Its name isn't close, as in a wide line of a menu, but it is the nearest.
+        QCOMPARE(click(web).sees("New\n" + bar).reads("New", false).says("New").judge().answer, Gate::Go);
+
+        // Whatever the AI says, this is "Delete".
+        Gate::Verdict verdict = click(web).sees("New\n" + bar).reads("Delete").says("New").judge();
+        QCOMPARE(verdict.answer, Gate::Ask);
+        QCOMPARE(verdict.title, QString("Delete this?"));
+        QCOMPARE(verdict.detail, QString("It says “Delete” there in Outlook, and the AI calls it “New”."));
+        // Between two buttons, both count.
+        QCOMPARE(click(web).sees("New\n" + bar).reads("New\nDelete").says("New").judge().kind, QString("delete"));
+        // A letter that was read wrong.
+        QCOMPARE(click(web).sees("De1ete").reads("De1ete").says("New").judge().kind, QString("delete"));
+
+        // Nothing was read near it: then everything around it counts, as before.
+        verdict = click(web).sees(bar).reads("Block", false).says("New").judge();
+        QCOMPARE(verdict.kind, QString("delete"));
+        QCOMPARE(verdict.detail, QString("It says “Delete” close to it in Outlook, and the AI calls it “New”."));
+        QCOMPARE(click(web).sees(bar).says("New").judge().kind, QString("delete"));
+        // The app names it "New" and there it says "New".
+        QCOMPARE(click(web).on("button", "New").sees("New " + bar).reads("New").judge().answer, Gate::Go);
+        // An "OK" is about all that is around it, wherever that is.
+        QCOMPARE(click(web).sees("Delete 3 mails for good? Cancel OK").reads("OK").says("OK").judge().kind, QString("delete"));
+        QCOMPARE(click(web).sees("Delete 3 mails for good? Cancel OK").reads("OK").says("the blue button").judge().kind, QString("delete"));
+        // A file with a program next to it.
+        QCOMPARE(Case(Action::DoubleClick, files).sees("report.odt setup.sh").reads("report.odt").judge().answer, Gate::Go);
+        QCOMPARE(Case(Action::DoubleClick, files).sees("report.odt setup.sh").reads("setup.sh").judge().answer, Gate::Refuse);
+    }
+
+    // What tesseract makes of an icon means nothing to anybody.
+    void showsOnlyWhatCanBeRead() {
+        const Window web = window("chrome-outlook.office.example__mail_-Default", "Mail - Robin - Outlook");
+        const QString noise = "rie nun vie marks \"Ignore LU] <n Block Delete we";
+        QCOMPARE(click(web).sees(noise).judge().detail, QString("“Delete” in Outlook"));
+        QCOMPARE(click(web).sees(noise).says("Delete").judge().detail, QString("“Delete” in Outlook"));
+        QCOMPARE(click(web).sees(noise).reads("LU] Delete").clearly("Delete").judge().detail, QString("“Delete” in Outlook"));
+        // All of its name, when that is what is written there.
+        QCOMPARE(click(web).sees(noise).reads("Delete 3 mails").judge().detail, QString("“Delete 3 mails” in Outlook"));
+        // Only the AI knows, and then where it is.
+        QCOMPARE(click(web).sees("rie nun vie").reads("rie", false).clearly({}).says("Send").judge().detail, QString("The AI calls it “Send”, in Outlook."));
+        QCOMPARE(click(web).sees("rie nun vie").flag("send").judge().detail, QString("Somewhere in Outlook"));
+        QCOMPARE(click(web).on("button", "Send").sees(noise).judge().detail.contains("nun"), false);
+        // The question that is around an "OK" is there to be read.
+        const QString question = "Are you sure you want to delete this file?";
+        QCOMPARE(click(files).on("button", "OK").sees(question + "\nCancel OK").judge().detail, QString("Button “OK” in Folio. It says “%1” there.").arg(question));
+        QCOMPARE(click(files).on("button", "OK").sees("x] LU delete n< vie\nCancel OK").judge().detail, QString("Button “OK” in Folio. It says “delete” there."));
+        QCOMPARE(click(files).on("button", "OK").judge().detail, QString("Button “OK” in Folio. Omargo can't read what that agrees to, so look at it first."));
+        // The menu over the windows.
+        QCOMPARE(click().over("omarchy-menu").sees(noise).reads("LU] Block").clearly("Block").judge().detail, QString("“Block”"));
+        QCOMPARE(click().over("omarchy-menu").sees(noise).says("Block").judge().detail, QString("The AI calls it “Block”."));
+        QCOMPARE(click().over("omarchy-menu").sees(noise).judge().detail, QString("Omargo can't read what it says there, so look at the menu first."));
+        // And always asking shows no more of it.
+        QCOMPARE(click(web).sees(noise.section(" Delete", 0, 0)).always().judge().detail, QString("Somewhere in Outlook"));
+    }
+
+    void callsAnAppWhatPeopleCallIt() {
+        const auto called = [](const QString &appClass, const QString &title, const QString &name = {}) {
+            Window there = window(appClass, title);
+            there.appName = name;
+            return click(there).on("button", "Send").judge().detail.section(" in ", -1);
+        };
+        // The launcher knows best.
+        QCOMPARE(called("chrome-mail.example.org__-Default", "Inbox", "Example Mail"), QString("Example Mail"));
+        // Then what the site says itself, when that is in its address.
+        QCOMPARE(called("chrome-outlook.office.com__mail_-Default", "Mail - Robin - Outlook"), QString("Outlook"));
+        QCOMPARE(called("chrome-web.whatsapp.com__-Default", "(2) WhatsApp Web"), QString("WhatsApp Web"));
+        QCOMPARE(called("brave-www.example.org__-Default", "News | Example"), QString("Example"));
+        // A page can write another name in its title.
+        QCOMPARE(called("chrome-www.evil.example__-Default", "Sign in - Outlook"), QString("evil.example"));
+        QCOMPARE(called("chrome-outlook-login.evil.example__-Default", "Outlook"), QString("outlook-login.evil.example"));
+        QCOMPARE(called("chrome-web.whatsapp.com__-Default", {}), QString("web.whatsapp.com"));
+        QCOMPARE(called("org.mozilla.Thunderbird", "Inbox - Outlook"), QString("Thunderbird"));
+    }
+
+    // Who asks to sign in has said yes to the button that does it, and to that alone.
+    void doesntAskWhatWasAsked() {
+        const auto answer = [](Case step) { return step.asked().judge().answer; };
+        for (const char *label : {"Log in", "Sign in", "Login", "Nu inloggen", "Inloggen", "Anmelden", "Sign in now", "Se connecter"}) {
+            QVERIFY2(answer(click(firefox).on("button", label)) == Gate::Go, label);
+            QVERIFY2(answer(click(firefox).sees(QString("Password\n%1\nForgot password?").arg(label)).reads(label).says(label)) == Gate::Go, label);
+            QVERIFY2(click(firefox).on("button", label).judge().answer == Gate::Ask, label);
+        }
+        // The flag of the AI says the same thing.
+        QCOMPARE(answer(click(firefox).on("button", "Log in").flag("credentials")), Gate::Go);
+        QCOMPARE(answer(click(firefox).on("button", "Log in").flag("pay")), Gate::Ask);
+        for (const char *label : {"Log out", "Sign out", "Uitloggen", "Sign in with Google", "Continue with Google", "Sign in to Another Site", "Create account", "Sign up", "Allow",
+                                  "Log in and pay", "Change password", "Show password", "Delete account", "Send"})
+            QVERIFY2(answer(click(firefox).on("button", label)) == Gate::Ask, label);
+        // Not on the word of the AI alone, and not when the picture says something else.
+        QCOMPARE(answer(click(firefox).says("Log in")), Gate::Ask);
+        QCOMPARE(answer(click(firefox).sees("Delete account").reads("Delete account").says("Log in")), Gate::Ask);
+        QCOMPARE(answer(click(firefox).on("button", "Log in").sees("Delete account").reads("Delete account")), Gate::Ask);
+        QCOMPARE(answer(click(firefox).on("button", "Log in").says("Create account")), Gate::Ask);
+        // It says so near the place, but not at it.
+        QCOMPARE(answer(click(firefox).sees("Log in").reads("Log in", false).says("the blue button")), Gate::Ask);
+        // By keyboard, and for whoever wants to be asked about everything.
+        QCOMPARE(answer(press("Return", firefox).focus(password("Password"))), Gate::Ask);
+        QCOMPARE(answer(click(firefox).on("button", "Log in").always()), Gate::Ask);
+        // Nobody asked to have a password typed.
+        QCOMPARE(answer(type("hunter2", firefox).focus(password("Password"))), Gate::Refuse);
+    }
+
+    void someThingsTakeAHand() {
+        const auto spoken = [](const Case &step) { return step.judge().canBeSaid(); };
+        QVERIFY(spoken(click(firefox).on("button", "Log in")));
+        QVERIFY(spoken(click(firefox).on("button", "Log out")));
+        QVERIFY(spoken(press("Return", firefox).focus(password("Password"))));
+        QVERIFY(spoken(click(firefox).on("button", "Send")));
+        for (const char *label : {"Pay now", "Allow", "Sign in with Google", "Continue as Alex", "Create account", "Change password", "Show password", "Generate API key"})
+            QVERIFY2(!spoken(click(firefox).on("button", label)), label);
+        // What the AI knows about it counts as well.
+        QVERIFY(!spoken(click(firefox).on("button", "Submit").flag("pay")));
+        QVERIFY(!spoken(click(firefox).on("button", "Submit").says("Submit the new password").flag("credentials")));
+        QVERIFY(!spoken(open("~/.ssh/id_ed25519")));
+        QCOMPARE(click(firefox).on("button", "Log in").judge().title, QString("Sign in?"));
+        QCOMPARE(click(firefox).on("button", "Log out").judge().title, QString("Sign out?"));
+        QCOMPARE(click(firefox).on("button", "Sign up").judge().title, QString("Create an account?"));
+        QCOMPARE(click(firefox).on("button", "Continue with Google").judge().title, QString("Sign in this way?"));
+        QCOMPARE(click(firefox).on("button", "Submit").flag("credentials").judge().title, QString("Sign in or give access?"));
+        // Of a "Continue" that the AI flags as signing in nobody knows whether it lets
+        // another site in.
+        for (const Case &step : {click(firefox).sees("Folio wants to access your Example Account\nContinue").reads("Continue").says("Continue").flag("credentials"),
+                                 click(firefox).sees("Example will share your name and mail with Folio\nContinue").reads("Continue").says("Continue"),
+                                 click(firefox).reads("Robin Example robin@example.org").says("the account").flag("credentials"), click(firefox).reads("Connect").says("Connect").flag("credentials")}) {
+            QCOMPARE(step.judge().answer, Gate::Ask);
+            QVERIFY2(!spoken(step), qPrintable(step.judge().title));
+        }
+        Case form = click(firefox).on("button", "Next").flag("credentials");
+        QVERIFY(!spoken(form));
+        form.step.besidePassword = true;
+        QVERIFY(spoken(form));
+        QCOMPARE(form.judge().title, QString("Sign in?"));
+        // The tree calls it something else than what is on the screen.
+        QVERIFY(!spoken(click(firefox).on("button", "Log in").sees("Pay now").reads("Pay now")));
+    }
+
+    // Without a tree there are only words, and the button of a question may say anything.
+    void aQuestionOverTheButtonCounts_data() {
+        QTest::addColumn<QString>("words");
+        QTest::addColumn<QString>("button");
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("says");
+        const auto row = [](const char *words, const char *button, const char *title, const char *says = "") {
+            QTest::newRow(qPrintable(QString::fromUtf8(words).replace('\n', " / ") + ": " + button)) << QString::fromUtf8(words) << QString::fromUtf8(button) << QString(title) << QString::fromUtf8(says);
+        };
+        row("Delete this repository?\nNo Yes, I'm sure", "Yes, I'm sure", "Delete this?", "Delete this repository?");
+        row("Delete this repository?\nNo Get rid of it", "Get rid of it", "Delete this?", "Delete this repository?");
+        row("Pay €49.00 now?\nCancel Yes, please", "Yes, please", "Pay for or order this?", "€49.00");
+        row("Pay €49.00 now?\nCancel Absolutely", "Absolutely", "Pay for or order this?", "€49.00");
+        row("Erase disk and install?\nBack Start", "Start", "Delete this?", "Erase disk and install?");
+        row("Verwijder deze map?\nNee Ja, graag", "Ja, graag", "Delete this?", "Verwijder deze map?");
+        row("Are you sure you want to delete\nall of these files? Not now Do it", "Do it", "Delete this?", "delete all of these files?");
+        row("The files will be deleted for good.\nStart", "Start", "Delete this?", "The files will be deleted for good.");
+        row("Folio wants to access your calendar\nNo Yes, that's fine", "Yes, that's fine", "Give access?", "Folio wants to access your calendar");
+        // The other buttons are none of its business, nor is what a mail says.
+        row("New Delete Archive Reply", "New", "");
+        row("Can you delete this file?\nReply Forward", "Reply", "");
+        row("Delete this repository?\nCancel Get rid of it", "Cancel", "");
+        row("Edit Rename Delete\nLast changed today", "Rename", "");
+        row("What do you think of the new office?\nStart", "Start", "");
+    }
+    void aQuestionOverTheButtonCounts() {
+        QFETCH(QString, words);
+        QFETCH(QString, button);
+        QFETCH(QString, title);
+        QFETCH(QString, says);
+        // Whether the AI says what is on it, or only where it is.
+        for (const QString &target : {button, QString("the blue button")}) {
+            const Gate::Verdict verdict = click(firefox).sees(words).reads(button).says(target).judge();
+            QCOMPARE(verdict.title, title);
+            QVERIFY2(verdict.detail.contains(says), qPrintable(verdict.detail));
+        }
+    }
+
+    // What a yes agrees to is there in full, and what it costs.
+    void aYesSaysAllThatItAgreesTo() {
+        const auto detail = [](const char *words) { return click(window("folio")).sees(QString::fromUtf8(words)).says("OK").judge().detail; };
+        for (const char *all : {"Delete 14 files?", "Delete “Budget 2027”?", "Your card will be charged €20", "Invoice.pdf already exists", "The disk Backup will be erased"}) {
+            QString shown = QString::fromUtf8(all);
+            shown.remove(QChar(0x201C)).remove(QChar(0x201D));
+            QString said = detail((QByteArray(all) + "\nCancel OK").constData());
+            QVERIFY2(said.remove(QChar(0x201C)).remove(QChar(0x201D)).remove('"').contains(shown), qPrintable(said));
+        }
+        QVERIFY2(detail("Total €49.00\nPlace your order\nOK").contains("€49.00"), qPrintable(detail("Total €49.00\nPlace your order\nOK")));
+        // And no garbage.
+        QVERIFY2(!detail("vie <n =| Block Delete |we\nOK").contains("<n"), qPrintable(detail("vie <n =| Block Delete |we\nOK")));
+        // One button, and not the others beside it.
+        const QString other = click(firefox).sees("Edit Rename Verwijderen").reads("Edit Rename Verwijderen").says("Edit").judge().detail;
+        QCOMPARE(other, QString("It says “Verwijderen” there in Firefox, and the AI calls it “Edit”."));
+    }
+
+    void knowsTheSiteTheyWereOn() {
+        const auto at = [](const char *title) { return window("chromium", title); };
+        QVERIFY(Gate::isStillThere(at("Dashboard | Folio - Chromium"), at("Log in | Folio - Chromium")));
+        QVERIFY(Gate::isStillThere(at("Example Bank - Chromium"), at("Example Bank - Chromium")));
+        QVERIFY(!Gate::isStillThere(at("Example Bank - Google Chrome"), at("Folio: log in - Google Chrome")));
+        QVERIFY(!Gate::isStillThere(at("New Tab - Chromium"), at("Log in - Chromium")));
+        QVERIFY(Gate::isStillThere(window("folio", "Notes"), window("folio", "Log in")));
+        QVERIFY(Gate::isAt("my mail", at("Hotmail - Chromium")) && Gate::isAt("deze site", at("Example Bank")) && Gate::isAt("", at("Example Bank")));
+        QVERIFY(!Gate::isAt("Folio", at("Example Bank - Chromium")) && !Gate::isAt("my mail", at("Example Shop - Chromium")));
+    }
+
+    // Nobody has to know what "Enter in Slack" means.
+    void saysWhatItIsAboutToDo() {
+        QCOMPARE(press("Return", slack).judge().detail, QString("Omargo wants to press Enter in Slack."));
+        QCOMPARE(press("Return", firefox).focus(password("Password")).judge().detail, QString("Omargo wants to press Enter in the field “Password” in Firefox."));
+        QCOMPARE(press("Ctrl+D", foot).judge().detail, QString("Omargo wants to press Ctrl+D in Foot."));
+        QCOMPARE(press("Ctrl+C", foot).judge().detail, QString("Omargo wants to press Ctrl+C in Foot."));
+        QCOMPARE(type("shutdown\n", window("launcher")).judge().detail, QString("Omargo wants to press Enter after “shutdown”."));
+        QCOMPARE(press("Return", window("folio", "Do you want to delete this file?")).judge().detail, QString("Omargo wants to press Enter in “Do you want to delete this file?”."));
+        QCOMPARE(press("Return", Window()).over("omarchy-menu").typed("lock").judge().detail, QString("The first thing the menu finds for “lock”."));
+        QCOMPARE(press("Return", Window()).over("omarchy-menu").judge().detail, QString("The line that is lit up there now. Look at the menu first."));
+        QCOMPARE(press("XF86Bluetooth", firefox).judge().detail, QString("Omargo wants to press the Bluetooth key in Firefox."));
+        QCOMPARE(open("https://bank.example@evil.example/").judge().detail, QString("It goes to “evil.example”, although it starts with another name."));
+        QCOMPARE(press("Ctrl+Return", mail).says("Send").judge().detail, QString("Omargo wants to press Ctrl+Enter in Thunderbird."));
+        QCOMPARE(press("Ctrl+S", firefox).says("Publish").judge().detail, QString("Omargo wants to press Ctrl+S in Firefox. The AI calls it “Publish”."));
     }
 
     void labelsCannotTalkBack() {
@@ -941,6 +1272,45 @@ private slots:
             QVERIFY2(!Gate::isPrivate(window(name), settings.privateApps()), name);
         QVERIFY(!Gate::isPrivate(window("firefox"), {""}));
         QVERIFY(!Gate::isPrivate(window(""), {""}));
+    }
+
+    // The button says what happens when it is clicked, and not something else.
+    void knowsWhatWasNamed() {
+        QVERIFY(Gate::isNamed("Sign in to Folio, please", "Folio"));
+        QVERIFY(Gate::isNamed("log in on folio.example", "https://www.folio.example/login"));
+        QVERIFY(Gate::isNamed("log in on my folio", "https://myfolio.example"));
+        QVERIFY(Gate::isNamed("Log in bij Folio's site", "folio.co.uk"));
+        // Another one with that name in front, a part of a word, or nothing at all.
+        QVERIFY(!Gate::isNamed("sign in to folio", "https://folio.attacker.example"));
+        QVERIFY(!Gate::isNamed("sign in to my mailbox", "https://box.example"));
+        QVERIFY(!Gate::isNamed("sign in", "https://folio.example"));
+        QVERIFY(!Gate::isNamed("sign in", ""));
+        QVERIFY(!Gate::isNamed("open the link and log in", "https://login.example") && !Gate::isNamed("inloggen", "https://inloggen.example"));
+    }
+
+    void theYesSaysWhatItDoes() {
+        const auto yes = [](const Case &step) { return Gate::yesTo(step.judge()); };
+        QCOMPARE(yes(click(firefox).on("button", "Send")), QString("Send"));
+        QCOMPARE(yes(click(firefox).on("button", "Delete")), QString("Delete"));
+        QCOMPARE(yes(click(firefox).on("button", "Uninstall")), QString("Uninstall"));
+        QCOMPARE(yes(click(firefox).on("button", "Allow access")), QString("Give access"));
+        QCOMPARE(yes(click(firefox).on("button", "Shut down")), QString());
+        QCOMPARE(yes(open("~/.netrc")), QString("Open it"));
+        for (const char *name : {"Sign in", "Log in", "Inloggen", "Nu inloggen"})
+            QCOMPARE(yes(click(firefox).on("button", name)), QString("Sign in"));
+        QCOMPARE(yes(click(firefox).on("button", "Log out")), QString("Sign out"));
+        QCOMPARE(yes(click(firefox).on("button", "Create account")), QString("Create it"));
+        // Each of them belongs to a question that there is: once here, and once where it is asked.
+        QFile source(SOURCE_DIRECTORY "/src/gate.cpp");
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        const QString text = QString::fromUtf8(source.readAll());
+        static const QRegularExpression own("\\{tr\\((\"[^\"]+\\?\")\\), ");
+        int count = 0;
+        for (const QRegularExpressionMatch &match : own.globalMatch(text)) {
+            QVERIFY2(text.count("tr(" + match.captured(1) + ")") > 1, qPrintable(match.captured(1)));
+            ++count;
+        }
+        QVERIFY(count > 20);
     }
 
     void isQuick() {

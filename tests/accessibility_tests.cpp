@@ -5,6 +5,7 @@
 #include <QDBusObjectPath>
 #include <QDBusVariant>
 #include <QDBusVirtualObject>
+#include <QElapsedTimer>
 #include <QLocalServer>
 #include <QMap>
 #include <QMutex>
@@ -70,14 +71,14 @@ const QDBusArgument &operator>>(const QDBusArgument &argument, CacheItem &item) 
 
 namespace {
 
-constexpr quint64 active = 1ull << 1, checked = 1ull << 4, editable = 1ull << 7, expandable = 1ull << 9, expanded = 1ull << 10,
+constexpr quint64 active = 1ull << 1, checked = 1ull << 4, editable = 1ull << 7, multiLine = 1ull << 17, expandable = 1ull << 9, expanded = 1ull << 10,
                   focusable = 1ull << 11, focused = 1ull << 12, selected = 1ull << 23, sensitive = 1ull << 24,
                   showing = 1ull << 25, visible = 1ull << 30;
 constexpr quint64 usual = sensitive | showing | visible;
 
 enum { CheckBox = 7, ColumnHeader = 10, ComboBox = 11, Dialog = 16, Frame = 23, Label = 29, List = 31, ListItem = 32, Menu = 33, MenuItem = 35,
-       PageTab = 37, Panel = 39, Password = 40, Button = 43, ScrollPane = 49, Slider = 51, Table = 55, TableCell = 56, Text = 61,
-       Entry = 79, Heading = 83, Section = 85, Link = 88, TableRow = 90, DocumentWeb = 95, Static = 116 };
+       PageTab = 37, Panel = 39, Password = 40, PopupMenu = 41, Button = 43, ScrollPane = 49, Slider = 51, SpinButton = 52, Table = 55, TableCell = 56, Text = 61,
+       Entry = 79, Heading = 83, Section = 85, Link = 88, TableRow = 90, DocumentSpreadsheet = 92, DocumentWeb = 95, Static = 116 };
 
 struct Object {
     int role = Panel;
@@ -207,8 +208,46 @@ public:
     QHash<QString, QList<Pointer>> embedded;
     // What GetAccessibleAtPoint says, in turn; the last one stays.
     QStringList hits;
+    // How far off an object is on the screen from where it is in its window.
+    QHash<QString, QPoint> onScreen;
+    // A page that scrolls: all in it moves, and what leaves its box doesn't show.
+    // It takes this long to get there, and says where things were until then.
+    QString page;
+    int glides = 0;
+    // Has every element say what lies on top of it, instead of the above.
+    bool looksItself = false;
 
 private:
+    void moveTo(int way) {
+        std::function<void(const QString &)> move = [&](const QString &path) {
+            Object &object = objects[path];
+            object.box.translate(0, way);
+            object.states = objects[page].box.intersects(object.box) ? object.states | showing : object.states & ~showing;
+            for (const QString &child : std::as_const(object.children))
+                move(child);
+        };
+        for (const QString &child : std::as_const(objects[page].children))
+            if (!objects[child].name.startsWith("Fixed"))
+                move(child);
+    }
+    void scroll(int way) {
+        if (glides > 0) {
+            m_way = way;
+            m_since.start();
+        } else {
+            moveTo(way);
+        }
+    }
+    QString under(const QString &path, const QPoint &point) const {
+        const QStringList children = objects[path].children;
+        for (auto child = children.crbegin(); child != children.crend(); ++child)
+            if ((objects[*child].states & showing) && objects[*child].box.contains(point))
+                return under(*child, point);
+        return path;
+    }
+    int m_way = 0;
+    QElapsedTimer m_since;
+
     static constexpr int rowHeight = 20;
 
     QVariant pointer(const QString &path) const {
@@ -225,6 +264,8 @@ private:
 
     QVariant answer(const QDBusMessage &message, const QString &question) {
         QString path = message.path();
+        if (m_way != 0 && m_since.elapsed() >= glides)
+            moveTo(std::exchange(m_way, 0));
         if (path == "/org/a11y/atspi/cache")
             return hasCache ? cache() : QVariant();
         Object object;
@@ -244,13 +285,28 @@ private:
         if (question == "GetState")
             return QVariant::fromValue(words(object.states));
         if (question == "GetExtents")
-            return object.box;
+            return object.box.translated(message.arguments().value(0).toUInt() == 0 ? onScreen.value(path) : QPoint());
         if (question == "GetAttributes")
             return QVariant::fromValue(object.attributes);
         if (question == "GetText")
             return object.text.isNull() ? QVariant() : object.text.mid(0, message.arguments().value(1).toInt());
         if (question == "GetChildAtIndex")
-            return pointer(object.rows ? QString("%1/row/%2").arg(path).arg(message.arguments().value(0).toInt()) : QString());
+            return pointer(object.rows ? QString("%1/row/%2").arg(path).arg(message.arguments().value(0).toInt())
+                                       : object.children.value(message.arguments().value(0).toInt()));
+        if (question == "ScrollToPoint" && !page.isEmpty()) {
+            scroll(message.arguments().value(2).toInt() - object.box.y());
+            return true;
+        }
+        if (question == "GrabFocus" && (object.states & focusable)) {
+            for (Object &other : objects)
+                other.states &= ~focused;
+            objects[path].states |= focused;
+            if (!page.isEmpty() && !objects[page].box.intersects(object.box))
+                scroll(objects[page].box.center().y() - object.box.y());
+            return true;
+        }
+        if (question == "GetAccessibleAtPoint" && looksItself)
+            return pointer(under(path, QPoint(message.arguments().value(0).toInt(), message.arguments().value(1).toInt())));
         if (question == "GetAccessibleAtPoint")
             return hits.isEmpty() ? QVariant() : pointer(hits.size() > 1 ? hits.takeFirst() : hits.constFirst());
         if (question == "GetChildren") {
@@ -310,6 +366,11 @@ public:
         return true;
     }
 
+    bool isOn() {
+        const QMutexLocker locker(&mutex);
+        return enabled;
+    }
+
     QMutex mutex;
     QString address;
     bool enabled = false;
@@ -350,16 +411,19 @@ private slots:
     void cleanupTestCase();
 
     void readsWhatIsOnShow();
+    void numbersKeepTheirDigits();
     void keepsPasswordsToItself();
     void knowsAPasswordInEveryLanguage();
     void readsNoFieldThatWontSayWhatItIs_data();
     void readsNoFieldThatWontSayWhatItIs();
     void readsWhatOnlyLooksLikeAPassword();
     void saysWhenItLeftSomethingOut();
+    void tellsWhereAListGoesOn();
     void skipsWhatIsHidden();
     void dropsRepeats();
     void namesRowsByTheirContents();
     void readsALongListByItsVisiblePart();
+    void takesASheetAsOne();
     void screensAContainerWithManyChildren();
     void usesACacheWhenThereIsOne();
     void asksAnotherProgramAboutItsOwnPart();
@@ -379,6 +443,17 @@ private slots:
     void looksAtAPoint();
     void looksAgainWhenTheAnswerWasAGuess();
     void looksUnderAPointWithoutAHitTest();
+    void knowsAMenuBesideTheWindow();
+    void knowsAMenuThatIsAWindow();
+    void tellsWhatIsOutOfView();
+    void bringsIntoView_data();
+    void bringsIntoView();
+    void givesTheKeyboard();
+    void knowsWhatLiesOverIt();
+    void placesACheckboxThePageDraws();
+    void tellsWhatADropdownHasToPickFrom();
+    void addsTheRoomInADialog();
+    void readsOnlyNames();
     void switchesAccessibilityOn_data();
     void switchesAccessibilityOn();
     void saysWhenTheBusIsBroken_data();
@@ -387,6 +462,22 @@ private slots:
     void forgetsPlacesAfterARepair();
 
 private:
+    // A page of 500 high in the window, with more below, and what is asked in it.
+    void openPage() {
+        m_page = m_app->add(m_frame, {DocumentWeb, "Sign up", QRect(0, 100, 800, 500)});
+        const quint64 out = (usual & ~showing) | focusable | editable;
+        m_name = m_app->add(m_page, {Entry, "Name", QRect(100, 200, 300, 30), usual | focusable | editable, {}, "Ada"});
+        m_app->add(m_page, {Static, "The part below is about your visit.", QRect(100, 700, 400, 20), usual & ~showing});
+        m_plate = m_app->add(m_page, {Entry, "Licence plate", QRect(100, 1200, 300, 30), out, {}, "AB-123"});
+        m_app->add(m_page, {Entry, "Password", QRect(100, 1300, 300, 30), out, {}, "hunter2"});
+        m_gift = m_app->add(m_page, {CheckBox, "Gift wrap", QRect(100, 1400, 14, 14), out & ~editable});
+        m_app->run([&] {
+            m_app->page = m_page;
+            m_app->looksItself = true;
+        });
+    }
+    QString m_page, m_name, m_plate, m_gift;
+
     Element named(const QList<Element> &elements, const QString &name) const {
         for (const Element &element : elements)
             if (element.name == name)
@@ -479,6 +570,7 @@ void AccessibilityTests::readsWhatIsOnShow() {
     Object entry{Entry, "Search", QRect(10, 10, 300, 30), usual | editable | focusable | focused};
     entry.text = "tulip\n  bulbs";
     m_app->add(box, entry);
+    m_app->add(box, {Entry, "Remarks", QRect(10, 440, 300, 90), usual | editable | focusable | multiLine});
     Object slider{Slider, "Depth", QRect(10, 300, 200, 20)};
     slider.value = 12.5;
     m_app->add(box, slider);
@@ -492,12 +584,13 @@ void AccessibilityTests::readsWhatIsOnShow() {
     QCOMPARE(result.note, QString());
     QVERIFY(!result.broken);
     QCOMPARE(names(result.elements), QStringList({"Search", "Beds", "Prune", "Water", "Sunny", "Depth", "This week",
-                                                  "Rain is expected on Friday", "All seeds"}));
+                                                  "Rain is expected on Friday", "Remarks", "All seeds"}));
     for (qsizetype i = 0; i < result.elements.size(); ++i)
         QCOMPARE(result.elements[i].id, int(i) + 1);
 
     const Element search = result.elements[0];
     QCOMPARE(search.role, QString("text field"));
+    QCOMPARE(result.elements[8].role, QString("text area"));
     QCOMPARE(search.value, QString("tulip bulbs"));
     QCOMPARE(search.box, QRect(110, 60, 300, 30));
     QVERIFY(search.editable && search.focused && search.enabled && !search.password);
@@ -514,8 +607,25 @@ void AccessibilityTests::readsWhatIsOnShow() {
     QCOMPARE(result.elements[5].value, QString("12.5"));
     QCOMPARE(result.elements[6].role, QString("heading"));
     QCOMPARE(result.elements[7].role, QString("text"));
-    QCOMPARE(result.elements[8].role, QString("link"));
-    QCOMPARE(result.elements[8].box, QRect(860, 550, 40, 20));
+    QCOMPARE(result.elements[9].role, QString("link"));
+    QCOMPARE(result.elements[9].box, QRect(860, 550, 40, 20));
+}
+
+// Browsers pass these on in half the precision.
+void AccessibilityTests::numbersKeepTheirDigits() {
+    const QString box = m_app->add(m_frame, {Panel, {}, QRect(0, 0, 800, 600)});
+    const QList<QPair<double, QString>> all{{double(19.99f), "19.99"}, {19.99, "19.99"}, {1234567, "1234567"}, {double(12345.67f), "12345.67"}, {12345.67, "12345.67"},
+                                            {0, "0"}, {-5, "-5"}, {0.5, "0.5"}, {double(123456789.f), "123456792"}, {123456789, "123456789"}};
+    int y = 0;
+    for (const auto &[number, digits] : all) {
+        Object field{SpinButton, "Amount", QRect(10, y += 40, 200, 20)};
+        field.value = number;
+        m_app->add(box, field);
+    }
+    const auto result = m_reader->read(m_window);
+    QCOMPARE(result.elements.size(), all.size());
+    for (qsizetype i = 0; i < all.size(); ++i)
+        QCOMPARE(result.elements[i].value, all[i].second);
 }
 
 void AccessibilityTests::keepsPasswordsToItself() {
@@ -618,10 +728,46 @@ void AccessibilityTests::saysWhenItLeftSomethingOut() {
         m_app->add(page, {Button, "Far away", QRect(10, 5000 + i * 30, 80, 24)});
     const auto all = m_reader->read(m_window, 2000);
     QCOMPARE(names(all.elements), QStringList{"Send"});
-    QVERIFY(all.complete);
+    QVERIFY(all.complete && !all.many && !all.slow);
     for (int i = 0; i < 20; ++i)
         m_app->add(page, {Button, "Send", QRect(10, 100, 80, 30)});
-    QVERIFY(!m_reader->read(m_window, 2000).complete);
+    const auto some = m_reader->read(m_window, 2000);
+    QVERIFY(!some.complete && some.many && !some.slow);
+    m_app->run([this] { m_app->delay = 60; });
+    const auto late = m_reader->read(m_window, 200);
+    QVERIFY(!late.complete && late.slow);
+}
+
+void AccessibilityTests::tellsWhereAListGoesOn() {
+    const auto last = [this] {
+        QStringList found;
+        for (const Element &element : m_reader->read(m_window, 2000).elements)
+            if (element.lastOnShow)
+                found << element.name;
+        return found;
+    };
+    const QString pane = m_app->add(m_frame, {ScrollPane, {}, QRect(0, 100, 400, 100)});
+    const QString list = m_app->add(pane, {List, {}, QRect(0, 100, 400, 300)});
+    QStringList rows;
+    for (int i = 0; i < 4; ++i)
+        rows << m_app->add(list, {ListItem, QString("Bed %1").arg(i + 1), QRect(0, 100 + i * 24, 400, 24)});
+    QCOMPARE(last(), QStringList());
+    rows << m_app->add(list, {ListItem, "Bed 5", QRect(0, 210, 400, 24)});
+    QCOMPARE(last(), QStringList{"Bed 4"});
+    // Also when the app says itself that it doesn't show.
+    m_app->change(rows.last(), [](Object &object) { object.states &= ~showing; });
+    QCOMPARE(last(), QStringList{"Bed 4"});
+    // At the end of it there is no more.
+    for (const QString &row : std::as_const(rows))
+        m_app->change(row, [](Object &object) { object.box.translate(0, -34); });
+    QCOMPARE(last(), QStringList());
+
+    Object longOne{List, {}, QRect(400, 100, 400, 200)};
+    longOne.rows = 5000;
+    const QString path = m_app->add(m_frame, longOne);
+    QCOMPARE(last(), QStringList{"Row 10"});
+    m_app->change(path, [](Object &object) { object.scrolledTo = 4990; });
+    QCOMPARE(last(), QStringList());
 }
 
 void AccessibilityTests::skipsWhatIsHidden() {
@@ -716,6 +862,24 @@ void AccessibilityTests::readsALongListByItsVisiblePart() {
     const auto end = m_reader->read(m_window, 2000).elements;
     QCOMPARE(end.size(), 5);
     QCOMPARE(end.last().name, QString("Row 200000"));
+}
+
+void AccessibilityTests::takesASheetAsOne() {
+    const QString file = m_app->add(m_frame, {DocumentSpreadsheet, "costs.ods", QRect(0, 100, 800, 500)});
+    Object sheet{Table, "Sheet Costs", QRect(0, 100, 800, 500)};
+    sheet.rows = 2147483647;
+    sheet.states |= focused;
+    const QString path = m_app->add(file, sheet);
+    const auto elements = m_reader->read(m_window, 2000).elements;
+    QCOMPARE(elements.size(), 1);
+    QVERIFY(elements[0].isSheet() && elements[0].focused && elements[0].editable);
+    QCOMPARE(elements[0].name, QString("Sheet Costs"));
+    // None of its two billion cells was asked anything.
+    QCOMPARE(m_app->asked("GetChildAtIndex", path), 0);
+    QVERIFY(m_reader->again(elements, m_window).value(0).isSheet());
+    // A table on a page is still what is in it.
+    m_app->change(file, [](Object &object) { object.role = DocumentWeb; });
+    QVERIFY(m_reader->read(m_window, 2000).elements.isEmpty() || !m_reader->read(m_window, 2000).elements[0].isSheet());
 }
 
 void AccessibilityTests::screensAContainerWithManyChildren() {
@@ -1112,12 +1276,16 @@ void AccessibilityTests::looksUnderAPointWithoutAHitTest() {
 
 void AccessibilityTests::switchesAccessibilityOn_data() {
     QTest::addColumn<bool>("enabled");
-    QTest::newRow("off") << false;
-    QTest::newRow("on already") << true;
+    QTest::addColumn<bool>("early");
+    QTest::newRow("off") << false << false;
+    QTest::newRow("on already") << true << false;
+    // Before anything is read, for a browser that only asks when it opens.
+    QTest::newRow("said when Omargo starts") << false << true;
 }
 
 void AccessibilityTests::switchesAccessibilityOn() {
     QFETCH(bool, enabled);
+    QFETCH(bool, early);
     m_app->add(m_frame, {Button, "Water", QRect(10, 10, 80, 30)});
     FakeStatus status;
     status.address = m_address;
@@ -1131,6 +1299,10 @@ void AccessibilityTests::switchesAccessibilityOn() {
         bus.registerService("org.a11y.Bus");
     }, Qt::BlockingQueuedConnection);
 
+    if (early) {
+        Accessibility::announce();
+        QTRY_VERIFY(status.isOn());
+    }
     {
         // Without an address of its own it asks the session bus, which is ours.
         Accessibility reader;
@@ -1192,6 +1364,251 @@ void AccessibilityTests::saysWhenTheBusIsBroken() {
     QVERIFY(!reader.refresh(element, m_window).isValid());
     QVERIFY(!reader.at(QPoint(110, 60), m_window).isValid());
     QVERIFY2(timer.elapsed() < 150, qPrintable(QString::number(timer.elapsed())));
+}
+
+void AccessibilityTests::readsOnlyNames() {
+    openPage();
+    // More than fits in a list for the AI, and longer than it is told.
+    for (int i = 0; i < 200; ++i)
+        m_app->add(m_page, {Button, QString("Row %1").arg(i), QRect(100, 300, 100, 20)});
+    const QString sentence = QString("The export of all your pictures is on its way. ").repeated(6) + "Ready to download";
+    const QString last = m_app->add(m_page, {Static, sentence, QRect(100, 400, 400, 20)});
+    QVERIFY(!names(m_reader->read(m_window).elements).join('\n').contains("Ready to download"));
+    m_app->forgetQuestions();
+    const Accessibility::Result found = m_reader->names(m_window);
+    QVERIFY(found.complete);
+    QVERIFY(names(found.elements).contains("Row 199"));
+    QVERIFY(names(found.elements).join('\n').contains("Ready to download"));
+    // What is out of view hasn't come up, and what is in a field is nobody's business.
+    QVERIFY(!names(found.elements).contains("Licence plate"));
+    QCOMPARE(m_app->asked("GetText"), 0);
+    for (const Element &element : found.elements)
+        QVERIFY(element.value.isEmpty());
+    // What was read before can still be used.
+    const Element row = named(m_reader->read(m_window).elements, "Name");
+    m_reader->names(m_window);
+    QVERIFY(m_reader->refresh(row, m_window).isValid());
+    // It says nothing in time, or isn't there at all: that isn't the same as empty.
+    m_app->run([&] { m_app->answersLeft = 0; });
+    QElapsedTimer since;
+    since.start();
+    QVERIFY(!m_reader->names(m_window).complete);
+    QVERIFY(since.elapsed() < 600);
+    Window other = m_window;
+    other.pid = 1;
+    other.address = "0x99";
+    QVERIFY(!m_reader->names(other).complete);
+}
+
+// A menu at the edge of a window hangs out of it.
+void AccessibilityTests::knowsAMenuBesideTheWindow() {
+    m_app->add(m_frame, {Entry, "Search", QRect(0, 0, 800, 600), usual | editable | focusable});
+    const auto at = [this](int x, int y) { return m_reader->menuAt(QPoint(x, y) + m_window.geometry.topLeft(), m_window, 2000); };
+    QVERIFY(!at(900, 300));
+    const QString menu = m_app->add(m_frame, {PopupMenu, {}, QRect(700, 250, 300, 100)});
+    m_app->add(menu, {MenuItem, "Delete bed", QRect(700, 250, 300, 40)});
+    const std::optional<Element> item = at(900, 260);
+    QVERIFY(item && item->isValid());
+    QCOMPARE(item->role, QString("menu item"));
+    QCOMPARE(item->name, QString("Delete bed"));
+    QCOMPARE(item->box, QRect(800, 300, 300, 40));
+    // Something of the menu, but nobody knows what.
+    const std::optional<Element> nothing = at(900, 340);
+    QVERIFY(nothing && !nothing->isValid());
+    QVERIFY(!at(900, 500));
+}
+
+// Qt and GTK 3 have it as a window of its own, with a place that only means
+// something next to that of the other.
+void AccessibilityTests::knowsAMenuThatIsAWindow() {
+    m_app->add(m_frame, {Entry, "Search", QRect(0, 0, 800, 600), usual | editable | focusable});
+    const auto at = [this](int x, int y) { return m_reader->menuAt(QPoint(x, y) + m_window.geometry.topLeft(), m_window, 2000); };
+    const QString menu = m_app->add(root, {PopupMenu, {}, QRect(0, 0, 200, 80)});
+    m_app->add(menu, {MenuItem, "Copy", QRect(0, 0, 200, 40)});
+    m_app->add(menu, {MenuItem, "Delete", QRect(0, 40, 200, 40)});
+    // They seem to be at the same place, so where the menu is can't be told.
+    std::optional<Element> item = at(350, 210);
+    QVERIFY(item && !item->isValid());
+    m_app->run([&] {
+        m_app->onScreen[m_frame] = QPoint(40, 30);
+        m_app->onScreen[menu] = QPoint(340, 230);
+    });
+    item = at(350, 245);
+    QVERIFY(item && item->isValid());
+    QCOMPARE(item->name, QString("Delete"));
+    QCOMPARE(item->box, QRect(400, 290, 200, 40));
+    QCOMPARE(at(350, 210)->name, QString("Copy"));
+    QVERIFY(!at(100, 100));
+    // An app that is slow to say what is in it has one open all the same.
+    m_app->run([this] { m_app->delay = 40; });
+    item = m_reader->menuAt(QPoint(350, 245) + m_window.geometry.topLeft(), m_window, 260);
+    QVERIFY(item && !item->isValid());
+    m_app->run([this] { m_app->delay = 0; });
+    // One that is closed is still in the tree of some apps.
+    m_app->change(menu, [](Object &object) { object.states &= ~showing; });
+    QVERIFY(!at(350, 245));
+}
+
+void AccessibilityTests::tellsWhatIsOutOfView() {
+    openPage();
+    // What a page hides isn't out of view, and never told.
+    m_app->add(m_page, {Entry, "Hidden", QRect(100, 1250, 300, 30), sensitive | focusable | editable});
+    // Nor is what a program has off its window: only a web page scrolls to it.
+    m_app->add(m_frame, {Button, "Elsewhere", QRect(100, 1250, 300, 30), usual & ~showing});
+    QCOMPARE(m_reader->read(m_window).beyond.size(), 0);
+    const Accessibility::Result seen = m_reader->read(m_window, 250, 160, 60);
+    QCOMPARE(names(seen.elements), QStringList({"Name"}));
+    QCOMPARE(names(seen.beyond), QStringList({"The part below is about your visit.", "Licence plate", "Password", "Gift wrap"}));
+    QVERIFY(!seen.moreBeyond);
+    // Numbered on from what is in view, and with what it holds, but never a password.
+    QCOMPARE(seen.beyond[1].id, seen.elements.size() + 2);
+    QCOMPARE(seen.beyond[1].value, QString("AB-123"));
+    QVERIFY(seen.beyond[2].password && seen.beyond[2].value.isEmpty());
+    for (const Element &element : seen.beyond)
+        QVERIFY(!element.value.contains("hunter2"));
+    // The nearest come first when there are too many.
+    const Accessibility::Result some = m_reader->read(m_window, 250, 160, 2);
+    QCOMPARE(names(some.beyond), QStringList({"The part below is about your visit.", "Licence plate"}));
+    QVERIFY(some.moreBeyond);
+    // What a field holds can be read back where it is.
+    m_app->change(m_plate, [](Object &object) { object.text = "XY-9"; });
+    const QList<Element> now = m_reader->again({seen.beyond[1], seen.elements[0]}, m_window);
+    QCOMPARE(now.size(), 2);
+    QCOMPARE(now[0].value, QString("XY-9"));
+    QCOMPARE(now[0].id, seen.beyond[1].id);
+    QCOMPARE(now[1].value, QString("Ada"));
+    // To its end: a wrong last word passed for right as long as the beginning was.
+    const QString remark = QString(1900, 'x') + " and the end", much(5000, 'x');
+    m_app->change(m_plate, [&](Object &object) { object.text = remark; });
+    QCOMPARE(m_reader->again({seen.beyond[1]}, m_window)[0].contents(), remark);
+    m_app->change(m_plate, [&](Object &object) { object.text = object.name = remark.right(300); });
+    QCOMPARE(m_reader->again({seen.beyond[1]}, m_window)[0].contents(), remark.right(300));
+    m_app->change(m_plate, [&](Object &object) { object.text = object.name = remark.right(150); });
+    QCOMPARE(m_reader->again({seen.beyond[1]}, m_window)[0].contents(), remark.right(150));
+    m_app->change(m_plate, [&](Object &object) { object.text = much; });
+    QVERIFY(m_reader->again({seen.beyond[1]}, m_window)[0].contents().endsWith(QChar(0x2026)));
+    // What the AI gets of it stays as short as it was.
+    QCOMPARE(m_reader->read(m_window, 250, 160, 60).beyond[1].value.size(), 200);
+    m_app->forget(m_plate);
+    QVERIFY(!m_reader->again({seen.beyond[1]}, m_window)[0].isValid());
+}
+
+void AccessibilityTests::bringsIntoView_data() {
+    QTest::addColumn<int>("glides");
+    QTest::newRow("at once") << 0;
+    QTest::newRow("gliding") << 400;
+}
+void AccessibilityTests::bringsIntoView() {
+    QFETCH(int, glides);
+    openPage();
+    // Bars that stay where they are, over what scrolls under them.
+    m_app->add(m_page, {Panel, "Fixed on top", QRect(0, 100, 800, 80)});
+    m_app->add(m_page, {Panel, "Fixed below", QRect(0, 500, 800, 100)});
+    m_app->run([&] { m_app->glides = glides; });
+    const Element gift = named(m_reader->read(m_window, 250, 160, 60).beyond, "Gift wrap");
+    QVERIFY(gift.isValid());
+    const Element there = m_reader->bring(gift, m_window);
+    QVERIFY(there.isValid());
+    QCOMPARE(there.id, gift.id);
+    // In the middle of the window, by the global layout, and not where it was on the way.
+    QVERIFY2(qAbs(there.box.center().y() - (50 + 300)) <= 3, qPrintable(QString::number(there.box.center().y())));
+    // Something over all of it isn't scrolled away.
+    m_app->add(m_page, {Panel, "Fixed over all", QRect(0, 100, 800, 500)});
+    QVERIFY(!m_reader->bring(gift, m_window, 300).isValid());
+}
+
+void AccessibilityTests::givesTheKeyboard() {
+    openPage();
+    const Accessibility::Result seen = m_reader->read(m_window, 250, 160, 60);
+    const Element plate = named(seen.beyond, "Licence plate"), name = named(seen.elements, "Name");
+    m_app->run([&] { m_app->glides = 150; });
+    const Element there = m_reader->enter(plate, m_window);
+    QVERIFY(there.isValid() && there.focused);
+    QVERIFY(m_window.geometry.contains(there.box));
+    // It has the keyboard already, but was scrolled away since.
+    m_app->run([&] {
+        m_app->glides = 0;
+        m_app->objects[m_plate].box.moveTop(2000);
+        m_app->objects[m_plate].states &= ~showing;
+    });
+    QVERIFY(m_reader->enter(plate, m_window).isValid());
+    // An app that has no such thing, or says it did and didn't.
+    m_app->run([&] { m_app->refused["GrabFocus"] = "org.freedesktop.DBus.Error.NotSupported"; });
+    QVERIFY(!m_reader->enter(name, m_window, 200).isValid());
+    m_app->run([&] {
+        m_app->refused.clear();
+        m_app->objects[m_name].states &= ~(focusable | focused);
+    });
+    QVERIFY(!m_reader->enter(name, m_window, 200).isValid());
+}
+
+void AccessibilityTests::knowsWhatLiesOverIt() {
+    openPage();
+    const QString label = m_app->add(m_page, {Label, "", QRect(100, 300, 200, 24)});
+    m_app->add(label, {CheckBox, "News", QRect(100, 300, 24, 24), usual | focusable});
+    // The box a page draws itself lies over the real one, and belongs to it.
+    m_app->add(label, {Panel, "", QRect(100, 300, 24, 24)});
+    m_app->add(m_page, {Button, "Send", QRect(100, 400, 100, 30), usual | focusable});
+    const QList<Element> seen = m_reader->read(m_window).elements;
+    QVERIFY(!m_reader->over(named(seen, "News"), m_window));
+    QVERIFY(!m_reader->over(named(seen, "Send"), m_window));
+    const QString banner = m_app->add(m_page, {Section, "", QRect(0, 380, 800, 220)});
+    const QString accept = m_app->add(banner, {Button, "Accept all", QRect(80, 390, 200, 60), usual | focusable});
+    QVERIFY(!m_reader->over(named(seen, "News"), m_window));
+    QCOMPARE(m_reader->over(named(seen, "Send"), m_window), std::optional<QString>("Accept all"));
+    m_app->change(accept, [](Object &object) { object.states &= ~showing; });
+    QVERIFY(m_reader->over(named(seen, "Send"), m_window).has_value());
+    // Only a web page has things over each other that its tree doesn't tell of.
+    m_app->add(m_frame, {Button, "Menu", QRect(10, 10, 50, 30), usual | focusable});
+    m_app->add(m_frame, {Panel, "", QRect(0, 0, 100, 60)});
+    QVERIFY(!m_reader->over(named(m_reader->read(m_window).elements, "Menu"), m_window));
+}
+
+void AccessibilityTests::placesACheckboxThePageDraws() {
+    openPage();
+    const QString label = m_app->add(m_page, {Label, "", QRect(100, 300, 600, 24)});
+    m_app->add(label, {CheckBox, "I agree to the terms", QRect(104, 303, 1, 1), usual | focusable});
+    m_app->add(label, {Link, "terms", QRect(380, 300, 50, 24), usual | focusable});
+    const Element box = named(m_reader->read(m_window).elements, "I agree to the terms");
+    // At the start of its label, well clear of the link.
+    QCOMPARE(box.box, QRect(200, 350, 24, 24));
+    QCOMPARE(m_reader->refresh(box, m_window).box, box.box);
+    // One that is hidden for good has no label around it.
+    m_app->add(m_page, {CheckBox, "Trap", QRect(104, 403, 1, 1), usual | focusable});
+    QVERIFY(!named(m_reader->read(m_window).elements, "Trap").isValid());
+}
+
+void AccessibilityTests::tellsWhatADropdownHasToPickFrom() {
+    const QString size = m_app->add(m_frame, {ComboBox, "Size", QRect(100, 100, 200, 30), usual | focusable});
+    const QString list = m_app->add(size, {Menu, "", QRect(), sensitive});
+    m_app->add(list, {MenuItem, "Small", QRect(), sensitive});
+    m_app->add(list, {MenuItem, "Medium", QRect(), sensitive | selected});
+    // Qt has what is picked in a text inside it, and nothing of the rest.
+    const QString paper = m_app->add(m_frame, {ComboBox, "Paper", QRect(100, 200, 200, 30), usual | focusable});
+    m_app->add(paper, {Entry, "", QRect(100, 200, 180, 30), showing | visible, {}, "A4"});
+    const QList<Element> seen = m_reader->read(m_window).elements;
+    QCOMPARE(named(seen, "Size").choices, QStringList({"Small", "Medium"}));
+    QCOMPARE(named(seen, "Size").value, QString("Medium"));
+    QCOMPARE(named(seen, "Paper").value, QString("A4"));
+    QVERIFY(named(seen, "Paper").choices.isEmpty());
+}
+
+void AccessibilityTests::addsTheRoomInADialog() {
+    m_app->run([&] { m_app->toolkit = "GTK"; });
+    const auto cancelIn = [&](int role) {
+        m_app->change(m_frame, [&](Object &object) {
+            object.role = role;
+            object.children.clear();
+        });
+        const QString buttons = m_app->add(m_frame, {Panel, "", QRect(0, 520, 800, 80)});
+        m_app->add(buttons, {Button, "Cancel", QRect(0, 520, 370, 44)});
+        m_app->add(buttons, {Button, "OK", QRect(382, 520, 370, 44)});
+        m_reader = std::make_unique<Accessibility>(m_address);
+        return named(m_reader->read(m_window).elements, "Cancel").box.topLeft();
+    };
+    QCOMPARE(cancelIn(Dialog), QPoint(100 + 24, 50 + 520 + 18));
+    // Elsewhere so much room may as well be all on one side.
+    QCOMPARE(cancelIn(Frame), QPoint(100, 50 + 520));
 }
 
 void AccessibilityTests::repairs() {

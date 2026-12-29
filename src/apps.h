@@ -15,6 +15,7 @@ struct App {
     QString genericName;
     QStringList keywords;
     QString windowClass; // StartupWMClass, or the id without .desktop.
+    bool terminal = false; // Runs in one, or is one.
     bool isValid() const { return !id.isEmpty(); }
 };
 
@@ -47,6 +48,13 @@ public:
     static QString path(const QString &target);
     // Written as an address, a file or a folder, rather than as an app's name.
     static bool isPlace(const QString &target);
+    // Files and folders of the user that go by this name, without it having to be
+    // whole: only the ones that fit best, the newest first. Hidden ones stay out,
+    // and it stops looking when that takes too long.
+    static QStringList called(const QString &name, const QStringList &folders);
+    // Documents, Downloads and the like.
+    static QStringList ownFolders();
+    virtual QStringList filesCalled(const QString &name) const { return called(name, ownFolders()); }
     // The full address for "example.com" or "somebody@example.com", or an empty
     // one for anything else. The Gate judges what this says, so that it never
     // looks at something other than what open() opens.

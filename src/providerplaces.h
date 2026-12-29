@@ -9,6 +9,7 @@
 
 #include "chatgptlogin.h"
 #include "codexengine.h"
+#include "localprofile.h"
 #include "openrouterlogin.h"
 
 // Where Providers finds everything outside Omargo. A test puts its own servers
@@ -36,6 +37,11 @@ struct ProviderPlaces {
     ChatGptLogin::Places chatGpt;
     OpenRouterLogin::Places openRouterLogin;
     QString codex = "codex";
+    // How old may be what Omargo knows about the versions in Ollama when it gets
+    // ready for a request, in milliseconds. Right before the request it asks anyway.
+    int stale = 60000;
+    // How long it waits for Ollama to say that a model is still there, also in milliseconds.
+    int patience = 15000;
     std::function<void(QObject *context, std::function<void(bool installed, bool signedIn, const QString &plan)> done)>
         codexAccount;
     std::function<void(QObject *context, std::function<void(const QList<CodexEngine::Model> &models)> done)> codexModels;
@@ -52,12 +58,23 @@ struct ProviderPlaces {
         // The model takes sound. That follows from the model, and a list that
         // couldn't be read for once is no reason for another engine.
         bool hears = false;
+        // How a model on a local server is asked to work, as far as it can, and
+        // whether it may press at a place in the picture then.
+        LocalProfile profile;
+        bool points = true;
+        // Which version of the model there was by then. That isn't something the
+        // user wants: another one is no reason for another engine.
+        QString version = {};
 
-        bool operator==(const Recipe &other) const {
-            return provider == other.provider && address == other.address && model == other.model && key == other.key
-                && local == other.local && session == other.session && fast == other.fast;
-        }
+        bool operator==(const Recipe &other) const { return isSameModel(other) && profile == other.profile && points == other.points; }
         bool operator!=(const Recipe &other) const { return !(*this == other); }
+        // All that differs is how it is asked to work.
+        bool isSameModel(const Recipe &other) const { return isSameService(other) && model == other.model && fast == other.fast; }
+        // That, or which of its models answers and how fast.
+        bool isSameService(const Recipe &other) const {
+            return provider == other.provider && address == other.address && key == other.key && local == other.local
+                && session == other.session;
+        }
     };
     // Makes the engine, when it isn't the real one that is wanted.
     std::function<Engine *(const Recipe &recipe)> engine;

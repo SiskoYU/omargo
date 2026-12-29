@@ -46,6 +46,14 @@ bool ModelLists::canPress(const QJsonObject &ollamaShow) {
     return has(abilities, "vision") && has(abilities, "tools");
 }
 
+bool ModelLists::canAnswerDirectly(const QJsonObject &ollamaShow) {
+    if (!has(ollamaShow.value("capabilities"), "thinking"))
+        return false;
+    // Some have only degrees of it. An older Ollama doesn't say.
+    const QJsonValue values = ollamaShow.value("thinking").toObject().value("values");
+    return !values.isArray() || values.toArray().contains(QJsonValue(false));
+}
+
 QList<AiModel> ModelLists::lmStudio(const QJsonObject &answer) {
     QList<AiModel> models;
     for (const QJsonValue &value : answer.value("models").toArray()) {
@@ -90,7 +98,7 @@ QList<AiModel> ModelLists::llamaCpp(const QJsonObject &answer, const QJsonObject
         QString name = id.section('/', -1);
         if (name.endsWith(".gguf"))
             name.chop(5);
-        models << AiModel{id, name, {}, 0, status.isEmpty() || status.value("value").toString() == "loaded", {}, {}};
+        models << AiModel{id, name, {}, qint64(model.value("meta").toObject().value("size").toDouble()), status.isEmpty() || status.value("value").toString() == "loaded", {}, {}};
     }
     return models;
 }

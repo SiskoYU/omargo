@@ -43,6 +43,8 @@ Window window(const QString &address, const QString &appClass, const QString &ti
 
 // An action in one line, so that a table can say what it should be.
 QString shown(const Instant::Command &command) {
+    if (command.own == "setting")
+        return "set " + command.setting + (command.setting == "mark" ? "" : " " + command.value);
     if (!command.own.isEmpty())
         return "own " + command.own + (command.actions.isEmpty() ? "" : " and more");
     QStringList all;
@@ -404,6 +406,7 @@ private slots:
         row("open firefox", "open firefox.desktop");
         row("Open Firefox.", "open firefox.desktop");
         row("open firefox please", "open firefox.desktop");
+        row("Open the browser", "open com.example.Chrome.desktop");
         row("please open Firefox!", "open firefox.desktop");
         row("Can you open Firefox for me, please?", "open firefox.desktop");
         row("could you start firefox?", "open firefox.desktop");
@@ -549,6 +552,11 @@ private slots:
         QCOMPARE(pressed("open the omarchy menu, please"), QString("Omarchy menu"));
         QCOMPARE(pressed("focus on next window"), QString("Focus on next window"));
         QCOMPARE(pressed("open the yeller"), QString("Yeller"));
+        // What the introduction shows is done without an AI, as it says there.
+        const QVariantList examples = binds.introduction().value("examples").toList();
+        QCOMPARE(examples.size(), 2);
+        for (const QVariant &one : examples)
+            QCOMPARE(pressed(one.toMap().value("does").toString()), one.toMap().value("does").toString());
         // What Omargo does itself, and an app by that name, come first.
         QCOMPARE(pressed("close window"), QString("close 0x1"));
         QCOMPARE(pressed("open firefox"), QString("open firefox.desktop"));
@@ -666,12 +674,35 @@ private slots:
         add("No, don’t.", Word::No);
         add("Nee, dank je.", Word::No);
         add("Doe maar niet.", Word::No);
+        // Said more than once, or with something small around it.
+        add("Nee, nee, nee!", Word::No);
+        add("Nee hoor.", Word::No);
+        add("Stop, stop, stop!", Word::Stop);
+        add("Stop nou.", Word::Stop);
+        add("Nee, stop!", Word::Stop);
+        add("No, no, wait.", Word::Wait);
+        add("Dat is goed.", Word::Yes);
+        add("Akkoord", Word::Yes);
+        add("Wees stil.", Word::Quiet);
+        add("Wees even still.", Word::Quiet);
+        add("Hou even je mond", Word::Quiet);
+        add("Hou op met praten.", Word::Quiet);
+        add("That's enough, thanks", Word::None);
+        add("That’s enough.", Word::Quiet);
+        add("Genoeg", Word::Quiet);
         add("Oké.", Word::Filler);
         add("Thank you!", Word::Filler);
         // More than the word, so it is about something.
         add("Stop the music", Word::None);
         add("Stop de muziek even", Word::None);
         add("Yes, but not that one", Word::None);
+        add("Ja maar", Word::None);
+        add("Ja maar dan", Word::None);
+        add("Nou ja", Word::None);
+        add("Omargo, nou ja", Word::None);
+        add("Nee, die niet", Word::None);
+        add("Nee, ga door", Word::None);
+        add("Stil water", Word::None);
         add("Don't open it", Word::None);
         add("Wait for the download to finish", Word::None);
         add("Continue with the second page", Word::None);
@@ -684,6 +715,278 @@ private slots:
         QFETCH(QString, said);
         QFETCH(Instant::Word, word);
         QCOMPARE(Instant::word(said), word);
+    }
+
+    // It approves sending and deleting, so nothing else may be in the sentence.
+    void knowsANaturalYes_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<QString>("question");
+        QTest::addColumn<bool>("yes");
+        const auto add = [](const char *said, bool yes, const char *question = "Send this?") {
+            QTest::newRow(qPrintable(QString::fromUtf8(said) + " / " + question)) << QString::fromUtf8(said) << QString(question) << yes;
+        };
+        for (const char *said : {"Ja.", "Yes!", "Ja, verstuur maar.", "Ja, prima.", "Dat is goed.", "Akkoord.", "Ja, ga door.", "Yeah, go ahead.", "Yes, send it.", "Ja, doe dat maar.",
+                                 "Ja ja, doe maar!", "Oké, ja, stuur het maar.", "Omargo, ja graag.", "Yes, go ahead and send it, please.", "Ja, dat is prima hoor.", "Sure, that’s fine.", "Do it.",
+                                 "Ga door.", "Ja, doe maar, graag.", "Ja, verstuur 'm maar.", "Ja, versturen.", "Ja, dank je wel."})
+            add(said, true);
+        for (const char *said : {"Ja, maar", "Ja maar niet naar Jan", "Ja, verstuur maar niet.", "Yes, send it tomorrow", "Yes I told her", "Ja, verstuur het, maar...", "Ja, verstuur maar?", "Ja?",
+                                 "Yes, but do it", "Ja nee", "Nee, doe maar", "Ja, wacht", "Verstuur maar niet", "Oké", "Prima", "Ja, open het", "Yes, delete it", "Ja, verstuur het naar iedereen", "", "...",
+                                 "Ga door?", "Nou ja", "Omargo, nou ja", "Oh ja", "Oh ja, verstuur", "Well, yes", "Hé, ja", "That’s okay", "Ja maar nu", "Ja maar dan", "Ja, verstuur maar,", "Ja, dank je, nee"})
+            add(said, false);
+        add("Yes, delete it.", true, "Delete this?");
+        add("Ja, gooi maar weg.", true, "Move this to the trash?");
+        add("Yes, uninstall it.", true, "Uninstall this?");
+        // What is asked is the opposite.
+        add("Yes, install it.", false, "Uninstall this?");
+        add("Ja, stop maar.", false, "Stop what runs in the terminal?");
+        add("Ja, voer maar uit.", true, "Run this command?");
+        add("Yes, sign in.", true, "Sign in?");
+        add("Yes, log me in please.", true, "Sign in?");
+        add("Ja, log maar in.", true, "Sign in?");
+        add("Ja, inloggen.", true, "Sign in?");
+        add("Yes, sign out.", false, "Sign in?");
+        add("Yes, sign out.", true, "Sign out?");
+        add("Ja, log maar uit.", true, "Sign out?");
+        add("Yes, sign in with the other account", false, "Sign in?");
+        add("Ja, accepteer ze maar.", true, "Always accept cookies?");
+        for (const char *said : {"Ja, natuurlijk.", "Yes, of course.", "Ja, dat mag.", "Yes, go for it.", "Yes, I'm sure.", "Yes, send the email.", "Ja, verstuur de mail.", "Uh, ja.", "Um, yes.",
+                                 "Natuurlijk.", "Of course.", "Absolutely.", "Doe het maar.", "Just do it.", "Je mag het versturen.", "Okay, send it.", "Verstuur de mail maar.", "Ja klopt", "Ja, verstuur het bericht maar.", "Stuur maar.", "Prima, verstuur maar.", "Dat mag wel.",
+                                 "Zeker weten.", "Ja, ik weet het zeker.", "Bevestig.", "Jep."})
+            add(said, true);
+        add("I agree", true, "Agree to this?");
+        add("Yes, I agree", true, "Agree to this?");
+        add("Ik ga akkoord", true, "Agree to this?");
+        add("Yes, close all", true, "Close all windows?");
+        add("Ja, sla maar op", true, "Save this file?");
+        add("Close the window", true, "Close this window?");
+        add("Yes, delete the file", true, "Delete this?");
+        add("Yes, restart", true, "Restart or turn off?");
+        add("Gooi maar weg", true, "Delete this?");
+        add("Gooi het maar weg", true, "Delete this?");
+        add("Throw it away", true, "Delete this?");
+        add("Voer maar uit", true, "Run this command?");
+        add("Ja, pas het maar aan", true, "Change this setting?");
+    }
+    void knowsANaturalYes() {
+        QFETCH(QString, said);
+        QFETCH(QString, question);
+        QFETCH(bool, yes);
+        QCOMPARE(Instant::agrees(said, question), yes);
+    }
+
+    // What to do is said instead of yes, in the words on the button or in their own.
+    void sayingTheButtonIsAYes_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<bool>("yes");
+        for (const char *said : {"Nu inloggen", "inloggen", "Ja, inloggen", "klik op nu inloggen", "Klik maar op de knop nu inloggen", "Druk op inloggen, alsjeblieft", "Omargo, nu inloggen!", "yes, press nu inloggen", "je mag nu inloggen"})
+            QTest::newRow(said) << QString::fromUtf8(said) << true;
+        for (const char *said : {"niet inloggen", "nee, niet nu inloggen", "don't press inloggen", "inloggen?", "moet ik nu inloggen of straks", "inloggen met een ander account", "eerst inloggen bij de bank", "klik op", "nu", "druk op uitloggen", "ja maar", "op de knop"})
+            QTest::newRow(said) << QString::fromUtf8(said) << false;
+    }
+    void sayingTheButtonIsAYes() {
+        QFETCH(QString, said);
+        QFETCH(bool, yes);
+        QCOMPARE(Instant::agrees(said, "Sign in?", {"NU INLOGGEN", QString()}), yes);
+    }
+    void sayingWhatToDoIsAYes() {
+        for (const char *said : {"send it", "Send it now", "verstuur maar", "Verstuur het maar", "just send it", "stuur hem maar? ", "press send", "Okay, send it", "Oké, verstuur maar"})
+            QCOMPARE(Instant::agrees(said, "Send this message?"), !QByteArray(said).contains('?'));
+        for (const char *said : {"send it tomorrow", "send the other one", "don't send it", "verstuur het niet", "delete it", "send me that", "stuur het naar Anna"})
+            QVERIFY2(!Instant::agrees(said, "Send this message?"), said);
+        // The button is about something else.
+        QVERIFY(!Instant::agrees("Delete", "Send this message?", {"Send"}));
+        QVERIFY(Instant::agrees("versturen", "Go ahead with this?", {"Versturen"}));
+        QVERIFY(Instant::agrees("Klik op OK", "Go ahead with this?", {"OK"}) && !Instant::agrees("Okay.", "Go ahead with this?", {"Okay"}));
+    }
+
+    // With the microphone open these can be about anything.
+    void otherWordsAreNoYes_data() {
+        QTest::addColumn<QString>("question");
+        QTest::addColumn<QString>("button");
+        const auto rows = [](const char *question, const char *button, const QStringList &all) {
+            for (const QString &said : all)
+                QTest::newRow(qPrintable(said + " / " + question + ' ' + button)) << question << button;
+        };
+        rows("Send this?", "Send", {"And then send it.", "En dan versturen", "Maar dan versturen", "Stuur het aan", "Stuur die aan…", "Send it in…", "Stuur het naar", "Eerst versturen", "the send", "stuur", "Press cancel"});
+        rows("Delete this?", "Delete", {"Clear.", "Okay, clear.", "Clear, thanks.", "The trash.", "Then delete it", "press cancel", "Archive it", "the delete", "Dat wissen"});
+        rows("Publish this?", "Publish", {"De post.", "Die Post.", "The post…", "Dat deel…", "Het deel…", "Die plaats", "post", "deel"});
+        rows("Change this setting?", "", {"Dan pas.", "Nu pas.", "The change…", "That change…", "Change that"});
+        rows("Download or start this program?", "", {"The download…", "start", "Download"});
+        rows("Run this command?", "", {"And then run it", "the run"});
+        rows("Install this?", "", {"En dan installeren"});
+        rows("Drop this in the terminal?", "", {"Drop it.", "Just drop it.", "drop"});
+        rows("Click this?", "Check in", {"Check that.", "Check it", "Check dat even.", "check"});
+        rows("Click this?", "Vraag aan", {"De vraag…", "Vraag dat", "vraag"});
+        rows("Click this?", "Not now", {"Not that.", "Not this, please", "not"});
+        rows("Click this?", "Click here", {"Here.", "Hier, alsjeblieft."});
+        rows("Click this?", "Got it", {"Got that.", "got"});
+        rows("Click this?", "No", {"No", "nee"});
+        rows("Click this?", "Cancel", {"cancel", "stop"});
+        rows("Sign in?", "Log in", {"Log that", "Log dat even", "log"});
+        // Said to a child, to somebody at the door, or about the traffic.
+        rows("Delete this?", "Delete", {"Delete the folder", "Verwijder het bestand", "Gooi hem!", "Throw it!", "gooi", "Ja maar verwijderen", "Ja, gooi hem"});
+        rows("Run this command?", "Run it", {"Draai het.", "Draai hem even.", "Ja maar uitvoeren", "voer"});
+        rows("Send this?", "Send", {"Stuur ze weg.", "Ja, stuur ze weg", "Ja maar versturen", "Okay maar versturen", "Ja, stuur die aan", "Send the other mail", "Send the file", "Verstuur de link", "Dat mag niet", "Zeker niet", "Ja nu niet", "Fine, whatever", "Stuur het maar door", "Prima, tot morgen"});
+        rows("Close this window?", "Close it", {"Ja maar sluiten", "Ja, sluit maar aan", "Ja, sluit dat uit"});
+        rows("Change this setting?", "Change it", {"Ja, pas op!", "Ja, pas maar op", "Pas op", "Ja, pas."});
+        rows("Press Enter in the terminal?", "Press Enter", {"Ja, druk dat af", "druk", "enter"});
+    }
+    void otherWordsAreNoYes() {
+        QFETCH(QString, question);
+        QFETCH(QString, button);
+        const QString said = QString::fromUtf8(QTest::currentDataTag()).section(" / ", 0, 0);
+        QVERIFY(!Instant::agrees(said, question, {button}));
+    }
+    void knowsWhereToSignIn() {
+        const auto place = [](const char *said) { return Instant::signInPlace(QString::fromUtf8(said)); };
+        QCOMPARE(place("Log in to Folio"), QString("Folio"));
+        QCOMPARE(place("Log in to my mail and see whether Sam wrote"), QString("my mail"));
+        QCOMPARE(place("log in bij Folio"), QString("Folio"));
+        QCOMPARE(place("Log in op deze site, alles is al ingevuld"), QString("deze site"));
+        QCOMPARE(place("kun je bij de webshop inloggen?"), QString("de webshop"));
+        QCOMPARE(place("log bij de webshop in"), QString("de webshop"));
+        for (const char *said : {"Log in", "inloggen", "Sign in, please", "Log me in and read the first mail"})
+            QCOMPARE(place(said), QString());
+    }
+
+    void theWholeNameIsAYes() {
+        const auto yes = [](const char *said, const char *button, const char *question = "Click this?") { return Instant::agrees(said, question, {button}); };
+        QVERIFY(yes("Check in", "Check in") && yes("Click check in, please", "Check in") && yes("Vraag maar aan", "Vraag maar aan") && yes("Klik op vraag aan", "Vraag aan"));
+        QVERIFY(yes("Not now", "Not now") && yes("Click here", "Click here") && yes("Got it", "Got it") && yes("press the button got it", "Got it"));
+        QVERIFY(yes("Throw it away", "Throw it away", "Throw away what isn't saved?") && yes("Move it there", "Move it there", "Move this to the trash?"));
+        QVERIFY(yes("Press Enter", "Press Enter", "Press Enter in the terminal?") && yes("Yes, press Enter.", "Press Enter", "Press Enter in the terminal?") && yes("Okay, press Enter, please", "Press Enter", "Press Enter in the terminal?")
+                && yes("Ja, druk maar op enter", "Press Enter", "Press Enter in the terminal?") && yes("Okay, click here please", "Click here") && yes("yes, drop it", "Drop it there", "Drop this in the terminal?"));
+        for (const char *said : {"Post it", "Share it", "Deel het maar", "Plaats het", "publish it now"})
+            QVERIFY2(yes(said, "", "Publish or share or post this?"), said);
+        QVERIFY(yes("Clear it", "", "Clear this?") && yes("Run it", "", "Run this command?") && yes("stuur maar", "", "Send this?") && !yes("stuur", "", "Send this?") && yes("Stuur het maar", "", "Send this?"));
+    }
+
+    void knowsWhoWantsToBeSignedIn_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<int>("wish");
+        const auto rows = [](Instant::SignIn wish, const QStringList &all) {
+            for (const QString &said : all)
+                QTest::newRow(qPrintable(said)) << said << int(wish);
+        };
+        rows(Instant::SignIn::Asked, {"Log in", "Sign in.", "Please sign me in", "log in to example.com", "Can you log in for me?", "could you sign in to my account at Folio", "Omargo, log in",
+                                      "Go to example.com and sign in", "log into the webshop and open my orders", "Open the shop, then sign in and look for my last order", "I want to sign in",
+                                      "I'd like to log in to my mail", "I need to log in here", "Press the log in button", "click Sign in", "Just login please", "don't forget to log in",
+                                      "The password is filled in already, just sign in", "No, sign in with the other one", "Sign out and sign in again", "log in, don't open anything else",
+                                      "Log in", "log even in", "Log maar in.", "kun je inloggen?", "Kan je me even inloggen op example.nl", "wil je bij de webshop inloggen", "log voor me in",
+                                      "log bij de webwinkel in", "Log in op de site", "Ik wil inloggen", "ga naar example.nl en log in", "Nee, log dan in", "klik op inloggen", "druk op de inlogknop",
+                                      "meld me aan", "Meld je aan bij Folio", "niet vergeten in te loggen", "log hier in", "Melde dich an", "logge mich ein", "kannst du mich einloggen", "Connecte-toi", "inicia sesión"});
+        rows(Instant::SignIn::Denied, {"Don't sign in", "do not log in", "Open the shop but don't log in", "never sign in there", "Look around without signing in, so don't sign in", "you don't have to log in",
+                                       "No need to log in", "let me sign in first", "I'll log in myself", "I will sign in", "Log in. No, don't log in", "Don't go there and sign in",
+                                       "log niet in", "niet inloggen", "je hoeft niet in te loggen", "zonder in te loggen", "ik log zelf in", "laat mij inloggen", "ik ga even inloggen", "Meld je niet aan", "Nicht anmelden"});
+        rows(Instant::SignIn::Unsaid, {"", "Open the mail", "sign out", "log out", "log uit", "How do I log in?", "Where can I sign in", "did you sign in?", "What happens when I log in", "Should I log in here?",
+                                       "open the login page", "go to the sign in screen", "Is this the login form?", "What's my login", "my login is saved", "The login failed", "Read the login details", "search for log in with google",
+                                       "remind me to sign in", "Write a mail about how to log in", "Tell me before you sign in", "it asks me to log in", "The site wants me to sign in every time", "Open the page where I sign in",
+                                       "log the hours in the sheet", "log my miles in the spreadsheet", "sign the form in the mail", "sign in later", "go to login.example.com",
+                                       "Hoe log ik in?", "waar moet ik inloggen", "moet ik hier inloggen?", "heb je ingelogd?", "open de inlogpagina", "wat gebeurt er als ik inlog", "zoek op inloggen", "log uit bij de webshop",
+                                       "Wo kann ich mich anmelden", "Delete the message", "sign up for the newsletter", "create an account"});
+    }
+    void knowsWhoWantsToBeSignedIn() {
+        QFETCH(QString, said);
+        QFETCH(int, wish);
+        QCOMPARE(int(Instant::signIn(said)), wish);
+    }
+
+    void knowsACorrection() {
+        for (const char *said : {"Nee, niet die, de andere", "Omargo, nee, de andere", "Not that one", "Oh nee, de linker", "No, the second", "Wacht, eerst dit", "Stop de muziek", "Don’t send it"})
+            QVERIFY2(Instant::beginsWithNo(QString::fromUtf8(said)), said);
+        for (const char *said : {"And the second one as well", "Ja, die ook", "Omargo, en de volgende", "Nothing else", "Not bad", "Noteer dit", "Stopcontact"})
+            QVERIFY2(!Instant::beginsWithNo(QString::fromUtf8(said)), said);
+    }
+
+    void changesItsOwnSettings_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<QString>("what");
+        const auto all = [](const char *what, const QStringList &said) {
+            for (const QString &one : said)
+                QTest::newRow(qPrintable(one)) << one << what;
+        };
+        all("set answer_aloud on", {"voice mode on", "Turn on voice mode.", "turn voice mode on", "turn your voice on", "enable voice mode", "talk back again", "Talk back to me", "Start talking back, please",
+                                    "Can you talk back again?", "answer out loud", "voice mode aan", "Zet voice mode weer aan", "praat weer terug", "Praat maar weer", "je mag weer terugpraten", "stem aan", "Antwoord hardop"});
+        all("set answer_aloud off", {"voice mode off", "Turn voice mode off", "switch off voice mode", "stop talking back", "Stop talking back to me.", "Don't talk back anymore", "Don’t talk back any more",
+                                     "zet voice mode uit", "zet je stem uit", "Voice mode uit.", "praat niet meer terug", "praat niet meer", "niet meer terugpraten", "stem uit", "schakel voice mode uit", "Stop met terugpraten"});
+        all("set fast_mode on", {"fast mode on", "turn on fast mode", "use fast mode", "Zet fast mode aan", "zet de snelle modus aan", "Switch to fast mode"});
+        all("set fast_mode off", {"fast mode off", "turn fast mode off", "stop using fast mode", "fast mode uit", "zet de snelle modus uit"});
+        all("set debug_log on", {"debug log on", "turn on the debug log", "turn on your debug log", "zet het debug log aan", "zet je debuglog aan"});
+        all("set debug_log off", {"debug log off", "turn the debug log off", "debuglog uit"});
+        all("set mark", {"log that", "Can you log that?", "Okay, log that please", "log this", "log dat even", "Omargo, log dat", "note that down in the log", "put that in the debug log", "make a note of that in the log",
+                         "zet dat in het log", "Zet dat even in je logboek", "schrijf dat op in het log", "Okay, that's not right. Can you log that?", "That's wrong, log that.", "Dat klopt niet, zet dat in het log"});
+        all("set model gpt-6.2-sol", {"switch to Sol", "Use Sol", "use the Sol model", "schakel over naar Sol", "Schakel weer over naar Sol", "wissel naar 6.2 Sol", "gebruik het Sol-model", "gebruik Sol",
+                                      "Switch back to Sol", "switch to GPT 6.2 Sol, please", "change the model to Sol", "zet het model op Sol", "Omargo, stap over op Sol", "Use Sol from now on"});
+        all("set model gpt-6.1-sol", {"switch to 6.1 Sol", "use GPT-6.1 Sol", "wissel naar Sol 6.1"});
+        all("set model gpt-6-terra", {"use Terra", "gebruik Terra", "switch to the Terra model"});
+        // Something on this PC is called that, unless it is about the model.
+        all("set model gpt-6.2-astra", {"use the Astra model", "switch to the Astra model", "gebruik model Astra"});
+        all("focus 0x2", {"switch to Astra", "ga naar Astra"});
+        all("", {"switch to Luna"});
+        all("open sol.desktop", {"open Sol"});
+        all("own settings", {"settings"});
+        // About something else, not sure enough, or more to it than that.
+        all("", {"use Terra in the title", "voice mode is a nice feature", "log in", "log out", "log in to that", "change the model of the car in cell B2", "switch to GPT", "use 6.2", "switch to Mars", "use Astra",
+                 "is voice mode on?", "is debugging going on, in Omargo?", "turn debugging on", "what is fast mode", "open Terra", "praat", "talk", "talk back to the customer", "turn on voice mode and open the mail", "log that call in the sheet",
+                 "write that down", "open the log", "neem maar een sneller model", "Which model are you?", "stop", "praat met Anna", "zet dat in het document"});
+    }
+    void changesItsOwnSettings() {
+        QFETCH(QString, said);
+        QFETCH(QString, what);
+        fillDesktop();
+        if (said == "open Sol")
+            put(m_mine + "/sol.desktop", entry("Sol"));
+        Apps apps({m_mine, m_shared});
+        const QList<Window> windows{window("0x1", "editor", "Letter", 0), window("0x2", "Astra", "Untitled", 1), window("0x3", "chromium", "Luna - Chromium", 2)};
+        QVariantList models;
+        for (const char *name : {"GPT-6.1 Sol", "GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6 Terra", "GPT-6 Luna"})
+            models << QVariantMap{{"id", QString(name).toLower().replace(' ', '-')}, {"name", name}, {"fits", true}};
+        if (said == "stop")
+            what = "own stop";
+        QCOMPARE(shown(Instant::match(said, apps, windows, nullptr, nullptr, models)), what);
+        // Without such a model it is no request about one.
+        if (what.startsWith("set model"))
+            QCOMPARE(shown(Instant::match(said, apps, windows)), QString());
+    }
+    // A part of a model's name can be a word for something else on the screen.
+    void anOrdinaryWordIsNoModel() {
+        Apps apps({m_mine, m_shared});
+        QVariantList models;
+        for (const char *name : {"OpenAI: GPT-5.1 Chat", "Google: Gemini 3 Pro Preview", "Perplexity: Sonar Search", "Auto Router", "xAI: Grok 4 Fast", "Anthropic: Claude Opus 5.6"})
+            models << QVariantMap{{"id", name}, {"name", name}, {"fits", true}};
+        const auto meant = [&](const char *said) { return shown(Instant::match(said, apps, {}, nullptr, nullptr, models)); };
+        for (const char *said : {"switch to preview", "switch to the preview", "go back to chat", "use search", "use auto", "use fast"})
+            QCOMPARE(meant(said), QString());
+        QCOMPARE(meant("switch to the preview model"), QString("set model Google: Gemini 3 Pro Preview"));
+        QCOMPARE(meant("switch to Opus"), QString("set model Anthropic: Claude Opus 5.6"));
+        QCOMPARE(meant("use Grok"), QString("set model xAI: Grok 4 Fast"));
+    }
+    void whatIsOpenGoesBeforeAModel() {
+        Apps apps({m_mine, m_shared});
+        const QVariantList models{QVariantMap{{"id", "sol"}, {"name", "GPT-6.2 Sol"}, {"fits", true}}, QVariantMap{{"id", "terra"}, {"name", "GPT-6 Terra"}, {"fits", true}}};
+        const auto with = [&](const char *title) { return shown(Instant::match("switch to Terra", apps, {window("0x1", "editor", QString::fromUtf8(title), 0)}, nullptr, nullptr, models)); };
+        for (const char *title : {"Terra", "Terra — Notes", "terra.txt - Text Editor", "● Terra - Code", "(3) Terra - Chromium"})
+            QVERIFY2(with(title).isEmpty(), title);
+        QCOMPARE(with("Terra Nova - Chromium"), QString("set model terra"));
+    }
+    void soundIsNoVoiceMode() {
+        Apps apps({m_mine, m_shared});
+        for (const char *said : {"turn the sound off", "geluid uit", "sound on"})
+            QCOMPARE(shown(Instant::match(said, apps, {})), QString("key XF86AudioMute"));
+        // Only what is being said now.
+        for (const char *said : {"be quiet", "stop talking", "stop met praten"}) {
+            QVERIFY2(Instant::word(said) == Instant::Word::Quiet, said);
+            QVERIFY2(!Instant::match(said, apps, {}).isValid(), said);
+        }
+    }
+
+    void knowsWhatPointsBack() {
+        Apps apps({m_mine, m_shared});
+        const QList<Window> windows{window("0x1", "editor", "Letter", 0)};
+        for (const char *said : {"undo that", "Undo it.", "maak dat ongedaan", "Maak het ongedaan"})
+            QVERIFY2(Instant::match(said, apps, windows).pointsBack, said);
+        for (const char *said : {"undo", "ongedaan maken", "copy that"})
+            QVERIFY2(!Instant::match(said, apps, windows).pointsBack, said);
     }
 
     void knowsWhenMoreIsToCome_data() {
@@ -704,6 +1007,27 @@ private slots:
         QCOMPARE(Instant::isUnfinished(said), more);
     }
 
+    // Whoever asks something hears the answer, also when the AI thinks that they can
+    // see it. "Can you open it?" asks nothing.
+    void tellsAQuestionFromARequest_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<bool>("question");
+        for (const char *said : {"Which model are you using right now?", "How warm is it?", "Okay. What does it cost?", "Is it open?", "Can you tell me how warm it is?", "Hoe warm staat de woonkamer eigenlijk?",
+                                 "Kun je me vertellen hoe laat het is?", "Can you open it? And what does it cost?", "Can I pay there with a card?", "Was kostet das?", "What is 3.5 times 2?",
+                                 "Kun je mij vertellen hoe laat het is?", "Kun je even zeggen wat dit kost?", "Kunt u dat uitleggen?", "Can you please tell me what it costs?", "Could you check if there is any mail?",
+                                 "Kun je even kijken of er mail is?"})
+            QTest::newRow(said) << said << true;
+        for (const char *said : {"Can you open a new tab?", "Okay, could you make it blue?", "Omargo, will you go back?", "Kun je dat even groter maken?", "En kan je hem ook sluiten?", "Great job.", "Let me see.",
+                                 "I wonder what it costs.", "Would you please close it?", "Peux-tu fermer la fenêtre ?", "Can you go to github.com?", "Kun je naar nu.nl gaan?", "Could you open report.pdf?",
+                                 "Can you use GPT-6.1 Sol?", "Can you check that box?", "Kun je me laten zien waar dat staat?", ""})
+            QTest::newRow(said) << said << false;
+    }
+    void tellsAQuestionFromARequest() {
+        QFETCH(QString, said);
+        QFETCH(bool, question);
+        QCOMPARE(Instant::wantsToKnow(said), question);
+    }
+
     void isInstant() {
         fillDesktop();
         Apps apps({m_mine, m_shared});
@@ -716,6 +1040,38 @@ private slots:
         }
         qInfo("%.3f ms for a request", timer.nsecsElapsed() / 1e6 / 400);
         QVERIFY(timer.elapsed() < 2000);
+    }
+
+    // — The command bar —
+
+    void movesTheCommandBar_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<QString>("what");
+        const auto all = [](const char *what, const QStringList &said) {
+            for (const QString &one : said)
+                QTest::newRow(qPrintable(one)) << one << what;
+        };
+        all("own bar away", {"hide the bar", "Put the bar away, please.", "put away the bar", "hide the command bar", "Can you put the command bar away?", "verberg de balk", "Doe de balk weg", "haal de balk weg", "zet de balk weg"});
+        all("own bar back", {"show the bar", "Omargo, show the command bar", "bring the bar back", "put the bar back", "laat de balk zien", "Laat de balk weer zien", "toon de commandobalk", "zet de balk terug"});
+        all("set presentation on", {"turn the command bar on", "Turn the command bar back on.", "command bar on", "enable the command bar", "zet de commandobalk aan", "gebruik de commandobalk"});
+        all("set presentation off", {"turn the command bar off", "Turn off the command bar.", "stop using the command bar", "command bar off", "zet de commandobalk uit", "commandobalk uit"});
+        all("set presentation compact", {"use the small panel", "gebruik het kleine paneel", "Gebruik maar een klein paneel", "switch to the small panel"});
+        // About a bar in the app, or more to it than that.
+        all("", {"hide this bar", "hide the bar chart", "show the bar chart", "the bar", "turn the bar chart off", "hide the toolbar", "put the small panel on the left", "de balk", "hide the bar and open the mail"});
+    }
+    void movesTheCommandBar() {
+        QFETCH(QString, said);
+        QFETCH(QString, what);
+        fillDesktop();
+        Apps apps({m_mine, m_shared});
+        const QList<Window> windows{window("0x1", "editor", "Letter", 0)};
+        const auto meant = [&](bool hasBar) {
+            const Instant::Command command = Instant::match(said, apps, windows, nullptr, nullptr, {}, hasBar);
+            return command.own == "bar" ? "own bar " + command.value : shown(command);
+        };
+        QCOMPARE(meant(true), what);
+        // Who has none can still turn it on, and for the rest there is nothing to move.
+        QCOMPARE(meant(false), what.startsWith("own") ? QString() : what);
     }
 };
 

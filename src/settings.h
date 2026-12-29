@@ -32,12 +32,34 @@ class Settings : public QObject {
     // "ai": an AI that hears gets the sound of what is said; "here": it only gets
     // the text that is made of it on this PC.
     Q_PROPERTY(QString hearing READ hearing WRITE setHearing NOTIFY changed)
-    // Whoever talks gets the answer aloud, if there is a voice for that.
+    // Whoever talks gets the answer aloud, if there is a voice for that and more in
+    // it than that it is done.
     Q_PROPERTY(bool speaks READ speaks WRITE setSpeaks NOTIFY changed)
+    // Which voice that is: one of ChatGPT's when the AI is Codex, or "here" for
+    // one on this PC. Any other AI has the last.
+    Q_PROPERTY(QString voice READ voice WRITE setVoice NOTIFY changed)
     Q_PROPERTY(bool startAtLogin READ startAtLogin WRITE setStartAtLogin NOTIFY changed)
     Q_PROPERTY(bool keepLog READ keepLog WRITE setKeepLog NOTIFY changed)
+    // A log of everything, to find out what went wrong. See DebugLog.
+    Q_PROPERTY(bool debug READ debug WRITE setDebug NOTIFY changed)
     Q_PROPERTY(bool learns READ learns WRITE setLearns NOTIFY changed)
+    // Where Omargo shows itself: "bar" is a strip over the full width under the
+    // desktop's own bar, which the windows make room for; "compact" is the small
+    // panel that lies over them; "off" is that panel, and only for what the user
+    // opens or has to answer. See Assistant::docked.
+    Q_PROPERTY(QString presentation READ presentation WRITE setPresentation NOTIFY changed)
+    // Whether the window with a task's steps can be opened.
+    Q_PROPERTY(bool sidebar READ sidebar WRITE setSidebar NOTIFY changed)
+    // What the strip and that window show besides what is being done: how loud the
+    // microphone is, the name of the model, what was asked, and what comes next.
+    Q_PROPERTY(bool showsLevels READ showsLevels WRITE setShowsLevels NOTIFY changed)
+    Q_PROPERTY(bool showsModel READ showsModel WRITE setShowsModel NOTIFY changed)
+    Q_PROPERTY(bool showsRequest READ showsRequest WRITE setShowsRequest NOTIFY changed)
+    Q_PROPERTY(bool showsNext READ showsNext WRITE setShowsNext NOTIFY changed)
+    // Whether the introduction has been shown.
+    Q_PROPERTY(bool introduced READ introduced WRITE setIntroduced NOTIFY changed)
     // Where the old file is, when there was a mistake in it and it couldn't be read.
+    // It may be where it was: then nothing is saved, or that would be the end of it.
     Q_PROPERTY(QString setAside READ setAside CONSTANT)
 
 public:
@@ -68,17 +90,41 @@ public:
     void setHearing(const QString &value) { set("hearing", value); }
     bool speaks() const { return value("speaks").toBool(); }
     void setSpeaks(bool value) { set("speaks", value); }
+    QString voice() const { return text("voice"); }
+    void setVoice(const QString &value) { set("voice", value); }
     bool startAtLogin() const { return value("startAtLogin").toBool(); }
     void setStartAtLogin(bool value) { set("startAtLogin", value); }
     bool keepLog() const { return value("keepLog").toBool(); }
     void setKeepLog(bool value) { set("keepLog", value); }
+    bool debug() const { return value("debug").toBool(); }
+    void setDebug(bool value) { set("debug", value); }
     bool learns() const { return value("learns").toBool(); }
     void setLearns(bool value) { set("learns", value); }
+    QString presentation() const { return text("presentation"); }
+    void setPresentation(const QString &value) { set("presentation", value); }
+    bool sidebar() const { return value("sidebar").toBool(); }
+    void setSidebar(bool value) { set("sidebar", value); }
+    bool showsLevels() const { return value("showsLevels").toBool(); }
+    void setShowsLevels(bool value) { set("showsLevels", value); }
+    bool showsModel() const { return value("showsModel").toBool(); }
+    void setShowsModel(bool value) { set("showsModel", value); }
+    bool showsRequest() const { return value("showsRequest").toBool(); }
+    void setShowsRequest(bool value) { set("showsRequest", value); }
+    bool showsNext() const { return value("showsNext").toBool(); }
+    void setShowsNext(bool value) { set("showsNext", value); }
+    bool introduced() const { return value("introduced").toBool(); }
+    void setIntroduced(bool value) { set("introduced", value); }
     QString setAside() const { return m_setAside; }
 
     // Per provider: "model", "address" (of a server), and whatever else it needs.
     Q_INVOKABLE QString providerOption(const QString &provider, const QString &option) const;
     Q_INVOKABLE void setProviderOption(const QString &provider, const QString &option, const QString &value);
+    // How one model on one server is asked to work, and how well it did when that
+    // was tried out: see LocalProfile. Nothing kept means as usual.
+    QJsonObject modelOption(const QString &provider, const QString &endpoint, const QString &model, const QString &option) const;
+    void setModelOption(const QString &provider, const QString &endpoint, const QString &model, const QString &option, const QJsonObject &value);
+    // For every model of this provider, wherever it is.
+    void dropModelOption(const QString &provider, const QString &option);
     // The user has read where this provider's data goes, and agreed. Nothing is
     // captured or sent before that.
     Q_INVOKABLE bool consented(const QString &provider) const;
@@ -90,6 +136,7 @@ public:
 
 signals:
     void changed();
+    // Without a message once it did work again after a time that it didn't.
     void saveFailed(const QString &message);
 
 private:
@@ -100,4 +147,5 @@ private:
     QString m_file, m_setAside;
     QJsonObject m_values;
     QTimer m_saving;
+    bool m_failed = false;
 };

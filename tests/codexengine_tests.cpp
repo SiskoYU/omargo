@@ -70,8 +70,8 @@ class CodexEngineTests : public QObject {
 
     // An engine, and all it said.
     struct Talk {
-        explicit Talk(const QString &program, const QString &model = {}, bool fast = false)
-            : engine({program, model, fast}), ready(&engine, &CodexEngine::ready), text(&engine, &Engine::textDelta),
+        explicit Talk(const QString &program, const QString &model = {}, bool fast = false, int answersWithin = 30000)
+            : engine({program, model, fast, false, answersWithin}), ready(&engine, &CodexEngine::ready), text(&engine, &Engine::textDelta),
               call(&engine, &Engine::toolCall), finished(&engine, &Engine::turnFinished),
               failed(&engine, &Engine::failed) {
             engine.setUp("Help with the desktop.", tools());
@@ -136,6 +136,8 @@ private slots:
         const QJsonValue thread = received("thread/start").value(0);
         QCOMPARE(thread["isolatedDynamicTools"], true);
         QCOMPARE(thread["ephemeral"], true);
+        // So the user can tell what of their plan went to Omargo.
+        QCOMPARE(thread["threadSource"], "omargo");
         QCOMPARE(thread["environments"], QJsonArray());
         QCOMPARE(thread["sandbox"], "read-only");
         QCOMPARE(thread["approvalPolicy"], "never");
@@ -243,6 +245,19 @@ private slots:
         QCOMPARE(steered["input"][0]["text"], "no, the red one");
     }
 
+    // Codex keeps what was added until the AI has written what it was writing.
+    void saysWhenTheAiHasWhatWasAdded() {
+        Talk talk(program());
+        talk.engine.send({"deaf", {}});
+        QTRY_COMPARE(received("turn/start").size(), 1);
+        QTest::qWait(50);
+        QStringList order;
+        connect(&talk.engine, &Engine::toolCall, &talk.engine, [&](const QString &id) { order << id; });
+        connect(&talk.engine, &Engine::caughtUp, &talk.engine, [&] { order << "caught up"; });
+        talk.engine.steer({"no, the red one", {}});
+        QTRY_COMPARE(order, QStringList({"call-1", "caught up", "call-2"}));
+    }
+
     void passesOnWhatWasSaid() {
         Talk talk(program());
         const QString url = "data:audio/wav;base64,UklGRg==";
@@ -282,6 +297,36 @@ private slots:
         talk.engine.send({"hello", {}});
         QTRY_COMPARE(talk.finished.size(), 2);
         QCOMPARE(received("turn/start").value(1)["input"][0]["text"], "hello\n\ntoo late");
+    }
+
+    // Codex says that a remark came too late when its turn is long over. If the user had
+    // stopped that, or begun anew, the next request took it along, with their voice in it.
+    void whatCameTooLateIsntForSomethingNew_data() {
+        QTest::addColumn<QString>("then");
+        QTest::newRow("begun anew") << "anew";
+        QTest::newRow("begun anew after the last word") << "over";
+        QTest::newRow("stopped") << "stopped";
+    }
+    void whatCameTooLateIsntForSomethingNew() {
+        QFETCH(QString, then);
+        Talk talk(program());
+        if (then == "over")
+            connect(&talk.engine, &Engine::turnFinished, &talk.engine, [&] { talk.engine.reset(); }, Qt::SingleShotConnection);
+        talk.engine.send({"slow", {}});
+        QTRY_COMPARE(received("turn/start").size(), 1);
+        QTest::qWait(50);
+        talk.engine.steer({"too late", {}, {"RIFF"}});
+        if (then == "anew")
+            talk.engine.reset();
+        else if (then == "stopped")
+            talk.engine.interrupt();
+        QTRY_COMPARE(talk.ready.size(), then == "stopped" ? 1 : 2);
+        QTRY_COMPARE(received("turn/interrupt").size(), then == "over" ? 0 : 1);
+        QTest::qWait(100);
+        const qsizetype before = talk.finished.size();
+        talk.engine.send({"hello", {}});
+        QTRY_COMPARE(talk.finished.size(), before + 1);
+        QCOMPARE(received("turn/start").value(1)["input"], (QJsonArray{QJsonObject{{"type", "text"}, {"text", "hello"}}}));
     }
 
     void interruptsAndGoesOn() {
@@ -329,6 +374,92 @@ private slots:
         QCOMPARE(received("thread/start").size(), 2);
         QCOMPARE(received("turn/start").value(1)["threadId"], "thread-2");
         QCOMPARE(talk.written(), "Hello there.");
+    }
+
+    // Codex said that the turn had ended already, and sent the end of it when the next one
+    // had begun. That ended with it, and a click of the turn before was done in it.
+    void whatATurnStillSaidIsntForTheNextOne() {
+        setMode("behind");
+        Talk talk(program());
+        talk.engine.send({"slow", {}});
+        QTRY_COMPARE(received("turn/start").size(), 1);
+        QTest::qWait(50);
+        talk.engine.interrupt();
+        talk.engine.send({"tool", {}});
+        QTRY_COMPARE(talk.call.size(), 1);
+        QCOMPARE(talk.call[0][0].toString(), "call-1");
+        QCOMPARE(answerTo(90)["result"]["success"], false);
+        QVERIFY(talk.engine.busy());
+        QCOMPARE(talk.written(), QString());
+        talk.engine.answerTool("call-1", {"done", {}}, true);
+        QTRY_COMPARE(talk.finished.size() + talk.failed.size(), 1);
+        QCOMPARE(talk.finished.value(0).value(0).toString(), "Saved.");
+        QCOMPARE(received("overlap").size(), 0);
+    }
+
+    // Codex knows no such turn when it is yet to begin. It began after that, and the next
+    // request ended up in it.
+    void interruptsATurnThatHasYetToBegin() {
+        setMode("not yet");
+        Talk talk(program());
+        talk.engine.send({"slow", {}});
+        QTRY_COMPARE(received("turn/start").size(), 1);
+        QTest::qWait(50);
+        talk.engine.interrupt();
+        talk.engine.send({"hello", {}});
+        QTRY_COMPARE(talk.finished.size(), 1);
+        QCOMPARE(talk.written(), "Hello there.");
+        QCOMPARE(received("turn/interrupt").size(), 2);
+        QCOMPARE(received("overlap").size(), 0);
+        QCOMPARE(received("thread/start").size(), 1);
+    }
+
+    // It never ended, and neither did any request after it.
+    void leavesACodexThatIsStuck_data() {
+        QTest::addColumn<bool>("stopped");
+        QTest::newRow("nobody stops it") << false;
+        QTest::newRow("the user stops it and goes on") << true;
+    }
+    void leavesACodexThatIsStuck() {
+        QFETCH(bool, stopped);
+        Talk talk(program(), {}, false, 400);
+        talk.engine.send({"freeze", {}});
+        QTRY_COMPARE(received("turn/start").size(), 1);
+        if (stopped) {
+            QTest::qWait(50);
+            talk.engine.interrupt();
+        } else {
+            QTRY_COMPARE(talk.failed.size(), 1);
+            QCOMPARE(talk.problem(), Engine::Problem::Failed);
+            QVERIFY(!talk.engine.busy());
+        }
+        talk.engine.send({"hello", {}});
+        QTRY_COMPARE_WITH_TIMEOUT(talk.finished.size(), 1, 9000);
+        QCOMPARE(talk.failed.size(), stopped ? 0 : 1);
+        QCOMPARE(received("started").size(), 2);
+        QTRY_VERIFY(!alive(received("started")[0]["started"].toInteger()));
+    }
+
+    // An AI that thinks for long says nothing either, and a question to the user can wait.
+    void letsTheAiThinkAndTheUserWait_data() {
+        QTest::addColumn<QString>("words");
+        QTest::newRow("it thinks") << "slow";
+        QTest::newRow("it waits for an answer") << "tool";
+    }
+    void letsTheAiThinkAndTheUserWait() {
+        QFETCH(QString, words);
+        Talk talk(program(), {}, false, 150);
+        talk.engine.send({words, {}});
+        QTRY_VERIFY(received("thread/loaded/list").size() > 5);
+        QVERIFY(talk.engine.busy());
+        QCOMPARE(talk.failed.size(), 0);
+        QCOMPARE(received("started").size(), 1);
+        // And nobody is asked anything when there is nothing to wait for.
+        talk.engine.interrupt();
+        QTest::qWait(200);
+        const qsizetype asked = received("thread/loaded/list").size();
+        QTest::qWait(400);
+        QCOMPARE(received("thread/loaded/list").size(), asked);
     }
 
     void takesTheNextRequestWhileItSaysItIsDone() {
@@ -451,6 +582,80 @@ private slots:
         QTRY_COMPARE(talk.finished.size(), 1);
     }
 
+    // With a key every request is paid for by use, and Codex may take a while to say
+    // that there is one. The first request, with the screen in it, was gone by then.
+    void nothingGoesOutBeforeTheAccountIsKnown_data() {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::addColumn<bool>("goes");
+        QTest::newRow("a plan") << QByteArray("late") << true;
+        QTest::newRow("a key") << QByteArray("key late") << false;
+        QTest::newRow("nobody") << QByteArray("signedout late") << false;
+    }
+    void nothingGoesOutBeforeTheAccountIsKnown() {
+        QFETCH(QByteArray, mode);
+        QFETCH(bool, goes);
+        setMode(mode);
+        Talk talk(program());
+        talk.engine.send({"hello", {picture}});
+        QTRY_COMPARE(talk.ready.size(), 1);
+        QTest::qWait(100);
+        QCOMPARE(received("turn/start").size(), 0);
+        QVERIFY(talk.engine.busy());
+        QTRY_COMPARE(talk.finished.size() + talk.failed.size(), 1);
+        QCOMPARE(received("turn/start").size(), goes ? 1 : 0);
+        QCOMPARE(talk.finished.size(), goes ? 1 : 0);
+        if (!goes) {
+            QCOMPARE(talk.problem(), Engine::Problem::SignIn);
+            return;
+        }
+        QCOMPARE(received("turn/start")[0]["input"][1]["url"], pictureUrl);
+        // From here on nobody has to wait for it.
+        talk.engine.reset();
+        talk.engine.send({"hello", {}});
+        QTRY_COMPARE(talk.finished.size(), 2);
+        QCOMPARE(received("account/read").size(), 1);
+    }
+
+    // Nobody knows then who pays for it, and the screen went out all the same.
+    void nothingGoesOutWhenTheAccountStaysUnknown_data() {
+        QTest::addColumn<QByteArray>("mode");
+        QTest::addColumn<bool>("goes");
+        QTest::newRow("it knows the second time") << QByteArray("unknown once") << true;
+        QTest::newRow("it never does") << QByteArray("unknown") << false;
+    }
+    void nothingGoesOutWhenTheAccountStaysUnknown() {
+        QFETCH(QByteArray, mode);
+        QFETCH(bool, goes);
+        setMode(mode);
+        Talk talk(program());
+        talk.engine.send({"hello", {picture}});
+        QTRY_COMPARE(talk.finished.size() + talk.failed.size(), 1);
+        QCOMPARE(talk.finished.size(), goes ? 1 : 0);
+        QCOMPARE(received("account/read").size(), 2);
+        QCOMPARE(received("turn/start").size(), goes ? 1 : 0);
+        if (!goes)
+            QCOMPARE(talk.problem(), Engine::Problem::Failed);
+    }
+
+    // It would wait forever for an account that never comes.
+    void doesNotWaitForeverForTheAccount() {
+        setMode("mute");
+        Talk talk(program());
+        talk.engine.send({"hello", {picture}});
+        QTRY_COMPARE(talk.ready.size(), 1);
+        talk.engine.interrupt();
+        talk.engine.send({"hello", {picture}});
+        QTRY_COMPARE_WITH_TIMEOUT(talk.failed.size(), 1, 9000);
+        QCOMPARE(talk.problem(), Engine::Problem::Failed);
+        QVERIFY(!talk.engine.busy());
+        QCOMPARE(received("turn/start").size(), 0);
+        // Another Codex may know.
+        setMode("");
+        talk.engine.send({"hello", {}});
+        QTRY_COMPARE(talk.finished.size(), 1);
+        QCOMPARE(received("started").size(), 2);
+    }
+
     void explainsWhatWentWrong_data() {
         QTest::addColumn<int>("problem");
         const auto row = [](const char *word, Engine::Problem problem) { QTest::newRow(word) << int(problem); };
@@ -461,8 +666,8 @@ private slots:
         row("nomodel", Engine::Problem::Unsupported);
         row("busy", Engine::Problem::Failed);
         row("policy", Engine::Problem::Refused);
-        row("long", Engine::Problem::Failed);
-        row("sound", Engine::Problem::Failed);
+        row("long", Engine::Problem::TooLong);
+        row("sound", Engine::Problem::TooLong);
         row("cut", Engine::Problem::Unreachable);
         row("strange", Engine::Problem::Failed);
     }
@@ -474,7 +679,7 @@ private slots:
         QCOMPARE(int(talk.problem()), problem);
         QVERIFY(!talk.message().isEmpty());
         QVERIFY(!talk.message().contains("secret-detail"));
-        QCOMPARE(talk.message().contains("Start over"), QStringList({"long", "sound"}).contains(QTest::currentDataTag()));
+        QCOMPARE(talk.message().contains("Start afresh"), QStringList({"long", "sound"}).contains(QTest::currentDataTag()));
         QTest::qWait(30);
         QCOMPARE(talk.failed.size() + talk.finished.size(), 1);
         talk.engine.send({"hello", {}});
@@ -614,6 +819,46 @@ private slots:
         talk.engine.reset();
         QTRY_COMPARE(received("thread/start").size(), 2);
         QCOMPARE(received("thread/start").value(1)["serviceTier"], "priority");
+    }
+
+    void anotherModelGoesOnWithTheConversation() {
+        Talk talk(program(), "fake-1");
+        talk.engine.send({"hello", {}});
+        QTRY_COMPARE(talk.finished.size(), 1);
+        QVERIFY(!talk.engine.hears());
+        QVERIFY(talk.engine.goOnWith({"fake-2", true, true}));
+        QVERIFY(talk.engine.hears());
+        talk.engine.send({"hello", {}});
+        QTRY_COMPARE(talk.finished.size(), 2);
+        talk.engine.send({"hello", {}});
+        QTRY_COMPARE(talk.finished.size(), 3);
+
+        QCOMPARE(received("started").size(), 1);
+        QCOMPARE(received("thread/start").size(), 1);
+        // Codex would tell the new model how to work as Codex, next to what Omargo tells it.
+        QCOMPARE(received("thread/start")[0]["config"]["features.suppress_model_change_announcements"], true);
+        const QList<QJsonValue> turns = received("turn/start");
+        QCOMPARE(turns.size(), 3);
+        QVERIFY(turns[0]["model"].isUndefined() && turns[0]["serviceTier"].isUndefined());
+        for (int i : {1, 2}) {
+            QCOMPARE(turns[i]["threadId"].toString(), "thread-1");
+            QCOMPARE(turns[i]["model"].toString(), "fake-2");
+            QCOMPARE(turns[i]["serviceTier"].toString(), "priority");
+        }
+
+        // The next conversation begins with it, so there is nothing to say any more.
+        QVERIFY(talk.engine.goOnWith({"fake-2", false}));
+        talk.engine.reset();
+        talk.engine.send({"hello", {}});
+        QTRY_COMPARE(talk.finished.size(), 4);
+        QCOMPARE(received("thread/start").value(1)["model"], "fake-2");
+        QCOMPARE(received("thread/start").value(1)["serviceTier"], "default");
+        QVERIFY(received("turn/start").value(3)["model"].isUndefined());
+    }
+
+    void onlyCodexKnowsWhichModelItIsSetTo() {
+        Talk talk(program(), "fake-1");
+        QVERIFY(!talk.engine.goOnWith({}));
     }
 };
 

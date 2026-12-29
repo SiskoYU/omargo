@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -314,6 +315,7 @@ void Apps::readAll() {
             entry.command = unescaped(values.value("Exec"));
             entry.categories = listed(QString::fromUtf8(values.value("Categories")));
             entry.terminal = yes("Terminal");
+            entry.app.terminal = entry.terminal || entry.categories.contains("TerminalEmulator");
             entry.app.id = id;
             entry.app.name = localized(values, "Name", locales);
             entry.app.plainName = unescaped(values.value("Name"));
@@ -532,6 +534,54 @@ QString Apps::path(const QString &target) {
 
 bool Apps::isPlace(const QString &target) {
     return isAddress(target) || target == "~" || target.startsWith("~/") || target.startsWith('/') || target.startsWith("file:", Qt::CaseInsensitive);
+}
+
+QStringList Apps::ownFolders() {
+    QStringList folders;
+    for (const auto place : {QStandardPaths::DocumentsLocation, QStandardPaths::DownloadLocation, QStandardPaths::DesktopLocation,
+                             QStandardPaths::PicturesLocation, QStandardPaths::MoviesLocation, QStandardPaths::MusicLocation})
+        // One that isn't set up is the home folder itself.
+        if (const QString folder = QStandardPaths::writableLocation(place); QDir(folder) != QDir::home() && !folders.contains(folder))
+            folders << folder;
+    return folders;
+}
+
+QStringList Apps::called(const QString &name, const QStringList &folders) {
+    // "Boodschappen lijst", "boodschappen-lijst" and "Boodschappenlijst.txt" are one name.
+    const auto words = [](const QString &text) {
+        QString plain;
+        for (const QChar c : text.normalized(QString::NormalizationForm_KD).toLower())
+            if (!c.isMark())
+                plain += c.isLetterOrNumber() ? c : QChar(' ');
+        return plain.split(' ', Qt::SkipEmptyParts);
+    };
+    const QStringList asked = words(name);
+    const QString whole = asked.join(QString());
+    if (whole.size() < 3)
+        return {};
+    struct Found { int fits; QDateTime changed; QString path; };
+    QList<Found> found;
+    QElapsedTimer clock;
+    clock.start();
+    for (const QString &folder : folders) {
+        QDirIterator walk(folder, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        while (walk.hasNext() && clock.elapsed() < 250) {
+            const QFileInfo file = walk.nextFileInfo();
+            const QStringList full = words(file.fileName()), base = words(file.isDir() ? file.fileName() : file.completeBaseName());
+            const QString joined = base.join(QString());
+            const int fits = joined == whole || full.join(QString()) == whole ? 3
+                : std::all_of(asked.begin(), asked.end(), [&](const QString &word) { return full.contains(word); }) ? 2
+                : (whole.size() > 4 && joined.contains(whole)) || (joined.size() > 4 && whole.contains(joined)) ? 1 : 0;
+            if (fits)
+                found << Found{fits, file.lastModified(), file.filePath()};
+        }
+    }
+    std::sort(found.begin(), found.end(), [](const Found &a, const Found &b) { return a.fits != b.fits ? a.fits > b.fits : a.changed > b.changed; });
+    QStringList paths;
+    for (const Found &one : std::as_const(found))
+        if (one.fits == found.first().fits)
+            paths << one.path;
+    return paths;
 }
 
 bool Apps::open(const QString &target, QString *error) {

@@ -6,6 +6,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "apps.h"
 #include "binds.h"
 #include "capture.h"
 #include "eyes.h"
@@ -13,6 +14,7 @@
 #include "hands.h"
 #include "hyprland.h"
 #include "input.h"
+#include "realpointer.h"
 #include "settings.h"
 #include "shortcut.h"
 #include "takeover.h"
@@ -185,6 +187,37 @@ private slots:
         QTRY_COMPARE(binds.listed(), QString("Yell"));
     }
 
+    void theIntroductionShowsAFewShortcuts() {
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        Binds binds(&hyprland);
+        const auto examples = [&] {
+            QStringList shown;
+            for (const QVariant &one : binds.introduction().value("examples").toList())
+                shown << one.toMap().value("does").toString() + ": " + one.toMap().value("keys").toString();
+            return shown;
+        };
+        QCOMPARE(binds.introduction().value("count").toInt(), 0);
+        QVERIFY(examples().isEmpty());
+        // Whatever this desktop has, but nothing that closes something or can't be said.
+        desktop.answer("j/binds", someBinds);
+        QCOMPARE(binds.introduction().value("count").toInt(), 9);
+        QCOMPARE(examples(), QStringList({"Omarchy menu: super + SPACE", "Focus on next window: alt + TAB"}));
+        hyprland.follow();
+        QTRY_VERIFY(!desktop.listeners.isEmpty());
+        // The ones everybody can picture come first, unless they are on a key that not everybody has. A single word isn't
+        // among them: said aloud that may be part of a conversation.
+        desktop.answer("j/binds", R"([{"modmask":64,"submap":"","key":"B","keycode":0,"description":"Web apps","dispatcher":""},
+            {"modmask":0,"submap":"","key":"PRINT","keycode":0,"description":"Screenshot","dispatcher":""},
+            {"modmask":0,"submap":"","key":"XF86Favorites","keycode":0,"description":"Color picker","dispatcher":""},
+            {"modmask":64,"submap":"","key":"L","keycode":0,"description":"Lock system","dispatcher":""},
+            {"modmask":68,"submap":"","key":"V","keycode":0,"description":"Clipboard manager","dispatcher":""},
+            {"modmask":64,"submap":"","key":"","keycode":10,"description":"Next workspace","dispatcher":""},
+            {"modmask":64,"submap":"","key":"F","keycode":0,"description":"Full screen","dispatcher":""}])");
+        desktop.tell("configreloaded>>");
+        QTRY_COMPARE(examples(), QStringList({"Full screen: super + F", "Clipboard manager: super + ctrl + V", "Web apps: super + B"}));
+    }
+
     void aShortcutIsAStep() {
         FakeHyprland desktop;
         desktop.answer("j/binds", someBinds);
@@ -244,6 +277,45 @@ private slots:
         QCOMPARE(hyprland.overlay(), QString("omarchy-menu"));
     }
 
+    // One that is there doesn't have to have the keyboard: a panel can be open on one
+    // monitor while the user is with a window on the other.
+    void aMenuThatIsThereNeedNotHaveTheKeys() {
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        hyprland.follow();
+        QTRY_VERIFY(!desktop.listeners.isEmpty());
+        desktop.keys = "keys";
+        QVERIFY(hyprland.keysOverlay()->isEmpty());
+        // Without any there is nothing to ask about.
+        QCOMPARE(desktop.received().last(), QByteArray("j/layers"));
+        desktop.answer("j/layers", R"({"A":{"levels":{"3":[]}},"B":{"levels":{"3":[{"namespace":"omarchy-keyboard-panel"},{"namespace":"omarchy-menu"}]}}})");
+        QVERIFY(hyprland.keysOverlay()->isEmpty());
+        QCOMPARE(hyprland.overlay(), QString("omarchy-keyboard-panel"));
+        desktop.keys = "keys\nomarchy-bar\nomarchy-menu\n";
+        QCOMPARE(*hyprland.keysOverlay(), QString("omarchy-menu"));
+        // A panel gets the keyboard when it opens, whatever window was in front. Only a
+        // window that comes after it can have taken that from it.
+        QSignalSpy happened(&hyprland, &Hyprland::happened);
+        const auto lost = [&](const QByteArray &event) {
+            const qsizetype before = happened.size();
+            desktop.tell(event);
+            [&] { QTRY_COMPARE(happened.size(), before + 1); }();
+            hyprland.keysOverlay();
+            return desktop.received().last().contains("local left, window, here = true,");
+        };
+        QVERIFY(!lost("openlayer>>omarchy-keyboard-panel"));
+        QVERIFY(!lost("activewindowv2>>"));
+        QVERIFY(lost("activewindowv2>>2"));
+        QVERIFY(lost("openlayer>>omarchy-notifications"));
+        QVERIFY(!lost("openlayer>>omarchy-keyboard-panel"));
+        // An older Hyprland doesn't tell, and then it is as before.
+        desktop.keys = "unknown request";
+        QCOMPARE(*hyprland.keysOverlay(), QString("omarchy-keyboard-panel"));
+        // One that is too busy to answer is no older one.
+        desktop.keys = "";
+        QVERIFY(!hyprland.keysOverlay());
+    }
+
     void withoutAKnownKeyboardNothingIsTyped() {
         FakeHyprland desktop;
         QStringList log;
@@ -292,6 +364,54 @@ private slots:
         QCOMPARE(log, QStringList({"typing stopped", "released"}));
     }
 
+    void linesInAMessageGoInWithShift() {
+        FakeHyprland desktop;
+        QStringList log;
+        Hands hands([&] { return std::make_unique<FakeInput>(&desktop, &log); }, desktop.directory.path());
+        QSignalSpy finished(&hands, &Hands::finished);
+        Hands::Step step;
+        step.action.type = Action::Type_;
+        step.action.softLines = true;
+        step.action.text = "Hi Ann,\n\nsee you there\n";
+        step.window = "0x2";
+        hands.perform(step);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(finished[0][0].value<Hands::Outcome>(), Hands::Done);
+        // The last one is a real Enter, which was asked about.
+        QCOMPARE(log.mid(0, 4), QStringList({"typed Hi Ann,", "key shift+Return", "key shift+Return", "typed see you there\n"}));
+    }
+
+    void filesGoByAPartOfTheirName() {
+        QTemporaryDir home;
+        const auto write = [&](const QString &path, int daysAgo) {
+            QVERIFY(QDir(home.path()).mkpath(QFileInfo(path).path()));
+            QFile file(home.filePath(path));
+            QVERIFY(file.open(QFile::WriteOnly));
+            file.write("x");
+            QVERIFY(file.setFileTime(QDateTime::currentDateTime().addDays(-daysAgo), QFile::FileModificationTime));
+        };
+        write("Documents/Boodschappen lijst.odt", 1);
+        write("Documents/work/Jaarcijfers 2025.pdf", 9);
+        write("Documents/work/Jaarcijfers 2024.pdf", 2);
+        write("Documents/.secret/jaarcijfers.txt", 1);
+        write("Downloads/café.txt", 1);
+        const QStringList folders{home.filePath("Documents"), home.filePath("Downloads"), home.filePath("Nowhere")};
+        const auto called = [&](const QString &name) {
+            QStringList names;
+            for (const QString &path : Apps::called(name, folders))
+                names << path.mid(home.path().size() + 1);
+            return names;
+        };
+        QCOMPARE(called("boodschappenlijst"), QStringList("Documents/Boodschappen lijst.odt"));
+        QCOMPARE(called("boodschappen-lijst.odt"), QStringList("Documents/Boodschappen lijst.odt"));
+        // The newest first, and what fits better leaves the rest out.
+        QCOMPARE(called("jaarcijfers"), QStringList({"Documents/work/Jaarcijfers 2024.pdf", "Documents/work/Jaarcijfers 2025.pdf"}));
+        QCOMPARE(called("jaarcijfers 2025"), QStringList("Documents/work/Jaarcijfers 2025.pdf"));
+        QCOMPARE(called("CAFE"), QStringList("Downloads/café.txt"));
+        QCOMPARE(called("work"), QStringList("Documents/work"));
+        QVERIFY(called("holiday").isEmpty() && called("x").isEmpty() && called("").isEmpty());
+    }
+
     void nothingIsTypedIntoALockScreen() {
         FakeHyprland desktop;
         QStringList log;
@@ -312,6 +432,72 @@ private slots:
         QTRY_COMPARE(finished.count(), 2);
         QCOMPARE(finished[1][0].value<Hands::Outcome>(), Hands::Failed);
         QVERIFY(!log.contains("key Return"));
+    }
+
+    // The screen locks while the pointer is on its way, or while a button is down: what
+    // was meant for a window is a press on the lock screen by then.
+    void nothingIsPressedOnALockScreen_data() {
+        QTest::addColumn<int>("type");
+        QTest::addColumn<int>("locksAfter"); // Lines in the log; none of them is right where the pointer arrives.
+        QTest::addColumn<QStringList>("done");
+        QTest::newRow("a click") << int(Action::Click) << 0 << QStringList{"released"};
+        QTest::newRow("a double click") << int(Action::DoubleClick) << 0 << QStringList{"released"};
+        QTest::newRow("its second half") << int(Action::DoubleClick) << 2 << QStringList{"left down", "left up", "released"};
+        QTest::newRow("another button") << int(Action::RightClick) << 0 << QStringList{"released"};
+        QTest::newRow("a drag") << int(Action::Drag) << 0 << QStringList{"released"};
+        // It has to let go, but nobody should hear that it was dropped where it was meant to.
+        QTest::newRow("halfway a drag") << int(Action::Drag) << 1 << QStringList{"left down", "left up", "released"};
+        QTest::newRow("a scroll") << int(Action::Scroll) << 0 << QStringList{"released"};
+        QTest::newRow("halfway a scroll") << int(Action::Scroll) << 2 << QStringList{"scroll 0 1", "scroll 0 1", "released"};
+        QTest::newRow("a text") << int(Action::Type_) << 0 << QStringList{"typing stopped", "released"};
+        QTest::newRow("a key") << int(Action::Key) << 0 << QStringList{"released"};
+    }
+    void nothingIsPressedOnALockScreen() {
+        QFETCH(int, type);
+        QFETCH(int, locksAfter);
+        QFETCH(QStringList, done);
+        struct Locking : FakeInput {
+            Locking(FakeHyprland *desktop, QStringList *log, int after) : FakeInput(desktop, log), after(after) {}
+            int after;
+            void lock() {
+                if (log->size() == after)
+                    desktop->answer("j/locked", R"({"locked":true})");
+            }
+            void moveTo(const QPointF &point, const QRect &layout) override {
+                FakeInput::moveTo(point, layout);
+                if (point == QPointF(700, 600) || after == 1)
+                    lock();
+            }
+            void button(Button button, bool pressed) override {
+                FakeInput::button(button, pressed);
+                if (!pressed)
+                    lock();
+            }
+            void scroll(int horizontal, int vertical) override {
+                FakeInput::scroll(horizontal, vertical);
+                lock();
+            }
+        };
+        FakeHyprland desktop;
+        QStringList log;
+        Hands hands([&] { return std::make_unique<Locking>(&desktop, &log, locksAfter); }, desktop.directory.path());
+        QSignalSpy finished(&hands, &Hands::finished), pressed(&hands, &Hands::pressed);
+        Hands::Step step;
+        step.action.type = Action::Type(type);
+        step.action.amount = 5;
+        step.action.text = "hello";
+        step.action.keys = QStringList{"Return"};
+        step.position = {700, 600};
+        step.hasPosition = true;
+        step.end = {900, 700};
+        step.layout = QRect(0, 0, 2500, 1500);
+        step.speed = "fast";
+        hands.perform(step);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(log, done);
+        QCOMPARE(pressed.count(), done.contains("left down") ? 1 : 0);
+        QCOMPARE(finished[0][0].value<Hands::Outcome>(), Hands::Failed);
+        QVERIFY(finished[0][1].toString().contains("locked"));
     }
 
     void aPointerThatEndsUpElsewhereDoesntClick() {
@@ -337,6 +523,118 @@ private slots:
         QCOMPARE(log, QStringList({"released", "released"}));
     }
 
+    // Hyprland can be too busy to answer for a moment. That is no lock screen, no other
+    // window and no user, but nothing is typed or pressed before it has answered.
+    void nothingIsPressedOnAGuess_data() {
+        QTest::addColumn<QByteArray>("question");
+        QTest::addColumn<bool>("types");
+        QTest::addColumn<bool>("forAMoment");
+        for (const bool forAMoment : {true, false}) {
+            const char *length = forAMoment ? "for a moment" : "for good";
+            QTest::addRow("whether it is locked, %s", length) << QByteArray("j/locked") << true << forAMoment;
+            QTest::addRow("which window is in front, %s", length) << QByteArray("j/activewindow") << true << forAMoment;
+            QTest::addRow("where the pointer is, %s", length) << QByteArray() << true << forAMoment;
+            QTest::addRow("where the pointer is before a click, %s", length) << QByteArray() << false << forAMoment;
+        }
+    }
+    void nothingIsPressedOnAGuess() {
+        QFETCH(QByteArray, question);
+        QFETCH(bool, types);
+        QFETCH(bool, forAMoment);
+        FakeHyprland desktop;
+        QStringList log;
+        Hands hands([&] { return std::make_unique<FakeInput>(&desktop, &log); }, desktop.directory.path());
+        QSignalSpy finished(&hands, &Hands::finished);
+        const auto silence = [&](bool silent) {
+            if (question.isEmpty()) {
+                desktop.silent = silent;
+                return;
+            }
+            const QMutexLocker locker(&desktop.lock);
+            if (silent)
+                desktop.answers[question] = "";
+            else
+                desktop.answers.remove(question);
+        };
+        Hands::Step step;
+        step.action.type = types ? Action::Type_ : Action::Click;
+        step.action.text = "hello";
+        step.window = "0x2";
+        step.position = {700, 300};
+        step.hasPosition = !types;
+        step.layout = QRect(0, 0, 2500, 1500);
+        step.speed = "fast";
+        silence(true);
+        hands.perform(step);
+        QTest::qWait(250);
+        QCOMPARE(finished.count(), 0);
+        QVERIFY2(!log.contains("left down") && !log.contains("typed hello"), qPrintable(log.join(", ")));
+        if (forAMoment)
+            silence(false);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(finished[0][0].value<Hands::Outcome>(), forAMoment ? Hands::Done : Hands::Unsure);
+        QCOMPARE(finished[0][1].toString(), forAMoment ? QString() : QString("Your desktop doesn't answer right now."));
+        QCOMPARE(log.contains(types ? "typed hello" : "left down"), forAMoment);
+    }
+
+    // Takeover hears of the keyboards just before the first press. When Hyprland refuses it
+    // then, that press doesn't come either.
+    void whatIsStoppedInTimeIsntPressed() {
+        FakeHyprland desktop;
+        QStringList log;
+        Hands hands([&] { return std::make_unique<FakeInput>(&desktop, &log); }, desktop.directory.path());
+        QSignalSpy finished(&hands, &Hands::finished);
+        connect(&hands, &Hands::devices, &hands, [&hands] { hands.halt(); });
+        Hands::Step step;
+        step.action.type = Action::Click;
+        hands.perform(step);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(finished[0][0].value<Hands::Outcome>(), Hands::Stopped);
+        QVERIFY2(!log.contains("left down"), qPrintable(log.join(", ")));
+    }
+
+    // The other thing that nobody can tell: how much of it got there.
+    void whatBreaksHalfwayIsNotDone_data() {
+        QTest::addColumn<int>("type");
+        QTest::addColumn<QString>("breaksAt");
+        QTest::newRow("a press") << int(Action::Click) << "left down";
+        QTest::newRow("letting go") << int(Action::Click) << "left up";
+        QTest::newRow("a drag") << int(Action::Drag) << "left down";
+        QTest::newRow("a scroll") << int(Action::Scroll) << "scroll 0 1";
+    }
+    void whatBreaksHalfwayIsNotDone() {
+        QFETCH(int, type);
+        QFETCH(QString, breaksAt);
+        FakeHyprland desktop;
+        QStringList log;
+        Hands hands([&] {
+            auto input = std::make_unique<FakeInput>(&desktop, &log);
+            input->breaksAt = breaksAt;
+            return input;
+        }, desktop.directory.path());
+        QSignalSpy finished(&hands, &Hands::finished), devices(&hands, &Hands::devices);
+        Hands::Step step;
+        step.action.type = Action::Type(type);
+        step.action.amount = 3;
+        step.position = {700, 300};
+        step.end = {900, 300};
+        step.hasPosition = true;
+        step.layout = QRect(0, 0, 2500, 1500);
+        step.speed = "fast";
+        hands.perform(step);
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(finished[0][0].value<Hands::Outcome>(), Hands::Unsure);
+        QVERIFY(finished[0][1].toString().contains("lost the mouse and keyboard halfway"));
+        // Once and not again, and a new connection lets go of what was held in the old.
+        QCOMPARE(log.count(breaksAt), 1);
+        QCOMPARE(log.mid(log.size() - 2), QStringList({"connected again", "released"}));
+        // Which has other keyboards, and Takeover has to know those.
+        QCOMPARE(devices.count(), 2);
+        hands.perform(step);
+        QTRY_COMPARE(finished.count(), 2);
+        QCOMPARE(finished[1][0].value<Hands::Outcome>(), Hands::Done);
+    }
+
     void aBusyCompositorIsNotTheUser() {
         FakeHyprland desktop;
         QStringList log;
@@ -351,7 +649,7 @@ private slots:
         desktop.silent = true;
         hands.perform(step);
         QTRY_COMPARE(finished.count(), 1);
-        QCOMPARE(finished[0][0].value<Hands::Outcome>(), Hands::Done);
+        QCOMPARE(finished[0][0].value<Hands::Outcome>(), Hands::Unsure);
         QVERIFY(!Hyprland(desktop.directory.path()).cursor());
     }
 
@@ -426,7 +724,7 @@ private slots:
         QTest::addColumn<QByteArray>("front");
         QTest::addColumn<bool>("types");
         QTest::newRow("no window") << QByteArray("{}") << false;
-        QTest::newRow("no answer") << QByteArray("") << true;
+        QTest::newRow("no answer") << QByteArray("") << false;
     }
     void nothingIsTypedWhenNothingHasTheKeyboard() {
         QFETCH(QByteArray, front);
@@ -508,9 +806,62 @@ private slots:
         const QByteArray some = desktop.evaluated().last();
         QVERIFY(some.contains("watch(\"ESCAPE\"") && some.contains("mouse:272") && some.size() < watching.size());
         takeover.watch(Takeover::Clicks);
+        // One that was still on its way was for what is over by now.
+        const qsizetype escaped = escape.size();
+        const qsizetype moved = mouse.size();
+        desktop.tell("custom>>omargo:escape");
+        desktop.tell("custom>>omargo:mouse");
+        QTRY_VERIFY(mouse.size() > moved);
+        QCOMPARE(escape.size(), escaped);
         QVERIFY(!desktop.evaluated().last().contains("ESCAPE"));
         takeover.watch(Takeover::Nothing);
         QVERIFY(!desktop.evaluated().last().contains("hl.bind"));
+    }
+
+    // Without it neither Escape nor the mouse stops anything.
+    void takeoverSaysWhenItDoesntWork() {
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        Takeover takeover(&hyprland);
+        QSignalSpy failed(&takeover, &Takeover::failed), connected(&hyprland, &Hyprland::connected);
+        const auto refuse = [&](int times) {
+            const QMutexLocker locker(&desktop.lock);
+            desktop.refused = "omargo_watch = {}";
+            desktop.refusals = times;
+        };
+        QVERIFY(!takeover.works());
+        // Bound, but nobody hears of it yet.
+        takeover.watch(Takeover::Everything);
+        QVERIFY(!takeover.works());
+        hyprland.follow();
+        QTRY_COMPARE(connected.count(), 1);
+        QVERIFY(takeover.works());
+        // Too busy for a moment is no reason to stop.
+        refuse(1);
+        takeover.setOwn({"one"}, {"two"});
+        QVERIFY(takeover.works());
+        QCOMPARE(failed.count(), 0);
+        refuse(1000);
+        takeover.setOwn({"three"}, {"four"});
+        QCOMPARE(failed.count(), 1);
+        QVERIFY(!takeover.works());
+        refuse(0);
+        QVERIFY(takeover.works());
+        // A reload of the configuration takes them away.
+        refuse(1000);
+        desktop.tell("configreloaded>>");
+        QTRY_COMPARE(failed.count(), 2);
+        QVERIFY(!takeover.works());
+        // It keeps asking by itself as well.
+        refuse(0);
+        const qsizetype before = desktop.evaluated().size();
+        QTRY_VERIFY(desktop.evaluated().size() > before);
+        // Beside an open panel or a thought there is nothing that has to be stopped.
+        takeover.watch(Takeover::Clicks);
+        refuse(2);
+        takeover.setOwn({"five"}, {"six"});
+        QCOMPARE(failed.count(), 2);
+        refuse(0);
     }
 
     void shortcutsAreWrittenOneWay_data() {
@@ -571,6 +922,26 @@ private slots:
         QVERIFY(desktop.evaluated().last().contains("omargo:up"));
         // Or letting go of Super first would leave the microphone on.
         QVERIFY(desktop.evaluated().last().contains("release = true, transparent = true"));
+    }
+
+    // Hyprland has the last word, and until then the old one has to go on working.
+    void aRefusedShortcutLeavesTheOldOne() {
+        FakeHyprland desktop;
+        QTemporaryDir directory;
+        Settings settings(directory.path() + "/settings.json");
+        Hyprland hyprland(desktop.directory.path());
+        Shortcut shortcut(&hyprland, &settings);
+        QVERIFY(shortcut.set("super+alt+p"));
+        desktop.refused = Hyprland::quoted("SUPER + ALT + K").toUtf8();
+        desktop.refusals = 1;
+        QVERIFY(!shortcut.set("super+alt+k"));
+        QVERIFY2(shortcut.problem().contains("SUPER + ALT + K"), qPrintable(shortcut.problem()));
+        QCOMPARE(settings.shortcut(), QString("SUPER + ALT + P"));
+        QVERIFY(desktop.evaluated().last().contains("hl.bind(" + Hyprland::quoted("SUPER + ALT + P").toUtf8()));
+        // The next one is judged by itself.
+        QVERIFY(shortcut.set("super+alt+l"));
+        QVERIFY(shortcut.problem().isEmpty());
+        QCOMPARE(settings.shortcut(), QString("SUPER + ALT + L"));
     }
 
     void aTaskDoesNotTakeTheShortcut() {
@@ -674,6 +1045,282 @@ private slots:
         QCOMPARE(count("BackSpace"), 1);
     }
 
+    void waitsForWords_data() {
+        QTest::addColumn<QByteArray>("step");
+        QTest::addColumn<QStringList>("words");
+        QTest::addColumn<QStringList>("gone");
+        QTest::addColumn<int>("amount");
+        const auto row = [](const char *name, const QByteArray &more, const QStringList &words, const QStringList &gone, int amount) {
+            QTest::newRow(name) << QByteArray("{\"do\":\"wait\"" + more + "}") << words << gone << amount;
+        };
+        const QStringList none, two{"Open", "Failed"};
+        row("just a while", "", none, none, 500);
+        row("a long while", ",\"amount\":9000", none, none, 5000);
+        row("a moment", ",\"amount\":1", none, none, 50);
+        row("two words", ",\"text\":\"Open|Failed\"", two, none, 10000);
+        row("a list", ",\"text\":[\"Open\",\"Failed\"]", two, none, 10000);
+        row("a list as text", ",\"text\":\"[\\\"Open\\\",\\\"Failed\\\"]\"", two, none, 10000);
+        row("spaces and twice", ",\"text\":\" Open  | failed|OPEN|| x\"", {"Open", "failed"}, none, 10000);
+        row("too many", ",\"text\":\"a1|b1|c1|d1|e1|f1|g1\"", {"a1", "b1", "c1", "d1", "e1", "f1"}, none, 10000);
+        row("seconds", ",\"text\":\"Open\",\"amount\":5", {"Open"}, none, 5000);
+        row("too long", ",\"text\":\"Open\",\"amount\":90000", {"Open"}, none, 30000);
+        row("too short", ",\"text\":\"Open\",\"amount\":\"200\"", {"Open"}, none, 1000);
+        row("no words but a time", ",\"text\":\"2 seconds\",\"amount\":2000", none, none, 2000);
+        row("gone", ",\"gone\":\"Loading\"", none, {"Loading"}, 10000);
+        row("both", ",\"gone\":\"Loading\",\"text\":\"Open\"", {"Open"}, none, 10000);
+        // As small models write it now.
+        row("a target", ",\"target\":\"the page\",\"amount\":700", none, none, 700);
+    }
+    void waitsForWords() {
+        QFETCH(QByteArray, step);
+        FakeHyprland desktop;
+        QString error;
+        const QList<Action> found = Tools::actions(QJsonDocument::fromJson("{\"steps\":[" + step + "]}").object(), twoWindows(desktop), &error);
+        QVERIFY2(error.isEmpty() && found.size() == 1, qPrintable(error));
+        QCOMPARE(found[0].type, Action::Wait);
+        QTEST(found[0].words, "words");
+        QTEST(found[0].gone, "gone");
+        QTEST(found[0].amount, "amount");
+    }
+
+    void anAwaitedClick_data() {
+        QTest::addColumn<QByteArray>("steps");
+        QTest::addColumn<QString>("why");
+        const QByteArray wait = R"({"do":"wait","text":"Open|Failed"},)";
+        QTest::newRow("no target") << QByteArray(wait + R"({"do":"click"})") << "";
+        QTest::newRow("the target") << QByteArray(wait + R"({"do":"click","target":"Open button"})") << "";
+        QTest::newRow("two in a row") << QByteArray(wait + R"({"do":"click","target":"Open"},)" + wait + R"({"do":"click","target":"Open"})") << "";
+        QTest::newRow("keys after it") << QByteArray(wait + R"({"do":"click"},{"do":"key","keys":"Ctrl+W"})") << "";
+        QTest::newRow("another target") << QByteArray(wait + R"({"do":"click","target":"Delete"})") << "say where";
+        QTest::newRow("the other word") << QByteArray(wait + R"({"do":"click","target":"Failed"})") << "say where";
+        QTest::newRow("another kind") << QByteArray(wait + R"({"do":"double_click","target":"Open"})") << "say where";
+        QTest::newRow("gone") << QByteArray(R"({"do":"wait","gone":"Open"},{"do":"click","target":"Open"})") << "say where";
+        QTest::newRow("just a while") << QByteArray(R"({"do":"wait"},{"do":"click","target":"Open"})") << "say where";
+        QTest::newRow("a step in between") << QByteArray(wait + R"({"do":"scroll"},{"do":"click","target":"Open"})") << "say where";
+        QTest::newRow("a number after it") << QByteArray(wait + R"({"do":"click"},{"do":"click","element":1})") << "leave that for the next call";
+        QTest::newRow("a place after it") << QByteArray(wait + R"({"do":"click"},{"do":"type","x":5,"y":5,"text":"a"})") << "leave that for the next call";
+        QTest::newRow("a form after it") << QByteArray(wait + R"({"do":"click"},{"do":"fill","text":"1=a"})") << "leave that for the next call";
+        QTest::newRow("too long together") << QByteArray(R"({"do":"wait","text":"Aa","amount":30000},{"do":"wait","text":"Bb","amount":30000},{"do":"wait","text":"Cc"})") << "more than a minute";
+    }
+    void anAwaitedClick() {
+        QFETCH(QByteArray, steps);
+        QFETCH(QString, why);
+        FakeHyprland desktop;
+        QString error;
+        const QList<Action> found = Tools::actions(QJsonDocument::fromJson("{\"steps\":[" + steps + "]}").object(), twoWindows(desktop), &error);
+        if (!why.isEmpty()) {
+            QVERIFY2(error.contains(why), qPrintable(error));
+            return;
+        }
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(found[1].type, Action::Click);
+        QVERIFY(found[1].awaited && !found[1].hasPosition && found[1].element == 0);
+        QCOMPARE(found[1].target, QString("Open"));
+    }
+
+    void anErrand() {
+        FakeHyprland desktop;
+        const Observation seen = twoWindows(desktop);
+        QString error;
+        const auto read = [&](const QByteArray &json) {
+            error.clear();
+            return Tools::errand(QJsonDocument::fromJson(json).object(), seen, &error);
+        };
+        Tools::Errand found = read(R"({"done":"Export complete|Export finished|Stopped","failed":["Export failed","stopped"],"say":"De export is klaar."})");
+        QCOMPARE(found.done, QStringList({"Export complete", "Export finished"}));
+        QCOMPARE(found.failed, QStringList({"Export failed", "stopped"}));
+        QCOMPARE(found.say, QString("De export is klaar."));
+        QVERIFY(!found.window.isValid() && !found.ends && error.isEmpty());
+        found = read(R"({"window":"W2","say":"The build is done."})");
+        QCOMPARE(found.window.address, seen.windows[1].address);
+        QVERIFY(!found.ends && error.isEmpty());
+        QVERIFY(read("{}").ends);
+        read(R"({"window":"w9","done":"Ready"})");
+        QVERIFY(error.contains("w9"));
+    }
+
+    static Observation form(FakeHyprland &desktop) {
+        Observation seen = twoWindows(desktop);
+        const auto add = [&](QList<Element> *to, int id, const QString &role, const QString &name, const QString &value = {}) -> Element & {
+            Element element;
+            element.id = id;
+            element.role = role;
+            element.name = name;
+            element.value = value;
+            element.box = QRect(1100, 500 + id * 20, 80, 16);
+            element.editable = role == "text field";
+            to->append(element);
+            return to->last();
+        };
+        seen.elements.clear();
+        add(&seen.elements, 1, "text field", "Name");
+        add(&seen.elements, 2, "text field", "City", "Oslo");
+        add(&seen.elements, 3, "dropdown", "Size", "Small").choices = {"Small", "Medium", "Extra medium", "Large"};
+        add(&seen.elements, 4, "checkbox", "News").checked = true;
+        add(&seen.elements, 5, "radio button", "By post");
+        add(&seen.elements, 6, "number field", "Persons", "0");
+        add(&seen.elements, 7, "button", "Send");
+        add(&seen.elements, 11, "slider", "Volume", "40");
+        add(&seen.elements, 8, "text field", "Old").enabled = false;
+        add(&seen.beyond, 9, "text field", "Remarks");
+        add(&seen.beyond, 10, "text field", "Password").password = true;
+        return seen;
+    }
+
+    void aFormIsFilledIn() {
+        FakeHyprland desktop;
+        const Observation seen = form(desktop);
+        QString error;
+        const auto fill = [&](const QString &text) {
+            QStringList parts;
+            for (const Action &step : Tools::actions(QJsonObject{{"steps", QJsonArray{QJsonObject{{"do", "fill"}, {"text", text}}}}}, seen, &error)) {
+                static const QHash<int, QString> names{{Action::Enter, "enter"}, {Action::Click, "click"}, {Action::Key, "key"}, {Action::Type_, "type"},
+                                                       {Action::Choose, "choose"}, {Action::Verify, "verify"}};
+                parts << (names.value(step.type) + ' ' + (step.type == Action::Key ? step.keys.last() : !step.text.isEmpty() ? step.text : QString::number(step.element))).trimmed();
+            }
+            return parts.join(", ");
+        };
+        const QString all = fill("1=Ada Lovelace\n[9] = no nuts, please: thanks\r\n3=large\n4=off\n5=on\n6=3");
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const QString mark = QString(fill("1=x")).section(", ", 1, 1);
+        QCOMPARE(all, QString("enter 1, %1, type Ada Lovelace, enter 9, %1, type no nuts, please: thanks, enter 3, choose Large, click 4, click 5, enter 6, type 3, verify 0").arg(mark));
+        // What is so already is only read back.
+        QCOMPARE(fill("2=Oslo\n3=Small\n4=on"), QString("verify 0"));
+        // Nothing in it empties a field.
+        QVERIFY(fill("2=").startsWith("enter 2, " + mark + ", key"));
+        // One choice that has it in its name will do, more than one won't.
+        QVERIFY(fill("3=extra").contains("choose Extra medium"));
+        QCOMPARE(fill("3=medium"), QString("enter 3, choose Medium, verify 0"));
+        for (const auto &[text, why] : QList<QPair<QString, QString>>{{"3=Huge", "no choice"}, {"3=m", "no choice"}, {"4=maybe", "on or off"}, {"7=on", "can't be filled in"}, {"11=60", "Click it, then use the arrow keys and read its value"},
+                                                                      {"8=x", "disabled"}, {"10=hunter2", "leave it to the user"}, {"12=x", "isn't in the newest list"},
+                                                                      {"1=a\n1=b", "twice"}, {"Ada", "isn't a field's number"}, {"1=a\tb", "control character"}, {"", "text"},
+                                                                      {"1=" + QString(3000, 'x'), "2000"}}) {
+            QCOMPARE(fill(text), QString());
+            QVERIFY2(error.contains(why), qPrintable(why + ": " + error));
+            QVERIFY(!error.contains("hunter2"));
+        }
+        // The list tells what there is out of view, and what to pick from.
+        const QString told = Tools::describe(seen, {});
+        QVERIFY2(told.contains("choices: \"Small\", \"Medium\""), qPrintable(told));
+        QVERIFY(told.contains("out of view:\n[9] text field \"Remarks\"") && told.contains("[10] text field \"Password\" (password: leave to the user)"));
+    }
+
+    void whatAFieldHoldsIsCompared_data() {
+        QTest::addColumn<QString>("role");
+        QTest::addColumn<QString>("value");
+        QTest::addColumn<QString>("expected");
+        QTest::addColumn<bool>("holds");
+        QTest::newRow("the same") << "text field" << "Ada" << "Ada" << true;
+        QTest::newRow("in capitals") << "text field" << "BE-12" << "be-12" << true;
+        QTest::newRow("laid out by the page") << "text field" << "555 0169" << "555-0169" << true;
+        QTest::newRow("a number") << "number field" << "5" << "05" << true;
+        QTest::newRow("an amount") << "text field" << "99.50" << "99.5" << true;
+        QTest::newRow("another number") << "number field" << "50" << "5" << false;
+        QTest::newRow("cut off") << "text field" << "longe" << "longer than five" << false;
+        QTest::newRow("still empty") << "text field" << "" << "Ada" << false;
+        QTest::newRow("emptied") << "text field" << "" << "" << true;
+        QTest::newRow("not emptied") << "text field" << "Ada" << "" << false;
+        QTest::newRow("a sign that matters") << "text field" << "5" << "-5" << false;
+        for (const auto &[value, expected] : QList<QPair<const char *, const char *>>{
+                 {"1,250.50", "1250.50"}, {"$1,250.50", "$1250.50"}, {"1.250,50", "1250,50"}, {"1,250,000.00", "1250000.00"}, {"1,250.00", "1250"}, {"1250", "1,250"},
+                 {"12/28/2026", "12282026"}, {"10:30", "1030"}, {"12/28", "1228"}, {"02 555 01 02", "02 555.01.02"}, {"12:30", "12.30"}, {"1 250,00 EUR", "1250"},
+                 {"4111 1111 1111 1111", "4111111111111111"}, {"Room 1,250", "Room 1250"}, {"1", "01"}, {"06 12 34 56 78", "06-12345678"}})
+            QTest::addRow("%s for %s", value, expected) << "text field" << value << expected << true;
+        for (const auto &[value, expected] : QList<QPair<const char *, const char *>>{
+                 {"12.50", "125.0"}, {"1250", "12.50"}, {"125", "12.5"}, {"1,250.50", "12505.0"}, {"Room 1250", "Room 12.50"}, {"612345678", "0612345678"},
+                 {"4111111111111112", "4111111111111111"}, {"1/12 at 3", "11/2 at 3"}, {"125000", "1,250.00"}, {"-1,250", "1250"}})
+            QTest::addRow("%s for %s", value, expected) << "text field" << value << expected << false;
+        QTest::newRow("as a browser passes it on") << "number field" << "123456792" << "123456789" << true;
+        QTest::newRow("in a text it is another") << "text field" << "123456792" << "123456789" << false;
+        QTest::newRow("another sign, in money") << "text field" << QString::fromUtf8("€ 5") << "-5" << false;
+        QTest::newRow("the same sign, in money") << "text field" << QString::fromUtf8("€ -5") << "-5" << true;
+        QTest::newRow("ten times as much") << "number field" << "125" << "12,5" << false;
+        QTest::newRow("a hundred times as much") << "text field" << QString::fromUtf8("€ 1250") << "12,50" << false;
+        QTest::newRow("in money") << "text field" << QString::fromUtf8("€ 12.50") << "12,50" << true;
+        QTest::newRow("in thousands") << "text field" << "1,250" << "1250" << true;
+        QTest::newRow("another day") << "text field" << "11/2/2026" << "1/12/2026" << false;
+        QTest::newRow("a day written the same way") << "text field" << "1-12-2026" << "1/12/2026" << true;
+        QTest::newRow("too long to read whole") << "text field" << QString(200, 'x') + QChar(0x2026) << QString(500, 'x') << true;
+        // A point or a dash more or less is somebody else's address, another file or another
+        // password, and the user would hear that it was filled in.
+        for (const auto &[value, expected] : QList<QPair<const char *, const char *>>{
+                 {"alex.smith@example.org", "alexsmith@example.org"}, {"alexsmith@example.org", "alex.smith@example.org"}, {"alex-smith@example.org", "alex.smith@example.org"},
+                 {"alexsmith@example.org,", "alex.smith@example.org"}, {"alex@example.org, eve@example.org", "alex@example.org"},
+                 {"alex.smith2@example.org", "alexsmith.2@example.org"}, {"smith.2@example.org", "smith2@example.org"}, {"anna_maria", "annamaria"}, {"anna-maria", "annamaria"},
+                 {"Smith Jones", "Smith-Jones"}, {"photo1.png", "photo-1.png"}, {"etc/hosts", "/etc/hosts"}, {"example.org/ab", "example.org/a/b"}, {"example.org:8080", "example.org8080"},
+                 {"hunter2", "hunter2!"}, {"hunter2!", "hunter2?"}, {"tr0ub4dor&3", "tr0ub4dor3"}, {"C", "C++"}, {"ab", "a;b"}, {"Mail it to a.b@example.org", "Mail it to ab@example.org"}})
+            QTest::addRow("%s for %s", value, expected) << "text field" << QString::fromUtf8(value) << QString::fromUtf8(expected) << false;
+        // What a field makes of it by itself is no other text.
+        for (const auto &[value, expected] : QList<QPair<const char *, const char *>>{
+                 {"It’s “fine” – really…", "It's \"fine\" -- really..."}, {"“tea”", "\"tea\""}, {"don’t", "don't"}, {"one\u00a0two", "one two"}, {"Hi Ann,see you", "Hi Ann, see you"},
+                 {"red, blue", "red,blue"}, {"this is bold", "this is **bold**"}, {"BE68 5390 0754 7034", "BE68539007547034"}, {"NL 0012.34.567.B01", "NL001234567B01"},
+                 {"ABCD-EFGH-1234", "abcdefgh1234"}, {"1234 AB", "1234AB"}, {"10-Dec-2026", "10 Dec 2026"}, {"+32 470 12 34 56", "+32470123456"}, {"(02) 555 01 02", "02 555 01 02"},
+                 {"https://example.org/", "https://example.org"}, {"a.b@example.org, c@example.org", "a.b@example.org,c@example.org"},
+                 {"alex@example.org, ", "alex@example.org"}, {"alex.smith@example.org;", "alex.smith@example.org"},
+                 {"Hi 👨👧", "Hi 👨\u200d👧"}})
+            QTest::addRow("%s for %s", value, expected) << "text field" << QString::fromUtf8(value) << QString::fromUtf8(expected) << true;
+    }
+    void whatAFieldHoldsIsCompared() {
+        QFETCH(QString, role);
+        QFETCH(QString, value);
+        QFETCH(QString, expected);
+        Element field;
+        field.role = role;
+        field.value = value;
+        QTEST(Tools::holds(field, expected), "holds");
+    }
+
+    // Some apps call a field or a dropdown what is in it, and then its value is empty here.
+    // Emptying one that wasn't emptied passed for done, and a choice that was made for one
+    // that wasn't.
+    void whatIsInAFieldMayBeItsName() {
+        Element field;
+        field.role = "text field";
+        field.editable = field.namedByValue = true;
+        field.name = "Ada";
+        QVERIFY(!Tools::holds(field, ""));
+        QVERIFY(Tools::holds(field, "Ada"));
+        QVERIFY(!Tools::holds(field, "Eve"));
+        // A name is cut off sooner than a value.
+        field.name = QString(79, 'x') + QChar(0x2026);
+        QVERIFY(Tools::holds(field, QString(150, 'x')));
+        QVERIFY(!Tools::holds(field, QString(150, 'y')));
+        // Whoever asks hears that it was no more than the beginning.
+        bool begins = false;
+        QVERIFY(Tools::holds(field, QString(150, 'x'), &begins) && begins);
+        QVERIFY(!Tools::holds(field, QString(150, 'y'), &begins) && !begins);
+        field.value = QString(150, 'x');
+        QVERIFY(Tools::holds(field, QString(150, 'x'), &begins) && !begins);
+        QVERIFY(!Tools::holds(field, QString(149, 'x') + 'y', &begins));
+        field.value.clear();
+        Element list;
+        list.role = "dropdown";
+        list.name = "Medium";
+        QVERIFY(!Tools::holds(list, "Medium"));
+        list.namedByValue = true;
+        QVERIFY(Tools::holds(list, "Medium"));
+        QVERIFY(!Tools::holds(list, "Large"));
+
+        // Nor is there anything to do when it is there already, or nothing when it isn't.
+        FakeHyprland desktop;
+        Observation seen = twoWindows(desktop);
+        field.name = "Ada";
+        field.id = 1;
+        list.id = 2;
+        list.choices = {"Medium", "Large"};
+        seen.elements = {field, list};
+        const auto kinds = [&](const QString &text) {
+            QString error;
+            QList<int> found;
+            for (const Action &step : Tools::actions(QJsonObject{{"steps", QJsonArray{QJsonObject{{"do", "fill"}, {"text", text}}}}}, seen, &error))
+                found << int(step.type);
+            return found;
+        };
+        QCOMPARE(kinds("1=Ada\n2=Medium"), QList<int>{Action::Verify});
+        QCOMPARE(kinds("1="), (QList<int>{Action::Enter, Action::Key, Action::Key, Action::Verify}));
+        QCOMPARE(kinds("2=Large"), (QList<int>{Action::Enter, Action::Choose, Action::Verify}));
+    }
+
     void hiddenKeysAreNotTyped() {
         FakeHyprland desktop;
         const Observation seen = twoWindows(desktop);
@@ -693,6 +1340,97 @@ private slots:
         QVERIFY(told.contains("w3 music \"Song\" — workspace special:other"));
         // The middle of the button, in the picture, which is half the size.
         QVERIFY2(told.contains("[1] button \"Save\" 569,59") || told.contains("[1] button \"Save\" 570,60"), qPrintable(told));
+    }
+
+    void aListThatIsCutShortSaysSo() {
+        FakeHyprland desktop;
+        Observation seen = twoWindows(desktop);
+        QVERIFY(!Tools::describe(seen, {}).contains("isn't complete"));
+        seen.complete = false;
+        QVERIFY(Tools::describe(seen, {}).contains("This list isn't complete."));
+        seen.tooMany = true;
+        QVERIFY(Tools::describe(seen, {}).contains("This list isn't complete: the window has more in it"));
+        seen.tooSlow = true;
+        QVERIFY(Tools::describe(seen, {}).contains("This list isn't complete: the app was too slow"));
+        // Without a list it says that, and no more.
+        seen.elements.clear();
+        QVERIFY(!Tools::describe(seen, {}).contains("isn't complete"));
+
+        Element row = twoWindows(desktop).elements.first();
+        row.role = "list item";
+        row.lastOnShow = true;
+        seen.elements = {row};
+        QVERIFY(Tools::describe(seen, {}).contains("(this list goes on below)"));
+    }
+
+    void aMenuOverTheWindowsIsTold() {
+        FakeHyprland desktop;
+        QVERIFY(!Tools::describe(twoWindows(desktop), {}).contains("lies over"));
+        desktop.answer("j/layers", R"({"A":{"levels":{"3":[{"namespace":"omarchy-menu"}]}}})");
+        const QString told = Tools::describe(twoWindows(desktop), {});
+        QVERIFY2(told.contains("\"omarchy-menu\", a menu or panel of the desktop, lies over the windows"), qPrintable(told));
+        QVERIFY(told.contains("can't be reached before it is closed"));
+        // Also where nothing is open, and then it has the keyboard all the same.
+        Observation seen = twoWindows(desktop);
+        seen.window = {};
+        seen.elements.clear();
+        QVERIFY(Tools::describe(seen, {}).contains("There is no window on this monitor."));
+        seen.overlay.clear();
+        QVERIFY(Tools::describe(seen, {}).contains("There is no window on this monitor, and nothing here has the keyboard."));
+    }
+
+    void monitorsAreToldByWhereTheyAre() {
+        FakeHyprland desktop;
+        const auto told = [&] { return Tools::describe(twoWindows(desktop), {}); };
+        QVERIFY2(told().contains("monitor A, workspace 1. The user is here."), qPrintable(told()));
+        QVERIFY2(told().contains("Other monitors, not in the picture: B (right of this one, workspace 5, no window)."), qPrintable(told()));
+        const auto second = [&](const QByteArray &at, const QByteArray &focused) {
+            desktop.answer("j/monitors", R"([{"id":0,"name":"A","width":2000,"height":1000,"x":0,"y":500,"scale":1,"focused":)" + QByteArray(focused == "true" ? "false" : "true") + R"(,
+                "activeWorkspace":{"name":"1"},"specialWorkspace":{"name":""}},{"id":1,"name":"B","width":1000,"height":500,)" + at + R"(,"scale":1,"focused":)" + focused + R"(,
+                "activeWorkspace":{"name":"13"},"specialWorkspace":{"name":""}}])");
+        };
+        second(R"("x":0,"y":0)", "true");
+        QVERIFY2(told().contains("B (above this one, the user is here, workspace 13, no window)") && !told().contains("The user is here."), qPrintable(told()));
+        second(R"("x":-1000,"y":600)", "false");
+        QVERIFY(told().contains("B (left of this one"));
+        second(R"("x":2000,"y":1500)", "false");
+        QVERIFY(told().contains("B (right of and below this one"));
+        // Where they overlap, neither is beside the other.
+        second(R"("x":1500,"y":700)", "false");
+        QVERIFY2(told().contains("B (workspace 13"), qPrintable(told()));
+    }
+
+    // Omarchy gives every monitor its own 1 to 10, and Hyprland numbers them on.
+    void aWorkspaceHasTheNumberOfTheBar() {
+        FakeHyprland desktop;
+        QVERIFY(QDir(desktop.directory.path()).mkpath("omarchy/monitors"));
+        QFile file(desktop.directory.path() + "/omarchy/monitors/workspaces");
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("0\tA\tSome Monitor 1\n1\tB\tOther Monitor 2\n2\t\tOne That Is Gone\n");
+        file.close();
+        desktop.answer("j/monitors", R"([{"id":0,"name":"A","width":2000,"height":1000,"x":0,"y":500,"scale":1,"focused":true,
+            "activeWorkspace":{"name":"1"},"specialWorkspace":{"name":""}},{"id":1,"name":"B","width":1000,"height":500,"x":2000,"y":500,"scale":1,"focused":false,
+            "activeWorkspace":{"name":"13"},"specialWorkspace":{"name":""}}])");
+        const auto window = [](const QByteArray &address, const QByteArray &workspace, const QByteArray &monitor, const QByteArray &order) {
+            return QByteArray(R"({"address":"0x9","stableId":"0x9","pid":20,"mapped":true,"hidden":false,"at":[2000,500],"size":[500,400],
+                "workspace":{"name":"WORKSPACE"},"monitor":MONITOR,"class":"mail","title":"Inbox 0x9","fullscreen":0,"focusHistoryID":ORDER})")
+                .replace("0x9", address).replace("WORKSPACE", workspace).replace("MONITOR", monitor).replace("ORDER", order);
+        };
+        desktop.addWindow(window("0x4", "13", "1", "3"));
+        desktop.addWindow(window("0x5", "20", "1", "4"));
+        desktop.addWindow(window("0x6", "24", "0", "5"));
+        desktop.addWindow(window("0x7", "7", "0", "6"));
+        const QString told = Tools::describe(twoWindows(desktop), {});
+        QVERIFY2(told.contains("B (right of this one, workspace 3, w4 in front)"), qPrintable(told));
+        QVERIFY(told.contains("Inbox 0x4\" — on screen, B"));
+        QVERIFY(told.contains("Inbox 0x5\" — workspace 10, monitor B"));
+        QVERIFY(told.contains("Inbox 0x6\" — workspace 24 (of a monitor that isn't connected)"));
+        QVERIFY(told.contains("Inbox 0x7\" — workspace 7\n"));
+        QVERIFY(told.contains("Each has its own workspaces"));
+        // Without Omarchy they are what Hyprland calls them.
+        QVERIFY(file.remove());
+        const QString plain = Tools::describe(twoWindows(desktop), {});
+        QVERIFY(plain.contains("workspace 20, monitor B") && !plain.contains("Each has its own workspaces"));
     }
 
     void aWindowIsMovedToAWorkspace() {
@@ -737,6 +1475,38 @@ private slots:
         QCOMPARE(risky.size(), 3);
         QCOMPARE(risky[1].risk, QString());
         QCOMPARE(risky[2].risk, QString("send"));
+    }
+
+    void aTableGoesIntoASheetAtOnce() {
+        FakeHyprland desktop;
+        Observation seen = twoWindows(desktop);
+        QString table;
+        for (int row = 0; row < 12; ++row)
+            table += "Year\t" + QString::number(row) + "\t100\t=A1*2\r\n";
+        const auto steps = [&](const QJsonObject &step, QString *error) { return Tools::actions(QJsonObject{{"steps", QJsonArray{step}}}, seen, error); };
+        QString error;
+        QVERIFY(steps({{"do", "type"}, {"text", table}}, &error).isEmpty() && error.contains("too many tabs"));
+
+        Element sheet;
+        sheet.id = 7;
+        sheet.role = "spreadsheet";
+        sheet.name = "Sheet Costs";
+        sheet.editable = sheet.focused = true;
+        sheet.box = QRect(50, 100, 500, 400);
+        seen.elements << sheet;
+        for (const QJsonObject &step : {QJsonObject{{"do", "type"}, {"text", table}}, QJsonObject{{"do", "type"}, {"text", table}, {"element", 7}}}) {
+            error.clear();
+            const QList<Action> found = steps(step, &error);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            // And no click in the middle of it, which would select another cell.
+            QCOMPARE(found.size(), 1);
+            QCOMPARE(found[0].text, QString(table).remove('\r'));
+        }
+        QVERIFY(Tools::describe(seen, {}).contains("one type step fills in a whole table"));
+        QVERIFY(steps({{"do", "fill"}, {"text", "7=1"}}, &error).isEmpty() && error.contains("whole sheet"));
+        // Nobody knows which cell that would be.
+        seen.elements.last().focused = false;
+        QVERIFY(steps({{"do", "type"}, {"text", table}, {"element", 7}}, &error).isEmpty() && error.contains("click the cell"));
     }
 
     void stepsBecomeActions() {
@@ -789,6 +1559,39 @@ private slots:
         QVERIFY(seen.region.contains(last[0].position.toPoint()));
         // One further is the next monitor.
         QVERIFY(clickAt(picture, 0).isEmpty() && clickAt(0, picture / 2).isEmpty());
+    }
+
+    // A place in the last pixel of the picture, not at its beginning, was the first one of
+    // the monitor next to it, where another window gets the click.
+    void theLastPixelStaysOnTheMonitor() {
+        Observation seen;
+        seen.region = QRect(0, 0, 1920, 1080);
+        seen.image = QImage(1280, 720, QImage::Format_RGB32);
+        QString error;
+        const auto steps = Tools::actions({{"steps", QJsonArray{QJsonObject{{"do", "drag"}, {"x", 1279.75}, {"y", 123}, {"to_x", 5.9}, {"to_y", 719.99}}}}}, seen, &error);
+        QVERIFY2(steps.size() == 1 && error.isEmpty(), qPrintable(error));
+        QCOMPARE(steps[0].position, QPointF(1919, 185));
+        QCOMPARE(steps[0].end, QPointF(8, 1079));
+    }
+
+    // Rounded, half a number is some other control. Left out, a text would go to
+    // whatever has the keyboard.
+    void halfANumberIsNoControl_data() {
+        QTest::addColumn<QByteArray>("step");
+        QTest::newRow("a click") << QByteArray(R"({"do":"click","element":1.9})");
+        QTest::newRow("a click with a place as well") << QByteArray(R"({"do":"click","element":1.9,"x":5,"y":5})");
+        QTest::newRow("as a text") << QByteArray(R"({"do":"click","element":"1.5"})");
+        QTest::newRow("typing") << QByteArray(R"({"do":"type","element":1.9,"text":"hello"})");
+        QTest::newRow("filling in") << QByteArray(R"({"do":"fill","element":1.9,"text":"hello"})");
+    }
+    void halfANumberIsNoControl() {
+        QFETCH(QByteArray, step);
+        FakeHyprland desktop;
+        QString error;
+        const auto steps = Tools::actions(QJsonDocument::fromJson("{\"steps\":[" + step + "]}").object(), twoWindows(desktop), &error);
+        QVERIFY(steps.isEmpty() && !error.isEmpty());
+        // One that is whole is, however it is written.
+        QCOMPARE(Tools::actions({{"steps", QJsonArray{QJsonObject{{"do", "click"}, {"element", "1.0"}}}}}, twoWindows(desktop), &error).size(), 1);
     }
 
     void aControlHasANumberOfItsOwn_data() {
@@ -939,6 +1742,139 @@ private slots:
             QVERIFY2(shortcut.problem().endsWith(QString("Workspace %1").arg(digit)), qPrintable(shortcut.problem()));
         }
         QVERIFY(shortcut.set("super+0"));
+    }
+
+    // What Hyprland was told about its own pointer.
+    static QList<QByteArray> aboutThePointer(FakeHyprland &desktop) {
+        QList<QByteArray> found;
+        for (const QByteArray &line : desktop.evaluated())
+            if (line.contains("omargo_pointer"))
+                found << line;
+        return found;
+    }
+
+    void thePointerIsOnlyBorrowed() {
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        {
+            RealPointer pointer(&hyprland);
+            QSignalSpy changed(&pointer, &RealPointer::changed);
+            // Nothing was taken, so there is nothing to give back.
+            pointer.show();
+            QVERIFY(aboutThePointer(desktop).isEmpty() && changed.isEmpty());
+
+            pointer.hide();
+            pointer.hide();
+            QCOMPARE(changed.size(), 1);
+            QCOMPARE(aboutThePointer(desktop).size(), 1);
+            const QByteArray taken = aboutThePointer(desktop)[0];
+            // Who has it already only gets more time, and what the user has is
+            // looked up before that is changed, and not again.
+            const auto at = [&](const char *part) { return taken.indexOf(part); };
+            QVERIFY(at("if omargo_pointer then omargo_pointer.timer:set_timeout(2000) else ") > 0);
+            QVERIFY(at(" else ") < at("hl.get_config(\"cursor.invisible\")"));
+            // The way back is there before it is gone.
+            QVERIFY(at("hl.timer(back, { timeout = 2000") > 0 && at("hl.timer(") < at("invisible = true"));
+
+            // Well before the two seconds are over, each time.
+            QTRY_COMPARE_WITH_TIMEOUT(aboutThePointer(desktop).size(), 3, 1900);
+            QCOMPARE(aboutThePointer(desktop)[2], taken);
+            QCOMPARE(changed.size(), 1);
+            // Hyprland has to look when it is back as well.
+            pointer.show();
+            QCOMPARE(changed.size(), 2);
+            QCOMPARE(aboutThePointer(desktop).size(), 4);
+            QVERIFY(aboutThePointer(desktop)[3].contains("omargo_pointer.back()"));
+            QTest::qWait(800);
+            QCOMPARE(aboutThePointer(desktop).size(), 4);
+
+            pointer.hide();
+            QCOMPARE(aboutThePointer(desktop).size(), 5);
+        }
+        // Omargo quits.
+        QCOMPARE(aboutThePointer(desktop).size(), 6);
+        QVERIFY(aboutThePointer(desktop)[5].contains("omargo_pointer.back()"));
+    }
+
+    void aPointerThatCantBeHiddenStays() {
+        FakeHyprland desktop;
+        desktop.refused = "omargo_pointer";
+        desktop.refusals = 1;
+        Hyprland hyprland(desktop.directory.path());
+        RealPointer pointer(&hyprland);
+        QSignalSpy changed(&pointer, &RealPointer::changed);
+        pointer.hide();
+        QTest::qWait(700);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(aboutThePointer(desktop).size(), 1);
+        // The line may have been carried out all the same, and only the answer lost.
+        pointer.show();
+        QVERIFY(aboutThePointer(desktop).last().contains("omargo_pointer.back()"));
+        // The next time it is tried again.
+        changed.clear();
+        pointer.hide();
+        QCOMPARE(changed.size(), 1);
+    }
+
+    void aReloadBringsThePointerBackForAMomentOnly() {
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        RealPointer pointer(&hyprland);
+        QSignalSpy changed(&pointer, &RealPointer::changed);
+        const auto rules = [&] {
+            const QList<QByteArray> lines = desktop.evaluated();
+            return std::count_if(lines.cbegin(), lines.cend(), [](const QByteArray &line) { return line.contains("hl.layer_rule("); });
+        };
+        hyprland.follow();
+        // The arrow over everything, a menu that opens later as well.
+        QTRY_COMPARE(rules(), 1);
+        QTRY_VERIFY(!desktop.listeners.isEmpty());
+        desktop.tell("configreloaded>>");
+        QTRY_COMPARE(rules(), 2);
+        QVERIFY(aboutThePointer(desktop).isEmpty());
+        pointer.hide();
+        desktop.tell("configreloaded>>");
+        QTRY_COMPARE(changed.size(), 2);
+        QCOMPARE(rules(), 3);
+        QCOMPARE(aboutThePointer(desktop).size(), 2);
+    }
+
+    void hyprlandIsStirredHalfwayAStep() {
+        FakeHyprland desktop;
+        QStringList log;
+        Hands hands([&] { return std::make_unique<FakeInput>(&desktop, &log); }, desktop.directory.path());
+        QSignalSpy finished(&hands, &Hands::finished), moved(&hands, &Hands::moved);
+        // Not with a keyboard that isn't there yet, or that passes for the user's.
+        hands.stir();
+        Hands::Step step;
+        step.action.type = Action::Click;
+        step.position = {1900, 1400};
+        step.hasPosition = true;
+        step.layout = QRect(0, 0, 2500, 1500);
+        step.speed = "calm";
+        hands.perform(step);
+        QTRY_VERIFY(moved.size() > 3);
+        hands.stir();
+        QCOMPARE(finished.size(), 0);
+        QTRY_COMPARE(finished.size(), 1);
+        // The first when it could, and the second before it got there.
+        QCOMPARE(log, QStringList({"stir", "stir", "left down", "left up", "released"}));
+        // With no step to do it comes at once. The key may have hidden the pointer, so
+        // that is moved after it, to where it is already.
+        const auto moves = [&] {
+            const QList<QByteArray> lines = desktop.evaluated();
+            return std::count_if(lines.cbegin(), lines.cend(), [](const QByteArray &line) { return line.contains("hl.dsp.cursor.move({ x = at.x, y = at.y })"); });
+        };
+        QCOMPARE(moves(), 0);
+        hands.stir();
+        QTRY_COMPARE(moves(), 1);
+        QCOMPARE(log.count("stir"), 3);
+        // A locked screen gets no key at all.
+        desktop.answer("j/locked", R"({"locked":true})");
+        hands.stir();
+        QTest::qWait(50);
+        QCOMPARE(log.count("stir"), 3);
+        QCOMPARE(moves(), 1);
     }
 };
 

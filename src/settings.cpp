@@ -1,5 +1,7 @@
 #include "settings.h"
 
+#include "codexvoice.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -8,6 +10,9 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QStandardPaths>
+
+#include <functional>
+#include <utility>
 
 namespace {
 
@@ -29,9 +34,19 @@ const QJsonObject &defaults() {
         {"talking", "always"},
         {"hearing", "ai"},
         {"speaks", true},
+        {"voice", CodexVoice::voices().constFirst()},
         {"startAtLogin", false},
         {"keepLog", true},
         {"learns", true},
+        {"debug", false},
+        {"presentation", "bar"},
+        {"sidebar", true},
+        {"showsLevels", true},
+        {"showsModel", true},
+        // Whoever looks along at the screen needn't read that.
+        {"showsRequest", false},
+        {"showsNext", true},
+        {"introduced", false},
     };
     return values;
 }
@@ -40,7 +55,8 @@ const QJsonObject &defaults() {
 const QHash<QString, QStringList> &choices() {
     static const QHash<QString, QStringList> known{{"view", {"screen", "window"}}, {"confirm", {"risky", "always"}},
                                                    {"speed", {"calm", "balanced", "fast"}}, {"cookies", {"", "accept", "refuse", "ask"}},
-                                                   {"talking", {"always", "held"}}, {"hearing", {"ai", "here"}}};
+                                                   {"talking", {"always", "held"}}, {"hearing", {"ai", "here"}},
+                                                   {"voice", CodexVoice::voices() << "here"}, {"presentation", {"bar", "compact", "off"}}};
     return known;
 }
 
@@ -53,17 +69,20 @@ QString Settings::configDirectory() {
 Settings::Settings(const QString &file, QObject *parent)
     : QObject(parent), m_file(file.isEmpty() ? configDirectory() + "/settings.json" : file) {
     QFile stored(m_file);
-    if (stored.open(QIODevice::ReadOnly)) {
-        const QByteArray text = stored.readAll();
-        const QJsonDocument read = QJsonDocument::fromJson(text);
-        m_values = read.object();
-        // One comma too many, and the next change would write over all of it.
-        if (!read.isObject() && !text.trimmed().isEmpty()) {
-            m_setAside = m_file + ".broken";
-            QFile::remove(m_setAside);
-            stored.close();
-            QFile::rename(m_file, m_setAside);
-        }
+    const bool there = stored.exists(), opened = stored.open(QIODevice::ReadOnly);
+    const QByteArray text = opened ? stored.readAll() : QByteArray();
+    const QJsonDocument read = QJsonDocument::fromJson(text);
+    m_values = read.object();
+    // One comma too many, or a file that nobody may read, and the next change would
+    // write over all of it.
+    if (there && (!opened || (!read.isObject() && !text.trimmed().isEmpty()))) {
+        stored.close();
+        // An earlier one may hold what this one doesn't.
+        m_setAside = m_file + ".broken";
+        for (int number = 2; QFileInfo::exists(m_setAside) || QFileInfo(m_setAside).isSymLink(); ++number)
+            m_setAside = m_file + ".broken-" + QString::number(number);
+        if (!QFile::rename(m_file, m_setAside))
+            m_setAside = m_file;
     }
     // A slider or a text field changes many times a second.
     m_saving.setSingleShot(true);
@@ -116,6 +135,36 @@ void Settings::setProviderOption(const QString &provider, const QString &option,
     emit changed();
 }
 
+QJsonObject Settings::modelOption(const QString &provider, const QString &endpoint, const QString &model, const QString &option) const {
+    return m_values.value("providers").toObject().value(provider).toObject().value("models").toObject().value(endpoint).toObject()
+        .value(model).toObject().value(option).toObject();
+}
+
+void Settings::setModelOption(const QString &provider, const QString &endpoint, const QString &model, const QString &option, const QJsonObject &next) {
+    if (modelOption(provider, endpoint, model, option) == next)
+        return;
+    // Each lies within the one before it, and an empty one isn't kept.
+    const QStringList way{"providers", provider, "models", endpoint, model, option};
+    std::function<QJsonObject(QJsonObject, qsizetype)> with = [&](QJsonObject outer, qsizetype depth) {
+        const QJsonObject inner = depth + 1 == way.size() ? next : with(outer.value(way[depth]).toObject(), depth + 1);
+        if (inner.isEmpty())
+            outer.remove(way[depth]);
+        else
+            outer[way[depth]] = inner;
+        return outer;
+    };
+    m_values = with(m_values, 0);
+    m_saving.start();
+    emit changed();
+}
+
+void Settings::dropModelOption(const QString &provider, const QString &option) {
+    const QJsonObject places = m_values.value("providers").toObject().value(provider).toObject().value("models").toObject();
+    for (auto place = places.begin(); place != places.end(); ++place)
+        for (const QString &model : place.value().toObject().keys())
+            setModelOption(provider, place.key(), model, option, {});
+}
+
 bool Settings::consented(const QString &provider) const { return providerOption(provider, "consent") == "yes"; }
 
 void Settings::setConsented(const QString &provider, bool consented) {
@@ -124,11 +173,19 @@ void Settings::setConsented(const QString &provider, bool consented) {
 
 void Settings::save() {
     m_saving.stop();
+    if (m_setAside == m_file) {
+        emit saveFailed(tr("There is a mistake in %1, and it couldn't be set aside. Mend it or move it away, and start Omargo again.").arg(m_file));
+        return;
+    }
     // The user's own words are in it, so it is nobody else's to read.
     QDir().mkpath(QFileInfo(m_file).absolutePath(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     QSaveFile file(m_file);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly) || !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner)
-        || file.write(QJsonDocument(m_values).toJson()) < 0 || !file.commit())
+        || file.write(QJsonDocument(m_values).toJson()) < 0 || !file.commit()) {
+        m_failed = true;
         emit saveFailed(file.errorString());
+    } else if (std::exchange(m_failed, false)) {
+        emit saveFailed({});
+    }
 }

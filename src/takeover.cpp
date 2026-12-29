@@ -1,7 +1,5 @@
 #include "takeover.h"
 
-#include <QTimer>
-
 #include "hyprland.h"
 
 namespace {
@@ -14,14 +12,23 @@ const char removeAll[] =
 } // namespace
 
 Takeover::Takeover(Hyprland *hyprland, QObject *parent) : QObject(parent), m_hyprland(hyprland) {
+    m_again.setSingleShot(true);
+    m_again.setInterval(1000);
+    connect(&m_again, &QTimer::timeout, this, [this] {
+        if (m_watching)
+            apply();
+    });
     connect(hyprland, &Hyprland::happened, this, [this](const QString &name, const QString &data) {
         // A reload clears what was registered at run time.
         if (name == "configreloaded" && m_watching)
-            apply();
+            renew();
         if (name != "custom" || !m_watching)
             return;
-        if (data == "omargo:escape")
-            emit escape();
+        // One that was on its way while that changed was for what is over by now.
+        if (data == "omargo:escape") {
+            if (m_watching == ClicksAndEscape || m_watching == Everything)
+                emit escape();
+        }
         else if (data == "omargo:mouse")
             emit mouse();
         else if (data == "omargo:key")
@@ -31,7 +38,7 @@ Takeover::Takeover(Hyprland *hyprland, QObject *parent) : QObject(parent), m_hyp
     });
     connect(hyprland, &Hyprland::connected, this, [this] {
         if (m_watching)
-            apply();
+            renew();
         else
             m_hyprland->evaluate(removeAll);
     });
@@ -43,7 +50,19 @@ void Takeover::setOwn(const QStringList &keyboards, const QStringList &pointers)
     m_keyboards = keyboards;
     m_pointers = pointers;
     if (m_watching)
+        renew();
+}
+
+bool Takeover::works() {
+    if (m_watching == Everything && !m_agreed)
         apply();
+    return m_watching == Everything && m_agreed && m_hyprland->isFollowing();
+}
+
+void Takeover::renew() {
+    apply();
+    if (m_watching == Everything && !m_agreed)
+        emit failed();
 }
 
 void Takeover::watch(Watch what) {
@@ -56,7 +75,7 @@ void Takeover::watch(Watch what) {
         m_hyprland->evaluate(removeAll);
 }
 
-void Takeover::apply(bool again) {
+void Takeover::apply() {
     QStringList own;
     for (const QString &name : m_keyboards + m_pointers)
         own << Hyprland::quoted(name);
@@ -68,7 +87,7 @@ void Takeover::apply(bool again) {
            "local function tell(what) return function() hl.dispatch(hl.dsp.event(\"omargo:\" .. what)) end end "
            "local function watch(key, what) "
            "local bind = hl.bind(key, tell(what), { non_consuming = true, ignore_mods = true, device = others, description = \"Omargo\" }) "
-           "if bind then omargo_watch[#omargo_watch + 1] = bind end end "
+           "if bind then omargo_watch[#omargo_watch + 1] = bind elseif what == \"mouse\" or what == \"escape\" then error(\"no \" .. key) end end "
            "for _, key in ipairs({ \"mouse:272\", \"mouse:273\", \"mouse:274\" }) do watch(key, \"mouse\") end ";
     // The Super key, which the desktop's own shortcuts begin with.
     if (m_watching != Everything)
@@ -82,9 +101,9 @@ void Takeover::apply(bool again) {
                "local modifiers = { [37] = true, [50] = true, [62] = true, [64] = true, [66] = true, [105] = true, [108] = true, [133] = true, [134] = true } "
                "for code = 10, 135 do if code < 121 or code > 123 then watch(\"code:\" .. code, modifiers[code] and \"modifier\" or \"key\") end end ";
     // Too busy for a moment, maybe. Without it Escape stops nothing.
-    if (!m_hyprland->evaluate(lua) && !again)
-        QTimer::singleShot(1000, this, [this] {
-            if (m_watching)
-                apply(true);
-        });
+    m_agreed = m_hyprland->evaluate(lua) || m_hyprland->evaluate(lua);
+    if (m_agreed)
+        m_again.stop();
+    else
+        m_again.start();
 }

@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QStringList>
+#include <QTimer>
 
 class Hyprland;
 
@@ -26,8 +27,15 @@ public:
     enum Watch { Nothing, Clicks, ClicksAndEscape, Everything };
     void watch(Watch what);
     Watch watching() const { return m_watching; }
+    // Whether it hears of everything, and Hyprland is asked once more when it had
+    // refused. When it doesn't, Escape and the mouse stop nothing, so nothing may be
+    // pressed or typed then.
+    bool works();
 
 signals:
+    // It should have been told of everything while a task is at work, and that didn't go,
+    // also when it was asked again.
+    void failed();
     void escape();
     void mouse();
     void key();
@@ -36,9 +44,13 @@ signals:
     void modifier();
 
 private:
-    void apply(bool again = false);
+    void apply();
+    // The same when it was lost, or has to know more, while something is at work.
+    void renew();
 
     Hyprland *m_hyprland;
     Watch m_watching = Nothing;
+    bool m_agreed = false;
+    QTimer m_again;
     QStringList m_keyboards, m_pointers;
 };

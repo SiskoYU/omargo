@@ -16,6 +16,8 @@ public:
     };
     explicit AnthropicEngine(const Options &options, QObject *parent = nullptr);
 
+    bool goOnWith(const Choice &next) override;
+
 protected:
     QString service() const override { return "Claude"; }
     QString model() const override { return m_options.model; }

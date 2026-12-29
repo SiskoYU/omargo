@@ -13,7 +13,7 @@ public:
     explicit History(const QString &file = {}, QObject *parent = nullptr);
 
     void setEnabled(bool enabled) { m_enabled = enabled; }
-    // kind: request, step, confirmed, declined, refused, answer, stopped, problem.
+    // kind: request, step, confirmed, declined, unanswered, refused, answer, stopped, problem.
     void add(const QString &kind, const QString &text, const QString &app = {}, const QString &outcome = {});
     // The most recent first: {time, kind, text, app, outcome}.
     Q_INVOKABLE QVariantList recent(int count = 200) const;

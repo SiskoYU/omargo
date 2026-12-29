@@ -1,6 +1,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -116,6 +119,32 @@ private slots:
         write("omarchy/shell.json", "{ broken");
         icon.refresh();
         QVERIFY(!icon.shown());
+    }
+
+    // How things are is on one line, and what the three buttons do on the next.
+    void saysWhatItsButtonsDo() {
+        const auto read = [](const QString &name) {
+            QFile file(SOURCE_DIRECTORY "/share/omarchy-plugin/omargo.status/" + name);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        const QString icon = QString::fromUtf8(read("BarWidget.qml"));
+        const QJsonObject texts = QJsonDocument::fromJson(read("i18n/en.json")).object();
+        QVERIFY(icon.contains("tooltipText: strings.t(root.about) + \"\\n\" + strings.t(root.buttons)"));
+        // Each word that either can be has its text.
+        const qsizetype from = icon.indexOf("readonly property string about:"), to = icon.indexOf("function take(");
+        QVERIFY(from > 0 && to > from);
+        static const QRegularExpression quoted("[?:] \"(\\w+)\"");
+        QStringList used;
+        for (auto found = quoted.globalMatch(icon.mid(from, to - from)); found.hasNext();)
+            used << found.next().captured(1);
+        QVERIFY2(used.contains("off") && used.contains("hearing") && used.contains("buttons") && used.contains("buttonsAbsent"), qPrintable(used.join(' ')));
+        for (const QString &word : std::as_const(used)) {
+            const QString text = texts.value(word).toString();
+            QVERIFY2(!text.isEmpty(), qPrintable(word));
+            QCOMPARE(text.contains("click"), word.startsWith("buttons"));
+        }
+        for (const char *what : {"Click to ", "right-click to ", "middle-click to "})
+            QVERIFY(texts.value("buttons").toString().contains(what) && texts.value("buttonsHearing").toString().contains(what));
     }
 
 private:

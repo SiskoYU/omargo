@@ -33,7 +33,9 @@ public:
         // another one gets it.
         QString window;
     };
-    enum Outcome { Done, Stopped, Taken, Failed };
+    // Unsure: Hyprland gave no answer, or the connection broke halfway. Nobody knows how
+    // much of it was done, so it isn't to be done again just like that.
+    enum Outcome { Done, Stopped, Taken, Failed, Unsure };
 
     // make is called on the new thread, since a Wayland connection stays on one.
     Hands(std::function<std::unique_ptr<Input>()> make, const QString &hyprlandDirectory = {}, QObject *parent = nullptr);
@@ -46,6 +48,8 @@ public:
     bool perform(const Step &step);
     // Stops within a few milliseconds, letting go of whatever is held.
     void halt();
+    // Has Hyprland look at once whether the pointer is to be seen, also halfway a step.
+    void stir();
     bool busy() const { return m_busy; }
     // Where it last put the pointer, and whether it has yet: a pointer that is
     // somewhere else now was moved by the user.
@@ -64,7 +68,7 @@ private:
     struct Worker;
     QThread m_thread;
     Worker *m_worker = nullptr;
-    std::atomic<bool> m_stop{false};
+    std::atomic<bool> m_stop{false}, m_stir{false};
     bool m_busy = false;
     bool m_pointerKnown = false;
     QPoint m_last;

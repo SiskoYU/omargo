@@ -1,0 +1,48 @@
+#!/bin/bash
+set -euo pipefail
+
+# Measures local models with the app itself on a made-up desktop, and compares
+# them. docs/local-models.md says how to read the results. It needs an Ollama on
+# this PC with the models installed and nothing loaded, and takes hours.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+build="$root/build/benchmark"
+
+fixtures= out= args=()
+while (($#)); do
+    case "$1" in
+        --fixtures) fixtures="$(realpath -- "${2:?--fixtures needs a folder}")"; shift 2 ;;
+        --out) out="$(realpath -m -- "${2:?--out needs a folder}")"; shift 2 ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+if [[ -z "$fixtures" || -z "$out" ]]; then
+    echo "Usage: bin/benchmark-local --fixtures <the extracted Omargo-benchmark> --out <a new folder>" >&2
+    echo "           [--models qwen3.5:4b,bonsai-2:9b] [--profiles baseline,direct16,direct8,optimized] [--repetitions 3]" >&2
+    echo "           [--pause <a file>]: it takes a break between two parts for as long as that file is there" >&2
+    echo "The profile \"steady\" is \"optimized\" with steady answers." >&2
+    exit 2
+fi
+
+cmake -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release -DOMARGO_BENCHMARK=ON >/dev/null
+cmake --build "$build" -j"$(nproc)" --target benchmark_local >&2
+
+# What was measured is this code, committed or not.
+revision="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
+sources="$(cd "$root" && find src tests/bench tests/desk.h tests/fakes.h CMakeLists.txt -type f -not -name '*.pyc' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+if [[ -n "$(git -C "$root" status --porcelain -- src tests CMakeLists.txt 2>/dev/null)" ]]; then
+    revision+=" with changes"
+fi
+revision+=", sources $sources"
+
+# A home, a runtime folder and a bus of its own: no settings of the user's, no
+# window, no keyring and no Omargo that is running.
+away="$(mktemp -d)"
+trap 'rm -rf "${away:?}"' EXIT
+code=0
+env -i PATH="$PATH" LANG=C.UTF-8 HOME="$away" TMPDIR="$away" XDG_CONFIG_HOME="$away/config" XDG_CACHE_HOME="$away/cache" XDG_DATA_HOME="$away/data" \
+    XDG_STATE_HOME="$away/state" XDG_RUNTIME_DIR="$away" DBUS_SESSION_BUS_ADDRESS="unix:path=$away/none" QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 \
+    "$build/benchmark_local" --fixtures "$fixtures" --out "$out" --revision "$revision" "${args[@]}" || code=$?
+if [[ -s "$out/results.jsonl" ]]; then
+    python3 -I "$root/tests/bench/report.py" "$out" --original "$fixtures/Omargo-results.csv" || code=$((code ? code : $?))
+fi
+exit "$code"

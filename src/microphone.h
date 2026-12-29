@@ -21,6 +21,8 @@ public:
     // Omargo itself is about to: what the speakers do has to be taken out from
     // the first word on.
     virtual void expectSound(bool) {}
+    // Whether that is being taken out right now.
+    virtual bool withoutEcho() const { return false; }
 
 signals:
     void sound(const QList<qint16> &samples);

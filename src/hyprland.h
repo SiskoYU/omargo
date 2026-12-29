@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QJsonDocument>
 #include <QLocalSocket>
@@ -9,6 +10,7 @@
 #include <QStringList>
 #include <QTimer>
 
+#include <functional>
 #include <optional>
 
 #include "types.h"
@@ -29,6 +31,8 @@ public:
     QByteArray request(const QByteArray &command) const;
     // The same for one that answers in JSON. Null when there is no answer.
     QJsonDocument read(const QByteArray &command) const;
+    // With the workspaces that Omarchy has for each, from the file that its bar
+    // goes by. Tests have theirs in the directory.
     QList<Monitor> monitors() const;
     // Every mapped window, most recently used first.
     QList<Window> windows() const;
@@ -36,15 +40,26 @@ public:
     QList<Window> windows(const QList<Monitor> &monitors, bool *known = nullptr) const;
     // Unset when there is no answer, which isn't the same as a pointer at 0, 0.
     std::optional<QPoint> cursor() const;
-    bool locked() const;
+    // Whether nothing may happen on the screen because it is locked. Hyprland is asked
+    // again for a short while when it is too busy to say, and a screen that nobody can
+    // tell about after that counts as locked as well: known says which of the two it is.
+    bool locked(bool *known = nullptr) const;
+    // The same without standing still for it, for the seconds that Hyprland is busy with
+    // something heavy. Tells it once, unless who asked is gone by then.
+    void askLocked(QObject *who, const std::function<void(bool locked, bool known)> &then, QDeadlineTimer most = QDeadlineTimer(5000)) const;
     // The address of the window that has the keyboard, if one has.
     QString front() const;
     // How far the user has zoomed in; 1 is not at all.
     double zoom() const;
-    // The menu or launcher over the windows that gets the keys now, by the name
-    // it gives itself: "omarchy-menu". Hyprland doesn't tell which of the things
-    // over the windows wants them, so these are the known ones.
+    // The menu or launcher over the windows, by the name it gives itself:
+    // "omarchy-menu". These are the known ones.
     QString overlay() const;
+    // The one of those that gets the keys now, if one does. Most hold on to them for as
+    // long as they are there, whatever monitor the user is on. One that only takes them
+    // when it is chosen, such as a panel of Omarchy's bar, can be there on one monitor
+    // while the keys go to a window on another. Unset when Hyprland doesn't answer, also
+    // when it is asked again. For the thread that follow() runs on.
+    std::optional<QString> keysOverlay() const;
     struct Devices {
         QStringList keyboards, pointers;
     };
@@ -78,6 +93,8 @@ public:
 
     // Starts following the event socket, and keeps at it when it drops.
     void follow();
+    // Whether happened() comes for what happens now.
+    bool isFollowing() const { return m_events.state() == QLocalSocket::ConnectedState; }
 
 signals:
     // An event as Hyprland names it, such as "activewindowv2" or "custom".
@@ -89,7 +106,9 @@ signals:
 private:
     void readEvents();
 
-    QString m_directory;
+    QString m_directory, m_blocks;
+    // Whether a window got the keyboard after the last menu or panel opened.
+    bool m_windowCameLast = false;
     QLocalSocket m_events;
     QTimer m_reconnect;
 };

@@ -27,6 +27,9 @@ jobs:
         run: pacman -Syu --noconfirm --needed git github-cli base-devel
 
       - uses: actions/checkout@v4
+        with:
+          # What is built and tested next needs no right to write here.
+          persist-credentials: false
 
       - name: Check that the tag is the version in the sources
         run: |

@@ -72,7 +72,7 @@ private slots:
         QCoreApplication::setApplicationVersion("1.2.3");
         const Result help = omargo({"--help"});
         QCOMPARE(help.code, 0);
-        for (const char *command : {"start --hidden", "toggle", "talk", "talk-end", "ask", "stop", "settings", "status", "quit"})
+        for (const char *command : {"start --hidden", "toggle", "talk", "talk-end", "ask", "stop", "settings", "status", "debug [on|off]", "debug mark", "quit"})
             QVERIFY2(help.out.contains(QString("  omargo ") + command), command);
         QVERIFY(help.out.contains("still asks you before a risky step"));
         QCOMPARE(omargo({"-h"}).out, help.out);
@@ -109,7 +109,7 @@ private slots:
 
     void refusesWhatItDoesNotKnow() {
         for (const QStringList &command : {QStringList{"dance"}, {"open"}, {"toggle", "now"}, {"start", "--quietly"},
-                                           {"status", "--xml"}, {"--hidden"}, {"confirm"}, {"approve"}}) {
+                                           {"status", "--xml"}, {"debug", "maybe"}, {"debug", "on", "off"}, {"--hidden"}, {"confirm"}, {"approve"}}) {
             const Result result = omargo(command);
             QCOMPARE(result.code, 1);
             QVERIFY2(result.err.contains(command.join(' ')) && result.err.contains("omargo --help"), qPrintable(result.err));
@@ -172,6 +172,35 @@ private slots:
         QCOMPARE(received.size(), 0);
         // And whoever only looked in doesn't keep the next one waiting.
         QCOMPARE(omargo({"toggle"}).code, 0);
+    }
+
+    void debugging() {
+        Cli cli;
+        QVERIFY(cli.listen());
+        QSignalSpy received(&cli, &Cli::received);
+        QJsonObject log{{"on", false}, {"path", ""}, {"problem", ""}};
+        QStringList wishes;
+        cli.setDebug([&](const QString &wish) {
+            wishes << wish;
+            if (wish == "on" || wish == "off")
+                log["on"] = wish == "on";
+            if (wish == "on")
+                log["path"] = "/state/omargo-debug-1.log";
+            return log;
+        });
+        QCOMPARE(omargo({"debug"}).out, "The debug log is off.\n");
+        Result result = omargo({"debug", "mark"});
+        QVERIFY(result.code == 1 && result.out.contains("nothing to mark"));
+        result = omargo({"debug", "on"});
+        QVERIFY(result.code == 0 && result.out.startsWith("The debug log is on: /state/omargo-debug-1.log\n") && result.out.contains("before you share it"));
+        result = omargo({"debug", "mark"});
+        QVERIFY(result.code == 0 && result.out.startsWith("Marked in /state/"));
+        QCOMPARE(omargo({"debug", "off"}).out, "The debug log is off. The last one is /state/omargo-debug-1.log\n");
+        log["problem"] = "It can't be written.";
+        result = omargo({"debug", "on"});
+        QVERIFY(result.code == 1 && result.out == "It can't be written.\n");
+        QCOMPARE(wishes, QStringList({"", "mark", "on", "mark", "off", "on"}));
+        QCOMPARE(received.size(), 0);
     }
 
     void tellsItsStatus() {

@@ -8,9 +8,11 @@ import qs.Ui
 // Omargo in the bar. It stays connected to the Omargo that runs, which sends a
 // line for every change, so nothing here has to ask how things are.
 //   a pointer          it doesn't listen
-//   five bars          it listens; they move along with a voice
+//   five bars          it listens; they move along with a voice, unless it only
+//                      reacts to its name
 //   bars in a wave     it is thinking or talking
 //   a filled pointer   it is at work with the mouse and the keyboard
+// With a dot under it at the side, it listens while it shows something else than bars.
 // Click: listen or not. Right-click: type something. Middle-click: stop.
 BarWidget {
   id: root
@@ -24,6 +26,10 @@ BarWidget {
   property real level: 0
   property string mood: "hidden"
   property string obstacle: ""
+  // It goes only by what begins with its name.
+  property bool nameFirst: false
+  // Omargo keeps a log of everything, which the user should be able to see.
+  property bool debugging: false
 
   // Whether anybody can see it. When not, Omargo shows itself that it listens.
   property bool inTraySection: false
@@ -40,15 +46,20 @@ BarWidget {
   readonly property bool working: mood === "thinking" || mood === "acting"
   readonly property bool wantsYou: mood === "confirming" || mood === "problem" || mood === "paused"
   readonly property bool deaf: listening && obstacle !== ""
+  readonly property bool aloof: listening && nameFirst && !deaf
   // Which of the four is drawn, and what it is about.
   readonly property bool bars: running && !wantsYou && mood !== "acting" && (listening || talking || mood === "thinking" || mood === "listening")
   readonly property string about: !running ? "absent"
-    : mood === "confirming" || mood === "problem" || mood === "paused" ? mood
+    : mood === "paused" ? (listening ? "pausedHearing" : "paused")
+    : mood === "confirming" || mood === "problem" ? mood
     : talking ? "talking"
     : working ? mood
+    : deaf ? (obstacle === "taken" || obstacle === "gone" ? obstacle : "muted")
+    : aloof ? "named"
     : speaking ? "speaking"
-    : deaf ? (obstacle === "taken" ? "taken" : "muted")
     : listening || mood === "listening" ? "hearing" : "off"
+  // What its three buttons do now.
+  readonly property string buttons: !running ? "buttonsAbsent" : listening ? "buttonsHearing" : "buttons"
 
   function take(line) {
     var now = null
@@ -59,11 +70,13 @@ BarWidget {
     root.speaking = now.speaking === true
     root.talking = now.talking === true
     root.obstacle = String(now.obstacle || "")
+    root.nameFirst = now.nameFirst === true
+    root.debugging = now.debug === true
     root.level = Math.max(0, Math.min(1, Number(now.level) || 0))
     root.running = true
   }
   function gone() {
-    root.running = root.listening = root.speaking = root.talking = false
+    root.running = root.listening = root.speaking = root.talking = root.nameFirst = root.debugging = false
     root.mood = "hidden"
     root.obstacle = ""
     root.level = 0
@@ -125,12 +138,38 @@ BarWidget {
     active: root.wantsYou || root.mood === "acting"
     activeColor: root.mood === "acting" || root.mood === "paused" ? Commons.Color.accent : (root.bar ? root.bar.urgent : Commons.Color.urgent)
     dimmed: !root.running
-    tooltipText: strings.t(root.about)
+    tooltipText: strings.t(root.about) + "\n" + strings.t(root.buttons) + (root.debugging ? "\n" + strings.t("debugging") : "")
     onPressed: function(which) {
       if (which === Qt.RightButton) root.tell("toggle")
       else if (which === Qt.MiddleButton) root.tell("stop")
       else root.tell("listen")
     }
+  }
+
+  Rectangle {
+    visible: root.debugging
+    anchors.right: parent.right
+    anchors.top: parent.verticalCenter
+    anchors.topMargin: -Math.round(Style.bar.iconSize / 2) - 1
+    anchors.rightMargin: Math.max(0, Math.round((root.width - Style.bar.iconSize) / 2) - 3)
+    width: Math.max(4, Math.round(Style.bar.iconSize / 3))
+    height: width
+    radius: width / 2
+    color: root.bar ? root.bar.urgent : Commons.Color.urgent
+  }
+
+  // The microphone is open, which has to be seen also while there are no bars to tell it.
+  Rectangle {
+    visible: root.running && root.listening && !root.bars
+    anchors.right: parent.right
+    anchors.bottom: parent.verticalCenter
+    anchors.bottomMargin: -Math.round(Style.bar.iconSize / 2) - 1
+    anchors.rightMargin: Math.max(0, Math.round((root.width - Style.bar.iconSize) / 2) - 3)
+    width: Math.max(4, Math.round(Style.bar.iconSize / 3))
+    height: width
+    radius: width / 2
+    opacity: root.deaf ? 0.45 : root.aloof ? 0.7 : 1
+    color: Commons.Color.accent
   }
 
   // Working with the mouse, the pointer breathes.
@@ -148,13 +187,13 @@ BarWidget {
     height: Style.bar.iconSize
     spacing: Math.max(1, Math.round(Style.bar.iconSize / 12))
     visible: root.bars
-    opacity: root.deaf ? 0.45 : 1
+    opacity: root.deaf ? 0.45 : root.aloof ? 0.7 : 1
     scale: button.pressScale
 
     // Goes from 0 to 1 for one wave from the first bar to the last.
     property real phase: 0
     readonly property bool busy: root.mood === "thinking" || root.talking
-    readonly property bool moves: root.bars && !root.deaf && Style.duration(1) > 0
+    readonly property bool moves: root.bars && !root.deaf && !(root.aloof && !busy) && Style.duration(1) > 0
     // Without animations, being at work is all bars as high as each other.
     readonly property bool still: busy && Style.duration(1) === 0
 
@@ -183,12 +222,12 @@ BarWidget {
 
         anchors.verticalCenter: parent.verticalCenter
         width: Math.max(2, Math.round(Style.bar.iconSize / 7))
-        height: Math.max(width, Style.bar.iconSize * (root.speaking ? heard : Math.min(1, rest + swell * (wave.busy ? 0.6 : 0.4))))
+        height: Math.max(width, Style.bar.iconSize * (root.speaking && !root.aloof ? heard : Math.min(1, rest + swell * (wave.busy ? 0.6 : 0.4))))
         radius: width / 2
         color: root.deaf ? (root.bar ? root.bar.barForeground : Commons.Color.foreground) : Commons.Color.accent
 
         Behavior on height {
-          enabled: root.speaking
+          enabled: root.speaking && !root.aloof
           NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic }
         }
       }

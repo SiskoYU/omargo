@@ -1,4 +1,5 @@
 #include "codexengine.h"
+#include "codexserver.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -23,53 +24,6 @@
 static const QMap<QString, QString> openAi{{"openai_base_url", "https://chatgpt.com/backend-api/codex"},
                                            {"chatgpt_base_url", "https://chatgpt.com/backend-api/"}};
 
-// One running "codex app-server" and the JSON lines to and from it.
-class CodexServer : public QObject {
-public:
-    using Reply = std::function<void(const QJsonObject &result, const QJsonObject &error)>;
-
-    CodexServer(const QString &program, QObject *parent) : QObject(parent), m_program(program) {}
-    ~CodexServer() override { letGo(); }
-
-    // It answers from here on; it sent a request or a notification; it ended,
-    // or there was no such program. Set these before start().
-    std::function<void()> onReady;
-    std::function<void(const QJsonObject &message)> onMessage;
-    std::function<void(bool missing)> onGone;
-
-    void start();
-    // Ends it without waiting, and calls nothing any more.
-    void close() {
-        letGo();
-        deleteLater();
-    }
-    bool ready() const { return m_ready; }
-    void send(const QJsonObject &message) {
-        if (m_process)
-            m_process->write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
-    }
-    void request(const QString &method, const QJsonObject &params, Reply reply = {}) {
-        m_replies.insert(++m_lastRequest, std::move(reply));
-        send({{"id", m_lastRequest}, {"method", method}, {"params", params}});
-    }
-
-private:
-    void read();
-    void checkAddress();
-    void letGo();
-    void gone(bool missing) {
-        if (m_process)
-            onGone(missing);
-    }
-
-    QString m_program;
-    QStringList m_redirected; // The settings that had another address.
-    QProcess *m_process = nullptr;
-    QHash<int, Reply> m_replies;
-    int m_lastRequest = 0;
-    bool m_ready = false;
-};
-
 namespace {
 
 const char fastTier[] = "priority"; // What OpenAI calls Fast is this in every message.
@@ -83,10 +37,6 @@ QString emptyDirectory() {
         return "/";
     QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     return path;
-}
-
-bool signedInWithPlan(const QJsonObject &result) {
-    return !result["requiresOpenaiAuth"].toBool() || result["account"]["type"].toString() == "chatgpt";
 }
 
 QString planName(const QString &plan) {
@@ -109,19 +59,6 @@ QJsonArray heard(const Engine::Message &message) {
     for (const QByteArray &sound : message.sounds)
         all.append(QJsonObject{{"type", "audio"}, {"url", dataUrl(sound)}});
     return all;
-}
-
-// What Codex may not do by itself. The isolated thread already leaves all of
-// it out; these keep it off should a later Codex read that more loosely.
-QJsonObject everythingOff() {
-    QJsonObject config{
-        {"web_search", "disabled"}, {"project_doc_max_bytes", 0}, {"skills.include_instructions", false}};
-    for (const char *feature :
-         {"shell_tool", "unified_exec", "apps", "plugins", "remote_plugin", "computer_use", "browser_use",
-          "browser_use_external", "in_app_browser", "memories", "image_generation", "goals", "multi_agent",
-          "multi_agent_v2", "hooks", "tool_suggest", "view_image", "sleep_tool", "code_mode", "code_mode_host"})
-        config.insert(QString("features.") + feature, false);
-    return config;
 }
 
 // Kinds of item that mean Codex is doing something by itself.
@@ -169,9 +106,9 @@ Trouble explain(const QJsonObject &error, qint64 resetsAt) {
         return {Engine::Problem::Refused,
                 CodexEngine::tr("OpenAI declined this request. Try asking it in another way.")};
     if (says("audio") && (kind == "badRequest" || status == 400 || status == 413))
-        return {Engine::Problem::Failed, CodexEngine::tr("There is too much sound in this conversation. Start over and ask again.")};
+        return {Engine::Problem::TooLong, CodexEngine::tr("This conversation got too long for Codex. Start afresh, and Omargo asks your last request again.")};
     if (kind == "contextWindowExceeded")
-        return {Engine::Problem::Failed, CodexEngine::tr("This conversation got too long. Start over and ask again.")};
+        return {Engine::Problem::TooLong, CodexEngine::tr("This conversation got too long for Codex. Start afresh, and Omargo asks your last request again.")};
     if (kind == "serverOverloaded" || kind == "policyCapacityUnavailable" || kind == "internalServerError"
         || status >= 500 || says("high demand"))
         return {Engine::Problem::Failed,
@@ -184,6 +121,24 @@ Trouble explain(const QJsonObject &error, qint64 resetsAt) {
 }
 
 } // namespace
+
+void CodexServer::send(const QJsonObject &message) {
+    if (m_process)
+        m_process->write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
+}
+
+// What Codex may not do by itself. The isolated thread already leaves all of
+// it out; these keep it off should a later Codex read that more loosely.
+QJsonObject CodexServer::everythingOff() {
+    QJsonObject config{
+        {"web_search", "disabled"}, {"project_doc_max_bytes", 0}, {"skills.include_instructions", false}};
+    for (const char *feature :
+         {"shell_tool", "unified_exec", "apps", "plugins", "remote_plugin", "computer_use", "browser_use",
+          "browser_use_external", "in_app_browser", "memories", "image_generation", "goals", "multi_agent",
+          "multi_agent_v2", "hooks", "tool_suggest", "view_image", "sleep_tool", "code_mode", "code_mode_host"})
+        config.insert(QString("features.") + feature, false);
+    return config;
+}
 
 void CodexServer::start() {
     m_process = new QProcess(this);
@@ -301,7 +256,7 @@ void CodexEngine::account(const QString &program, QObject *context,
     server->onReady = [server, answer] {
         server->request("account/read", {{"refreshToken", false}},
                         [answer](const QJsonObject &result, const QJsonObject &error) {
-                            answer(true, error.isEmpty() && signedInWithPlan(result),
+                            answer(true, error.isEmpty() && CodexServer::signedInWithPlan(result),
                                    planName(result["account"]["planType"].toString()));
                         });
     };
@@ -339,7 +294,10 @@ void CodexEngine::models(const QString &program, QObject *context, std::function
     server->start();
 }
 
-CodexEngine::CodexEngine(const Options &options, QObject *parent) : Engine(parent), m_options(options) {}
+CodexEngine::CodexEngine(const Options &options, QObject *parent) : Engine(parent), m_options(options) {
+    m_watch.setInterval(options.answersWithin);
+    connect(&m_watch, &QTimer::timeout, this, &CodexEngine::lookAfterCodex);
+}
 
 CodexEngine::~CodexEngine() = default;
 
@@ -362,15 +320,8 @@ void CodexEngine::startServer() {
     m_server = new CodexServer(m_options.program, this);
     m_server->onReady = [this] {
         // Asked next to opening the conversation, not before it: the answer can
-        // take a second, and is almost always yes.
-        m_server->request(
-            "account/read", {{"refreshToken", false}}, [this](const QJsonObject &result, const QJsonObject &error) {
-                if (!error.isEmpty() || signedInWithPlan(result))
-                    return;
-                closeServer(); // The next one reads the sign-in again.
-                fail(Problem::SignIn,
-                     tr("Codex isn't signed in with a ChatGPT plan. Run “codex login” in a terminal and try again."));
-            });
+        // take a second, and a request has to wait for both.
+        askAccount();
         startThread();
     };
     m_server->onMessage = [this](const QJsonObject &message) { receive(message); };
@@ -378,10 +329,43 @@ void CodexEngine::startServer() {
     m_server->start();
 }
 
+void CodexEngine::askAccount(bool again) {
+    m_server->request(
+        "account/read", {{"refreshToken", false}}, [this, again](const QJsonObject &result, const QJsonObject &error) {
+            if (!error.isEmpty() && !again)
+                return askAccount(true);
+            if (error.isEmpty() && CodexServer::signedInWithPlan(result)) {
+                m_onPlan = true;
+                return startTurn();
+            }
+            closeServer(); // The next one reads the sign-in again.
+            if (!error.isEmpty())
+                return fail(error);
+            fail(Problem::SignIn,
+                 tr("Codex isn't signed in with a ChatGPT plan. Run “codex login” in a terminal and try again."));
+        });
+}
+
+// The AI may think for minutes without a word, and wait for the user even longer, but all
+// that time Codex itself answers a question at once, or says that it doesn't know it. One
+// that does neither is stuck, and would be for every next request, also when the user has
+// stopped this one.
+void CodexEngine::lookAfterCodex() {
+    if (!m_busy)
+        return m_watch.stop();
+    // Nor does it take this long to get to work, when that is all there is to wait for.
+    if (m_waiting || m_unanswered)
+        return serverGone(false);
+    m_unanswered = true;
+    m_server->request("thread/loaded/list", {{"limit", 1}},
+                      [this](const QJsonObject &, const QJsonObject &) { m_unanswered = false; });
+}
+
 void CodexEngine::closeServer() {
     if (m_server)
         m_server->close();
     m_server = nullptr;
+    m_onPlan = m_unanswered = false;
     m_thread.clear();
     m_settling = 0;
 }
@@ -406,15 +390,22 @@ void CodexEngine::startThread() {
     if (!m_thread.isEmpty())
         m_server->request("thread/unsubscribe", {{"threadId", m_thread}});
     m_thread.clear();
-    m_threadUsed = false;
+    m_over.clear();
+    m_threadUsed = m_switched = false;
     m_settling = 0;
 
+    QJsonObject config = CodexServer::everythingOff();
+    // After a change of model Codex would tell the new one how to work as Codex,
+    // on top of what Omargo tells it.
+    config.insert("features.suppress_model_change_announcements", true);
     QJsonArray tools;
     for (const QJsonValue &tool : std::as_const(m_tools))
         tools.append(QJsonObject{{"type", "function"}, {"name", tool["name"]}, {"description", tool["description"]},
                                  {"inputSchema", tool["parameters"]}});
     QJsonObject params{
         {"ephemeral", true},
+        // Under which name it counts in the overview of what a plan was used for.
+        {"threadSource", "omargo"},
         // Omargo's tools only: no shell, no files, nothing the user added to
         // Codex. The two instructions are the whole of what the model is told,
         // and both have to be given.
@@ -425,7 +416,7 @@ void CodexEngine::startThread() {
         {"environments", QJsonArray()},
         {"sandbox", "read-only"},
         {"approvalPolicy", "never"},
-        {"config", everythingOff()},
+        {"config", config},
         // Always said, because the user's choice for their own work in Codex
         // would count here otherwise, and fast mode takes more of the plan.
         {"serviceTier", m_options.fast ? fastTier : "default"},
@@ -451,8 +442,7 @@ void CodexEngine::threadStarted(int serial, const QJsonObject &result, const QJs
     }
     if (!result["isolatedDynamicTools"].toBool()) {
         closeServer();
-        return fail(Problem::NotSetUp, tr("Omargo can't keep this version of Codex to Omargo's own tools, so it won't "
-                                          "use it. Update Codex, or pick another AI in Settings."));
+        return fail(Problem::NotSetUp, tr("This version of Codex doesn't work with Omargo. Update Codex, or pick another AI in Settings."));
     }
     m_thread = thread;
     startTurn();
@@ -463,6 +453,7 @@ void CodexEngine::send(const Message &message) {
     interrupt();
     m_busy = true;
     m_waiting = message;
+    m_watch.start();
     warmUp();
     startTurn();
 }
@@ -470,10 +461,21 @@ void CodexEngine::send(const Message &message) {
 void CodexEngine::startTurn() {
     if (!m_waiting || m_thread.isEmpty() || m_settling)
         return;
+    if (!m_onPlan) {
+        // With a key it would be paid for by use. Another Codex may have the answer.
+        QTimer::singleShot(patience, m_server, [this] {
+            if (m_onPlan || !m_waiting)
+                return;
+            closeServer();
+            fail(Problem::Failed, tr("Codex ran into a problem. Try again."));
+        });
+        return;
+    }
     const Message message = *std::exchange(m_waiting, std::nullopt);
     m_turn.clear();
     m_answer.clear();
     m_wrote = m_newMessage = false;
+    m_added.clear();
     m_retryingSince.invalidate();
     m_lastError = {};
     m_threadUsed = true;
@@ -496,7 +498,24 @@ void CodexEngine::startTurn() {
                                                                         const QJsonObject &error) {
         turnStarted(serial, thread, result["turn"]["id"].toString(), error);
     };
-    m_server->request("turn/start", {{"threadId", m_thread}, {"effort", "low"}, {"input", input}}, started);
+    QJsonObject params{{"threadId", m_thread}, {"effort", "low"}, {"input", input}};
+    if (m_switched) {
+        params.insert("model", m_options.model);
+        params.insert("serviceTier", m_options.fast ? fastTier : "default");
+    }
+    m_server->request("turn/start", params, started);
+}
+
+bool CodexEngine::goOnWith(const Choice &next) {
+    // In a conversation there is no going back to whichever model Codex itself
+    // is set to.
+    if (next.model.isEmpty())
+        return false;
+    m_options.model = next.model;
+    m_options.fast = next.fast;
+    m_options.hears = next.hears;
+    m_switched = true;
+    return true;
 }
 
 void CodexEngine::turnStarted(int serial, const QString &thread, const QString &turn, const QJsonObject &error) {
@@ -530,10 +549,11 @@ void CodexEngine::steer(const Message &message) {
     QJsonArray input{QJsonObject{{"type", "text"}, {"text", message.text}}};
     for (const QJsonValue &sound : heard(message))
         input.append(sound);
+    m_added = message.text;
     m_server->request("turn/steer", {{"threadId", m_thread}, {"expectedTurnId", m_turn}, {"input", input}},
-                      [this, message, serial = m_serial](const QJsonObject &, const QJsonObject &error) {
-                          // It was just done. Keep it, unless the user stopped it.
-                          if (!error.isEmpty() && serial == m_serial && serial != m_settling)
+                      [this, message, serial = m_serial, thread = m_thread](const QJsonObject &, const QJsonObject &error) {
+                          // It was just done. Keep it, unless the user stopped it or began anew.
+                          if (!error.isEmpty() && serial == m_serial && thread == m_thread)
                               m_later.append(message);
                       });
 }
@@ -572,20 +592,31 @@ void CodexEngine::interrupt() {
 // Has Codex stop the turn it is working on. The next one waits until it has:
 // started any sooner, Codex would take it for more to go on in this one.
 void CodexEngine::endTurn() {
-    m_settling = m_serial;
+    // What still comes in for that turn is for nobody, also once it has ended.
+    const int serial = m_serial++;
+    m_settling = serial;
     if (!m_turn.isEmpty())
-        interruptTurn(m_thread, m_turn, m_serial);
-    QTimer::singleShot(3000, this, [this, serial = m_serial] {
+        interruptTurn(m_thread, m_turn, serial);
+    QTimer::singleShot(3000, this, [this, serial] {
         if (m_settling == serial)
             startThread();
     });
 }
 
-void CodexEngine::interruptTurn(const QString &thread, const QString &turn, int serial) {
+void CodexEngine::interruptTurn(const QString &thread, const QString &turn, int serial, bool again) {
     m_server->request("turn/interrupt", {{"threadId", thread}, {"turnId", turn}},
-                      [this, serial](const QJsonObject &, const QJsonObject &error) {
-                          if (!error.isEmpty()) // It had already ended.
-                              settle(serial);
+                      [this, thread, turn, serial, again](const QJsonObject &, const QJsonObject &error) {
+                          if (error.isEmpty() || m_settling != serial)
+                              return;
+                          if (again) { // It had already ended.
+                              m_over.insert(turn);
+                              return settle(serial);
+                          }
+                          // Or its end is still on its way, or it has yet to begin.
+                          QTimer::singleShot(200, m_server, [this, thread, turn, serial] {
+                              if (m_settling == serial)
+                                  interruptTurn(thread, turn, serial, true);
+                          });
                       });
 }
 
@@ -617,8 +648,10 @@ void CodexEngine::receive(const QJsonObject &message) {
         }
         return;
     }
-    if (params["threadId"].toString() != m_thread)
+    if (params["threadId"].toString() != m_thread || isOver(params))
         return;
+    if (method == "turn/completed")
+        m_over.insert(params["turn"]["id"].toString());
     if (method == "turn/completed" && m_settling)
         return settle(m_settling);
     if (!m_busy || m_waiting || m_settling)
@@ -628,6 +661,12 @@ void CodexEngine::receive(const QJsonObject &message) {
         adoptTurn(params["turn"]["id"].toString());
     } else if (method == "item/started") {
         itemStarted(params["item"]["type"].toString());
+        // Codex keeps what was added until the AI is done with what it was writing. This
+        // says that it goes along with the next question to it.
+        if (params["item"]["type"] == "userMessage" && !m_added.isEmpty() && params["item"]["content"][0]["text"] == m_added) {
+            m_added.clear();
+            emit caughtUp();
+        }
     } else if (method == "item/agentMessage/delta") {
         m_retryingSince.invalidate();
         write(params["delta"].toString());
@@ -651,6 +690,13 @@ void CodexEngine::receive(const QJsonObject &message) {
     }
 }
 
+// What an earlier turn still had to say can come in when the next one has begun, and
+// its end isn't the end of that one.
+bool CodexEngine::isOver(const QJsonObject &params) const {
+    const QString turn = params["turnId"].toString(params["turn"]["id"].toString());
+    return !turn.isEmpty() && m_over.contains(turn);
+}
+
 void CodexEngine::write(const QString &text) {
     if (text.isEmpty())
         return;
@@ -667,7 +713,7 @@ void CodexEngine::itemStarted(const QString &type) {
     if (!actsAlone(type))
         return;
     endTurn();
-    fail(Problem::Failed, tr("Codex tried to do something outside Omargo, so Omargo stopped it."));
+    fail(Problem::Failed, tr("Codex wanted to do something by itself, outside what Omargo allows, so Omargo stopped it."));
 }
 
 // Everything Codex asks for is answered, or it would wait forever. Only
@@ -680,7 +726,7 @@ void CodexEngine::answerRequest(const QJsonObject &message) {
 
     if (method == "item/tool/call") {
         const QString name = params["tool"].toString(), callId = params["callId"].toString();
-        const bool current = m_busy && !m_waiting && !m_settling && params["threadId"].toString() == m_thread;
+        const bool current = m_busy && !m_waiting && !m_settling && params["threadId"].toString() == m_thread && !isOver(params);
         const bool ours = std::any_of(m_tools.cbegin(), m_tools.cend(),
                                       [&name](const QJsonValue &tool) { return tool["name"].toString() == name; });
         if (!current || !ours) {

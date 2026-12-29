@@ -1,5 +1,6 @@
 #include "hands.h"
 
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QEasingCurve>
 #include <QLineF>
@@ -13,6 +14,9 @@ namespace {
 // A pixel or two of rounding isn't somebody moving the mouse, and while there
 // is only typing to be done, bumping into the table isn't either.
 constexpr int slack = 3, bump = 40;
+
+// How long Hyprland is asked again when it is too busy to answer.
+constexpr int patience = 800;
 
 int travelTime(qreal distance, const QString &speed) {
     if (distance < 2)
@@ -44,8 +48,9 @@ struct Hands::Worker : QObject {
     std::atomic<bool> known{false};
     QPointF at;
     bool taken = false;
-    // Why a step can't go on, when it isn't the user.
-    QString lost;
+    // Why a step can't go on, when it isn't the user. And why nobody can tell whether it
+    // can, or how much of it was done.
+    QString lost, unsure;
 
     Worker(std::function<std::unique_ptr<Input>()> make, const QString &directory, const std::atomic<bool> &stop, Hands *hands)
         : make(std::move(make)), directory(directory), stop(stop), hands(hands) {}
@@ -80,7 +85,7 @@ struct Hands::Worker : QObject {
         // may be the user's.
         if (before.keyboards.isEmpty() || own.keyboards.size() != 3 || own.pointers.size() != 1 || !hyprland->evaluate(Hyprland::ownShortcuts(false, own.keyboards))) {
             input.reset();
-            return Hands::tr("Hyprland doesn't tell which keyboard is Omargo's, so what it types could set off your own shortcuts.");
+            return Hands::tr("Omargo can't type safely right now: it could set off your own shortcuts. Restart Omargo and try again.");
         }
         keyboards = own.keyboards;
         known = false;
@@ -91,25 +96,53 @@ struct Hands::Worker : QObject {
         return {};
     }
 
+    // The answer to something that Hyprland is asked. It can be too busy for a moment, but
+    // no answer at all says nothing about the user or the screen, and then nothing is
+    // pressed on a guess.
+    template <typename Ask> auto answerTo(Ask ask) {
+        const QDeadlineTimer most(patience);
+        auto answer = ask();
+        while (!answer && !most.hasExpired() && pause(20))
+            answer = ask();
+        if (!answer)
+            unsure = Hands::tr("Your desktop doesn't answer right now.");
+        return answer;
+    }
+
+    // Whether nothing may be pressed or typed: at a lock screen, and as long as nobody can
+    // tell whether there is one.
+    // Asked right before anything goes down: a movement alone takes long enough for the
+    // screen to be locked.
+    bool isLocked() {
+        bool known = true;
+        if (!hyprland->locked(&known))
+            return false;
+        (known ? lost : unsure) = known ? Hands::tr("the screen was locked.") : Hands::tr("Your desktop doesn't answer right now.");
+        return true;
+    }
+
     // Whether the pointer is still where it was put.
     bool untouched(int allowed = slack) {
-        // No answer says nothing about the user.
-        if (const std::optional<QPoint> now = hyprland->cursor())
+        const std::optional<QPoint> now = answerTo([this] { return hyprland->cursor(); });
+        if (now)
             taken = taken || qAbs(now->x() - qFloor(at.x())) > allowed || qAbs(now->y() - qFloor(at.y())) > allowed;
-        return !taken;
+        return now && !taken;
     }
 
     // Whether what is typed still ends up where it is meant to.
     bool reaches(const QString &window) {
-        if (hyprland->locked()) {
-            lost = Hands::tr("the screen was locked.");
+        if (isLocked() || !untouched(bump))
             return false;
-        }
-        if (!untouched(bump))
-            return false;
+        if (window.isEmpty())
+            return true;
         // Null is no answer; empty is that nothing has it.
-        const QString front = window.isEmpty() ? QString() : hyprland->front();
-        if (front.isNull() || front == window)
+        const std::optional<QString> front = answerTo([this] {
+            const QString address = hyprland->front();
+            return address.isNull() ? std::nullopt : std::optional(address);
+        });
+        if (!front)
+            return false;
+        if (front == window)
             return true;
         // Where the pointer goes the keyboard often follows.
         if (untouched())
@@ -117,14 +150,33 @@ struct Hands::Worker : QObject {
         return false;
     }
 
+    // Not with a keyboard that nobody knows to be Omargo's yet, and not a single key
+    // for a locked screen.
+    bool stir() {
+        if (!input || !known || !hands->m_stir.exchange(false) || hyprland->locked())
+            return false;
+        input->stir();
+        return true;
+    }
+
+    // With Omarchy's settings a key also hides the pointer, until it is moved. So a
+    // move comes after it, to where it is already.
+    void stirInPlace() {
+        if (stir())
+            moveInPlace();
+    }
+    void moveInPlace() { hyprland->evaluate("local at = hl.get_cursor_pos() if at then hl.dispatch(hl.dsp.cursor.move({ x = at.x, y = at.y })) end"); }
+
     void put(const QPointF &position, const QRect &layout) {
+        stir();
         // The compositor keeps the pointer on a monitor, and between two of
         // different heights that isn't always where it was told to go. What it
         // made of it is what counts from here on.
         input->moveTo(position, layout);
         const std::optional<QPoint> now = hyprland->cursor();
         at = now ? QPointF(*now) : position;
-        emit hands->moved(position);
+        // Which is in whole pixels, and between those it is where it was put.
+        emit hands->moved(QLineF(at, position).length() < 2 ? position : at);
     }
 
     bool glide(const QPointF &to, const QRect &layout, const QString &speed) {
@@ -152,7 +204,7 @@ struct Hands::Worker : QObject {
 
     bool click(Input::Button button, int times) {
         for (int i = 0; i < times; ++i) {
-            if ((i > 0 && !pause(60)) || !untouched())
+            if ((i > 0 && !pause(60)) || !untouched() || isLocked())
                 return false;
             input->button(button, true);
             if (i == 0)
@@ -182,26 +234,44 @@ struct Hands::Worker : QObject {
         case Action::MiddleClick: click(Input::Middle, 1); break;
         case Action::Hover: break;
         case Action::Drag:
+            if (!untouched() || isLocked())
+                return lost;
             input->button(Input::Left, true);
             emit hands->pressed(at);
-            if (pause(70))
-                glide(step.end, step.layout, step.speed == "calm" ? "calm" : "balanced") && pause(70);
+            // It lets go in any case, but on a lock screen that puts nothing where it was to go.
+            if (pause(70) && glide(step.end, step.layout, step.speed == "calm" ? "calm" : "balanced") && pause(70))
+                isLocked();
             input->button(Input::Left, false);
             return lost;
         case Action::Scroll:
-            for (int i = 0; i < qMin(qAbs(action.amount), 60) && !stop && untouched(bump); ++i) {
+            for (int i = 0; i < qMin(qAbs(action.amount), 60) && !stop && untouched(bump) && !isLocked(); ++i) {
                 const int direction = action.amount > 0 ? 1 : -1;
                 input->scroll(action.horizontal ? direction : 0, action.horizontal ? 0 : direction);
                 pause(9);
             }
             break;
-        case Action::Type_:
-            if (!input->type(action.text, [this, &step, count = 0](uint character) mutable {
+        case Action::Type_: {
+            const auto type = [this, &step](const QString &text) {
+                return input->type(text, [this, &step, count = 0](uint character) mutable {
                     // Every so often, and always before Enter.
                     return !stop && ((count++ % 8 && character != '\n') || reaches(step.window));
-                }) && !stop && !taken)
+                });
+            };
+            QStringList lines{action.text};
+            if (action.softLines)
+                lines = action.text.split('\n');
+            // The last one stays a real Enter: that is what was asked about.
+            if (lines.size() > 1 && lines.last().isEmpty()) {
+                lines.removeLast();
+                lines.last() += '\n';
+            }
+            bool typed = true;
+            for (qsizetype i = 0; i < lines.size() && typed; ++i)
+                typed = (i == 0 || (!stop && reaches(step.window) && input->combination({"shift", "Return"}))) && (lines[i].isEmpty() || type(lines[i]));
+            if (!typed && !stop && !taken)
                 return lost.isEmpty() ? Hands::tr("The text couldn't be typed.") : lost;
             break;
+        }
         case Action::Shortcut:
         case Action::Key: {
             // For these the user's own shortcuts do the work, with whatever
@@ -225,25 +295,44 @@ struct Hands::Worker : QObject {
         default:
             break;
         }
-        return {};
+        return lost;
+    }
+
+    // Whatever is held goes up again. When the connection broke halfway, an app that got a
+    // button down never hears of it again, so that takes a new one. When there is no other
+    // mouse the app only gets to know that at the next move.
+    void letGo() {
+        if (!input->error().isEmpty()) {
+            unsure = Hands::tr("Omargo lost the mouse and keyboard halfway. See how far it got.");
+            if (connect().isEmpty() && input->connected())
+                moveInPlace();
+        }
+        if (input)
+            input->releaseAll();
     }
 
     void run(const Step &step) {
         taken = false;
         lost.clear();
+        unsure.clear();
         QString error = connect();
         if (error.isEmpty()) {
             // Until everybody knows whose they are, Omargo's own keys pass for
             // the user's.
-            for (int i = 0; i < 500 && !known && !stop; ++i)
+            for (int i = 0; i < 1000 && !known && !stop; ++i)
                 QThread::msleep(1);
             // Without a place to go to, where the pointer is now is where it stays.
             if (!step.hasPosition)
                 at = hyprland->cursor().value_or(at.toPoint());
-            error = act(step);
-            input->releaseAll();
+            if (!known)
+                unsure = Hands::tr("Your desktop doesn't answer right now.");
+            else if (!stop)
+                error = act(step);
+            letGo();
         }
-        const Outcome outcome = !error.isEmpty() ? Failed : taken ? Taken : stop ? Stopped : Done;
+        if (!unsure.isEmpty() && !stop)
+            error = unsure;
+        const Outcome outcome = !unsure.isEmpty() && !stop ? Unsure : !error.isEmpty() ? Failed : taken ? Taken : stop ? Stopped : Done;
         const bool pointed = step.hasPosition;
         const QPoint last(qFloor(at.x()), qFloor(at.y()));
         QMetaObject::invokeMethod(hands, [hands = hands, outcome, error, pointed, last] {
@@ -286,3 +375,8 @@ bool Hands::perform(const Step &step) {
 }
 
 void Hands::halt() { m_stop = true; }
+
+void Hands::stir() {
+    m_stir = true;
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker] { worker->stirInPlace(); });
+}

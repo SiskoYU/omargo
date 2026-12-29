@@ -12,6 +12,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "virtual-keyboard-unstable-v1-client-protocol.h"
+#include "waylandwait.h"
 #include "wlr-virtual-pointer-unstable-v1-client-protocol.h"
 
 namespace {
@@ -98,12 +99,16 @@ struct WaylandInput::Private {
         return written;
     }
 
-    // Whether the connection still works after sending; a compositor that
-    // refuses closes it.
+    // Whether what was sent has come through; a compositor that refuses closes the
+    // connection. After that nothing does until there is a new one, but a button may
+    // still be let go of in one that only hangs.
     bool sync() {
-        if (wl_display_roundtrip(display) >= 0)
+        if (error.isEmpty() && WaylandWait::roundTrip(display))
             return true;
-        error = WaylandInput::tr("The compositor closed the input connection.");
+        const bool closed = wl_display_get_error(display) != 0;
+        if (error.isEmpty())
+            error = closed ? WaylandInput::tr("The compositor closed the input connection.") : WaylandInput::tr("The compositor doesn't answer.");
+        wl_display_flush(display);
         return false;
     }
 
@@ -126,6 +131,14 @@ struct WaylandInput::Private {
         keyboardManager = nullptr;
         pointer = nullptr;
         text[0] = text[1] = shortcuts = nullptr;
+        // Which buttons are down stays: the app that got them is still waiting.
+    }
+
+    void letGo() {
+        for (int button : std::as_const(buttonsDown))
+            zwlr_virtual_pointer_v1_button(pointer, now(), uint32_t(button), WL_POINTER_BUTTON_STATE_RELEASED);
+        if (!buttonsDown.isEmpty())
+            zwlr_virtual_pointer_v1_frame(pointer);
         buttonsDown.clear();
     }
 
@@ -140,13 +153,18 @@ struct WaylandInput::Private {
         static const wl_registry_listener listener{announce, withdraw};
         registry = wl_display_get_registry(display);
         wl_registry_add_listener(registry, &listener, this);
-        wl_display_roundtrip(display);
+        if (!sync()) {
+            disconnect();
+            return false;
+        }
         if (!seat || !pointerManager || !keyboardManager) {
             error = WaylandInput::tr("This compositor offers no virtual pointer and keyboard.");
             disconnect();
             return false;
         }
         pointer = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(pointerManager, seat);
+        // Before anything else, or the next move would drag what was pressed before.
+        letGo();
         shortcuts = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(keyboardManager, seat);
         for (zwp_virtual_keyboard_v1 *&keyboard : text)
             keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(keyboardManager, seat);
@@ -282,8 +300,14 @@ WaylandInput::~WaylandInput() {
 
 QString WaylandInput::error() const { return d->error; }
 
-// A compositor restart drops the connection, so try it before relying on it.
-bool WaylandInput::connected() { return d->display && wl_display_roundtrip(d->display) >= 0; }
+// A compositor restart drops the connection, so try it before relying on it. What is
+// left of a broken one goes at once: its keyboards have the same names as the next.
+bool WaylandInput::connected() {
+    if (d->display && d->sync())
+        return true;
+    d->disconnect();
+    return false;
+}
 
 bool WaylandInput::ready() { return connected() || d->connect(); }
 
@@ -304,9 +328,9 @@ void WaylandInput::button(Button button, bool pressed) {
     zwlr_virtual_pointer_v1_frame(d->pointer);
     if (pressed)
         d->buttonsDown << button;
-    else
+    // One that isn't known to be up again still is for releaseAll() to let go of.
+    if (d->sync() && !pressed)
         d->buttonsDown.remove(button);
-    d->sync();
 }
 
 void WaylandInput::scroll(int horizontal, int vertical) {
@@ -389,14 +413,18 @@ bool WaylandInput::type(const QString &text, const Going &going) {
     return keys.size() == characters.size() ? d->typeKeys(characters, keys, going) : d->typeAnything(characters, going);
 }
 
+void WaylandInput::stir() {
+    if (!d->shortcuts)
+        return;
+    // F24. Only let go of, never pressed, so there is nothing for an app to do.
+    zwp_virtual_keyboard_v1_key(d->shortcuts, now(), 194, WL_KEYBOARD_KEY_STATE_RELEASED);
+    d->sync();
+}
+
 void WaylandInput::releaseAll() {
     if (!d->display)
         return;
-    for (int button : std::as_const(d->buttonsDown))
-        zwlr_virtual_pointer_v1_button(d->pointer, now(), uint32_t(button), WL_POINTER_BUTTON_STATE_RELEASED);
-    if (!d->buttonsDown.isEmpty())
-        zwlr_virtual_pointer_v1_frame(d->pointer);
-    d->buttonsDown.clear();
+    d->letGo();
     if (d->shortcuts)
         zwp_virtual_keyboard_v1_modifiers(d->shortcuts, 0, 0, 0, 0);
     wl_display_flush(d->display);

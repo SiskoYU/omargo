@@ -23,6 +23,9 @@ constexpr int shortWait = 600;
 // After its last event a reply has a moment to end by itself, so that its
 // connection can be used again.
 constexpr int parting = 200;
+// For the room there is: a picture of the size a local model gets, and the answer.
+constexpr int tokensOfPicture = 1300;
+constexpr int tokensToAnswer = 700;
 
 int statusOf(const QNetworkReply *reply) {
     return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -61,6 +64,8 @@ HttpEngine::~HttpEngine() {
 }
 
 void HttpEngine::setUp(const QString &instructions, const QJsonArray &tools) {
+    if (m_aside)
+        interrupt();
     if (instructions == m_instructions && tools == m_tools)
         return;
     m_instructions = instructions;
@@ -84,11 +89,13 @@ QUrl HttpEngine::under(const QString &path) const {
     return url;
 }
 
+bool HttpEngine::isHere() const { return local() && JsonRequests::isThisPc(m_address); }
+
 // A connection or a model stays ready for a while, so this only does something
 // when that may be over. An idle connection is closed after a minute or two; a
 // local model is kept for half an hour.
 void HttpEngine::warmUp() {
-    const int fresh = local() ? 5 * 60 * 1000 : 60 * 1000;
+    const int fresh = isHere() ? 5 * 60 * 1000 : 60 * 1000;
     if (m_busy || (m_warm.isValid() && m_warm.elapsed() < fresh))
         return;
     m_warm.start();
@@ -110,6 +117,7 @@ void HttpEngine::heat() {
 void HttpEngine::postQuietly(const QUrl &url, const QJsonObject &body, const QString &secret) {
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    request.setHeader(QNetworkRequest::UserAgentHeader, "Omargo");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::SameOriginRedirectPolicy);
     dress(&request, secret);
     QNetworkReply *reply = m_network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
@@ -132,8 +140,48 @@ void HttpEngine::send(const Message &message) {
     m_history.append(entry);
     m_shown.clear();
     m_stumbled = false;
+    m_timing = {};
     m_busy = true;
     request();
+}
+
+void HttpEngine::sendApart(const QString &instructions, const QJsonArray &tools, const Message &message) {
+    interrupt();
+    m_steered.clear();
+    m_aside = Aside{std::exchange(m_instructions, instructions), std::exchange(m_tools, tools), std::exchange(m_history, {})};
+    send(message);
+    m_timing.apart = true;
+}
+
+// From a turn apart to the conversation as it was.
+void HttpEngine::comeBack() {
+    if (!m_aside)
+        return;
+    m_instructions = m_aside->instructions;
+    m_tools = m_aside->tools;
+    m_history = m_aside->history;
+    m_aside.reset();
+    m_turnStart = m_history.size();
+    m_steered.clear();
+}
+
+void HttpEngine::remember(const QString &asked, const QString &outcome) {
+    if (m_busy)
+        return;
+    Entry question, answer;
+    question.fromUser = true;
+    question.message.text = asked;
+    answer.message.text = outcome;
+    m_history << question << answer;
+    m_turnStart = m_history.size();
+}
+
+void HttpEngine::passOn(const std::function<void(Entry *answer)> &withoutSeals) {
+    for (Entry &entry : m_history)
+        if (!entry.fromUser)
+            withoutSeals(&entry);
+    // Whatever was made ready, it wasn't this model.
+    m_warm.invalidate();
 }
 
 void HttpEngine::steer(const Message &message) {
@@ -161,6 +209,12 @@ void HttpEngine::answerTool(const QString &callId, const Message &result, bool o
 void HttpEngine::interrupt() {
     if (!m_busy)
         return;
+    if (m_aside) {
+        letGo(true);
+        m_busy = m_acting = false;
+        comeBack();
+        return;
+    }
     if (m_acting) {
         for (Call &call : m_history.last().calls) {
             if (call.answered)
@@ -187,6 +241,7 @@ void HttpEngine::interrupt() {
     const auto leaveOut = [](Message *message) {
         for (Picture &picture : message->pictures)
             picture.data.clear();
+        leaveOutList(&message->text);
     };
     for (qsizetype i = m_turnStart; i < m_history.size(); ++i) {
         leaveOut(&m_history[i].message);
@@ -203,6 +258,7 @@ void HttpEngine::interrupt() {
 
 void HttpEngine::reset() {
     letGo(true);
+    comeBack();
     m_busy = m_acting = false;
     m_history.clear();
     m_steered.clear();
@@ -222,46 +278,136 @@ void HttpEngine::trimPictures() {
         for (Call &call : entry.calls)
             messages.append(&call.result);
     }
+    // A model on this PC has little room, and a few long lists push out what the
+    // user asked. Only the newest screen stays, whether that is a picture, a
+    // list, or both: the numbers and positions of the others mean nothing now.
+    if (local()) {
+        bool newer = false;
+        for (auto message = messages.rbegin(); message != messages.rend(); ++message) {
+            Message &old = **message;
+            const bool screen = listIn(old.text) >= 0 || !std::all_of(old.pictures.cbegin(), old.pictures.cend(), isLeftOut);
+            if (newer) {
+                for (Picture &picture : old.pictures)
+                    picture.data.clear();
+                leaveOutList(&old.text);
+            }
+            newer = newer || screen;
+        }
+        return;
+    }
     qsizetype held = 0;
     for (const Message *message : std::as_const(messages))
         held += std::count_if(message->pictures.cbegin(), message->pictures.cend(), std::not_fn(isLeftOut));
 
     int left = held > mostPictures() ? keptPictures() : mostPictures();
     for (auto message = messages.rbegin(); message != messages.rend(); ++message) {
-        bool gone = false;
         for (auto picture = (*message)->pictures.rbegin(); picture != (*message)->pictures.rend(); ++picture) {
             if (left > 0 && !isLeftOut(*picture)) {
                 --left;
                 continue;
             }
             picture->data.clear();
-            gone = true;
         }
-        // A model on this PC has little room. Without this, a few long lists
-        // push out what the user asked.
-        if (gone && local())
-            leaveOutList(&(*message)->text);
     }
 }
 
-// The list Tools::describe() ends a message with, whose numbers mean nothing
-// once there is a newer one. The user's own words come before it, and may say
-// <screen> as well.
+// Where the list begins that Tools::describe() ends a message with, or -1. The
+// user's own words come before it, and may say <screen> as well.
+qsizetype HttpEngine::listIn(const QString &text) {
+    return text.endsWith("\n</screen>") ? ('\n' + text).lastIndexOf("\n<screen>\n") : -1;
+}
+
+// Its numbers mean nothing once there is a newer one.
 void HttpEngine::leaveOutList(QString *text) {
-    if (!text->endsWith("\n</screen>"))
+    if (const qsizetype start = listIn(*text); start >= 0)
+        text->replace(start, text->size() - start, "(The list of windows and controls that was here is out of date and left out.)");
+}
+
+// A server that runs out of room drops the start of the conversation by itself,
+// in the middle of anything. So whole turns go first, the oldest before the
+// others, and then whole steps of this one. What the user asks now stays, and so
+// does a tool's result with the call it is for.
+void HttpEngine::trimTurns() {
+    if (room() <= 0)
         return;
-    const qsizetype start = ("\n" + *text).lastIndexOf("\n<screen>\n");
-    if (start >= 0)
-        text->replace(start, text->size() - start,
-                      "(The list of windows and controls that was here is out of date and left out.)");
+    // On the safe side: a token is about four letters, and fewer in a list.
+    const auto weigh = [](const Message &message) {
+        const auto shown = std::count_if(message.pictures.cbegin(), message.pictures.cend(), std::not_fn(isLeftOut));
+        return message.text.size() / 3 + shown * tokensOfPicture + 8;
+    };
+    const auto weight = [&](const Entry &entry) {
+        qsizetype all = weigh(entry.message) + entry.note.size() / 3;
+        for (const Call &call : entry.calls)
+            all += weigh(call.result) + QJsonDocument(call.arguments).toJson(QJsonDocument::Compact).size() / 3;
+        return all + QJsonDocument(entry.extra).toJson(QJsonDocument::Compact).size() / 3;
+    };
+    qsizetype all = m_instructions.size() / 4 + QJsonDocument(m_tools).toJson(QJsonDocument::Compact).size() / 4 + tokensToAnswer;
+    for (const Entry &entry : std::as_const(m_history))
+        all += weight(entry);
+    while (all > room() && m_turnStart > 0) {
+        do {
+            all -= weight(m_history.takeFirst());
+            --m_turnStart;
+        } while (m_turnStart > 0 && !m_history.first().fromUser);
+    }
+    // The last step is what the model is going to answer to.
+    const qsizetype first = m_turnStart + 1;
+    bool gone = false;
+    while (all > room() && m_history.size() > first + 1 && !m_history.at(first).fromUser) {
+        const Entry entry = m_history.takeAt(first);
+        all -= weight(entry);
+        // The newest screen goes along with the last step: there is nothing to
+        // choose from without it.
+        for (const Call &call : entry.calls) {
+            const auto shows = [](const Message &message) {
+                return listIn(message.text) >= 0 || std::any_of(message.pictures.cbegin(), message.pictures.cend(), std::not_fn(isLeftOut));
+            };
+            const bool isNewest = std::none_of(m_history.cbegin() + first, m_history.cend(), [&](const Entry &later) {
+                return shows(later.message) || std::any_of(later.calls.cbegin(), later.calls.cend(), [&](const Call &other) { return shows(other.result); });
+            });
+            if (!shows(call.result) || !isNewest)
+                continue;
+            Entry &end = m_history.last();
+            Message &last = end.calls.isEmpty() ? end.message : end.calls.last().result;
+            all -= weigh(last);
+            if (const qsizetype list = listIn(call.result.text); list >= 0)
+                last.text += "\n\nThe newest screen, from a step before this one:\n" + call.result.text.mid(list);
+            last.pictures = call.result.pictures;
+            all += weigh(last);
+        }
+        // What the user said during that step still counts, a no above all.
+        QStringList kept;
+        for (const Call &call : entry.calls)
+            if (!call.ok && !call.result.text.isEmpty())
+                kept << "(One of them: " + call.result.text.section('\n', 0, 0).left(300) + ')';
+        if (!entry.note.isEmpty())
+            kept << entry.note;
+        if (!kept.isEmpty()) {
+            // Before the list, which has to stay the end of it.
+            QString &text = m_history[m_turnStart].message.text;
+            const qsizetype list = listIn(text);
+            const QString more = kept.join("\n\n");
+            if (list < 0)
+                text += "\n\n" + more;
+            else
+                text.insert(list, more + "\n\n");
+            all += more.size() / 3 + 1;
+        }
+        gone = true;
+    }
+    static const QString note = QStringLiteral("(The first steps of this are left out here to save room. They are over.)\n\n");
+    if (QString &asked = m_history[m_turnStart].message.text; gone && !asked.startsWith(note))
+        asked.prepend(note);
 }
 
 void HttpEngine::request() {
     if (!m_steered.isEmpty() && !m_history.last().fromUser) {
         m_history.last().note = "The user says, while you work: " + m_steered.join("\n\n");
         m_steered.clear();
+        emit caughtUp();
     }
     trimPictures();
+    trimTurns();
     m_acting = false;
     m_retried = false;
     m_answer = {};
@@ -296,7 +442,7 @@ void HttpEngine::handOver() {
 
 void HttpEngine::ask() {
     m_answer = {};
-    m_begun = m_complete = false;
+    m_begun = m_complete = m_cut = false;
     m_shownBefore = m_shown.size();
     m_errorBody.clear();
     m_stream = EventStream(format());
@@ -320,6 +466,7 @@ void HttpEngine::post(const QString &secret) {
     m_secret = secret;
     QNetworkRequest request(endpoint());
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    request.setHeader(QNetworkRequest::UserAgentHeader, "Omargo");
     // Compressed, an answer would arrive in lumps instead of as it is written.
     request.setRawHeader("Accept-Encoding", "identity");
     // Following one to another host would hand over the key.
@@ -415,6 +562,12 @@ void HttpEngine::complete() {
 void HttpEngine::conclude() {
     letGo(false);
     m_warm.start();
+    const auto noRoom = [this] {
+        fail({Problem::Failed, tr("%1 ran out of room halfway its answer, so nothing in it was done. Ask for less at once, or start a new "
+                                  "conversation.").arg(model())});
+    };
+    if (m_cut && m_answer.calls.isEmpty() && m_answer.message.text.trimmed().isEmpty())
+        return noRoom();
     if (m_answer.calls.isEmpty()) {
         // Nothing at all is not something every provider takes back.
         if (m_answer.message.text.trimmed().isEmpty() && m_answer.raw.isEmpty())
@@ -429,18 +582,24 @@ void HttpEngine::conclude() {
         more.message.text = m_steered.join("\n\n");
         m_steered.clear();
         m_history.append(more);
+        emit caughtUp();
         return request();
     }
 
     bool broken = false;
     for (Call &call : m_answer.calls) {
-        if (!call.broken)
+        // Of an answer that was cut off also the calls that did arrive whole:
+        // what was to come after them may have been the reason for them.
+        if (!call.broken && !m_cut)
             continue;
         broken = call.answered = true;
         call.ok = false;
-        call.result = {"The arguments were not a complete JSON object, so nothing was done. Call the tool again with "
-                       "valid JSON.", {}};
+        call.result = {m_cut ? "Your answer was cut off, so nothing in it was done. Call the tool again, with fewer steps."
+                             : "The arguments were not a complete JSON object, so nothing was done. Call the tool again with "
+                               "valid JSON.", {}};
     }
+    if (m_cut && m_stumbled)
+        return noRoom();
     if (broken && m_stumbled)
         return fail({Problem::Failed, tr("%1 keeps getting its own steps wrong. Try again, or pick another model in "
                                          "Settings.").arg(model())});
@@ -452,7 +611,23 @@ void HttpEngine::conclude() {
 
 void HttpEngine::finish() {
     m_busy = m_acting = false;
+    comeBack();
     emit turnFinished(m_shown);
+}
+
+void HttpEngine::took(const Timing &timing) {
+    const auto add = [](auto *sum, auto more) {
+        if (more >= 0)
+            *sum = qMax<std::decay_t<decltype(*sum)>>(*sum, 0) + more;
+    };
+    add(&m_timing.total, timing.total);
+    add(&m_timing.load, timing.load);
+    add(&m_timing.prompt, timing.prompt);
+    add(&m_timing.output, timing.output);
+    add(&m_timing.promptTokens, timing.promptTokens);
+    add(&m_timing.cachedTokens, timing.cachedTokens);
+    add(&m_timing.outputTokens, timing.outputTokens);
+    ++m_timing.requests;
 }
 
 void HttpEngine::refuse(const QString &words) {
@@ -490,6 +665,7 @@ void HttpEngine::fail(const Trouble &trouble) {
     // What was added to this request says nothing about the next.
     m_steered.clear();
     m_busy = m_acting = false;
+    comeBack();
     emit failed(trouble.problem, scrubbed(trouble.message));
 }
 
@@ -595,8 +771,11 @@ HttpEngine::Trouble HttpEngine::explain(const ServerError &error) const {
         return {Problem::Refused, tr("%1 declined this request.").arg(name)};
     if (error.mentions({"context_length_exceeded", "context length", "context size", "context window",
                         "prompt is too long", "too many tokens"})
-        || error.status == 413)
-        return {Problem::Failed, tr("This conversation has become too long for %1. Start over and ask again.").arg(model())};
+        || error.status == 413) {
+        if (const QString why = tooLong(); !why.isEmpty())
+            return {Problem::Failed, why};
+        return {Problem::TooLong, tr("This conversation got too long for %1. Start afresh, and Omargo asks your last request again.").arg(model())};
+    }
     if (error.status == 402 || error.type == "insufficient_quota"
         || error.mentions({"insufficient_quota", "credit_balance_exhausted", "credit balance", "insufficient credits",
                            "spend_limit"}))

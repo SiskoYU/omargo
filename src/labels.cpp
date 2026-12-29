@@ -5,6 +5,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <functional>
 
 namespace {
 
@@ -100,7 +101,9 @@ const Phrases dutch[] = {
                "|filters wissen|opmaak verwijderen|verwijder opmaak|verwijderen uit winkelwagen"
                "|verwijder uit winkelwagen|verwijderen uit favorieten|verwijder uit favorieten"
                "|naar achtergrond sturen|naar achteren sturen|verzonden items|sorteer op|opnieuw uitvoeren"
-               "|selectie opheffen|dempen opheffen|demping opheffen|naar achter sturen|naar voren sturen"},
+               "|selectie opheffen|dempen opheffen|demping opheffen|naar achter sturen|naar voren sturen"
+               "|aantal plaatsen|vrije plaatsen|beschikbare plaatsen|plaatsen vasthouden|plaatsen reserveren"
+               "|plaatsen kiezen|kies plaatsen|plaatsen over|plaatsen vrij|plaatsen beschikbaar"},
     {Labels::Delete, "verwijderen|verwijder|prullenbak legen|leeg prullenbak|prullenbak leegmaken|naar prullenbak"
                      "|naar de prullenbak|weggooien|gooi weg|geschiedenis wissen|wis geschiedenis|gegevens wissen"
                      "|wis gegevens|browsegegevens wissen|alles wissen|wis alles|cache wissen|cookies wissen"
@@ -732,12 +735,14 @@ const Phrases warnings[] = {
     {Labels::Pay, "payment|will be charged|betaling|wordt afgeschreven|zahlung|paiement|pagamento|se cobrará"},
     {Labels::Send, "will be sent|wordt verzonden|worden verzonden|wird gesendet|sera envoyé|se enviará"},
     {Labels::Uninstall, "uninstalled|will be uninstalled"},
+    {Labels::Access, "wants to access|wants access|would like to access|is requesting access|requests access|will share your|permissions requested|will be able to"
+                     "|wil toegang|vraagt toegang|krijgt toegang|deelt je|möchte auf|erhält zugriff|souhaite accéder|quiere acceder|vuole accedere"},
     {Labels::Power, "will restart|will shut down|will be signed out|will be logged out"},
 };
 
 // Labels that are only a yes, or only a way back.
 const char *const yesWords =
-    "ok|okay|yes|continue|proceed|confirm|apply|done|finish|replace|accept|i understand|sure|ja|doorgaan|bevestigen|toepassen"
+    "ok|okay|yes|continue|proceed|confirm|apply|done|finish|replace|accept|i understand|sure|im sure|i am sure|do it|go ahead|absolutely|ja|doe maar|doe het|ga door|doorgaan|bevestigen|toepassen"
     "|gereed|klaar|vervangen|weiter|fortfahren|übernehmen|fertig|ersetzen|bestätigen|oui|continuer|valider|confirmer"
     "|appliquer|remplacer|sí|aceptar|continuar|confirmar|aplicar|reemplazar|sim|aceitar|substituir|sì|continua|conferma"
     "|applica|sostituisci|accetta|fortsæt|anvend|erstat|fortsätt|tillämpa|ersätt|bruk|fortsett|erstatt|kyllä|jatka|käytä"
@@ -752,6 +757,25 @@ const char *const wayBackWords =
     "|lukk|nei|tilbake|avvis|peruuta|sulje|takaisin|ei|hylkää|anuluj|zamknij|wstecz|nie|odrzuć|zrušit|zavřít|zpět|ne"
     "|odmítnout|iptal|kapat|geri|hayır|reddet|отмена|закрыть|назад|нет|отклонить|скасувати|закрити|ні|відхилити|キャンセル"
     "|閉じる|戻る|いいえ|拒否|취소|닫기|뒤로|아니요|거부|取消|关闭|關閉|返回|否|拒绝|拒絕|إلغاء|إغلاق|رجوع|لا|رفض|ביטול|סגור|חזרה|לא|דחה";
+
+// Of what is under SignIn above, the ones that only sign in, that sign out, and
+// that make an account.
+const char *const signInWords =
+    "sign in|signin|log in|login|log on|inloggen|aanmelden|meld je aan|meld u aan|anmelden|einloggen|se connecter|connexion|s identifier|ouvrir une session"
+    "|iniciar sesión|inicia sesión|acceder|ingresar|entrar|iniciar sessão|fazer login|accedi|log ind|logga in|logg inn|logg på|kirjaudu|kirjaudu sisään"
+    "|zaloguj|zaloguj się|přihlásit|přihlásit se|oturum aç|giriş yap|войти|вход|авторизоваться|увійти|вхід|ログイン|ログインする|サインイン|サインインする|로그인|로그인하기"
+    "|登录|登錄|登入|تسجيل الدخول|دخول|התחבר|להתחבר|להיכנס|כניסה|כניסה לחשבון";
+const char *const signOutWords =
+    "sign out|signout|log out|logout|log off|uitloggen|afmelden|log uit|abmelden|ausloggen|se déconnecter|déconnexion|fermer la session|cerrar sesión|sair|sair da conta"
+    "|terminar sessão|encerrar sessão|esci|esci dall account|disconnetti|log ud|log af|logga ut|logg ut|logg av|wyloguj|odhlásit|çıkış yap|oturumu kapat"
+    "|выйти|выйти из аккаунта|вийти|ログアウト|サインアウト|로그아웃|登出|注销|تسجيل الخروج|خروج|התנתק|יציאה";
+const char *const signUpWords =
+    "sign up|signup|create account|create an account|create my account|create new account|register|register now|account aanmaken|account maken|maak account|maak een account"
+    "|registreren|registreer|registrieren|konto erstellen|konto anlegen|s inscrire|créer un compte|créer mon compte|registrarse|regístrate|crear cuenta|crear una cuenta"
+    "|criar conta|criar uma conta|registar|registrar se|cadastrar se|cadastre se|registrati|crea account|crea un account|iscriviti|opret konto|opret en konto|skapa konto|registrera"
+    "|opprett konto|registrer|luo tili|rekisteröidy|utwórz konto|załóż konto|zarejestruj|vytvořit účet|zaregistrovat se|hesap oluştur|kaydol|kayıt ol|üye ol"
+    "|создать аккаунт|зарегистрироваться|регистрация|створити обліковий запис|зареєструватися|サインアップ|アカウントを作成|アカウント作成|新規登録|会員登録|회원가입|계정만들기|가입하기"
+    "|创建账号|创建账户|建立帳號|建立帳戶|注册|註冊|إنشاء حساب|التسجيل|הירשם|הרשמה|צור חשבון";
 
 const char *const trashWords =
     "trash|trashcan|wastebasket|recycle bin|bin|prullenbak|papierkorb|corbeille|papelera|lixeira|lixo|cestino|papirkurv"
@@ -1282,6 +1306,15 @@ bool isTurnedAround(const QList<Word> &words, qsizetype start, qsizetype length,
     return false;
 }
 
+// "2 plaatsen" are seats, where "Plaatsen" puts something on a page.
+bool isCounted(const QList<Word> &words, qsizetype start, qsizetype length) {
+    static const Index things = indexOf("plaatsen");
+    bool number = false;
+    if (start > 0)
+        words[start - 1].plain.toInt(&number);
+    return number && things.isWhole(words.mid(start, length));
+}
+
 bool isAlone(const QList<Word> &words, qsizetype start, qsizetype length) {
     static const Index around = indexOf(fillers), describing = indexOf(descriptions), naming = indexOf(buttonWords);
     const bool described = naming.isIn(words);
@@ -1332,7 +1365,7 @@ int topicOf(const QList<Word> &words, Labels::Origin origin, const Index &index)
             }
             if (harmless) {
                 std::fill(used.begin() + i, used.begin() + i + length, true);
-            } else if (phrase->alone ? isAlone(words, i, length) && !isTurnedAround(words, i, length, origin)
+            } else if (phrase->alone ? isAlone(words, i, length) && !isCounted(words, i, length) && !isTurnedAround(words, i, length, origin)
                                      : counts(words, i, length, origin) && !isTurnedAround(words, i, length, origin)) {
                 take(phrase->topic);
             }
@@ -1440,6 +1473,117 @@ Labels::Topic Labels::topic(const QString &label, Origin origin) {
     return best;
 }
 
+// Nobody reads a sentence like this into an icon: some words, all of them
+// written as words are, and an end to it.
+static bool isSentence(const QString &line) {
+    static const QRegularExpression word("^[\"“'‘(]?[\\p{L}\\p{N}€$£][\\p{L}\\p{N}'’.,:/%&@€$£-]*[)\"”?!…]*$", QRegularExpression::UseUnicodePropertiesOption), end("[.?!？。]\\W?$");
+    const QStringList words = line.split(' ');
+    return words.size() >= 4 && end.match(line).hasMatch() && std::all_of(words.begin(), words.end(), [](const QString &one) { return word.match(one).hasMatch(); });
+}
+
+// Written as words are, so not what an icon was taken for.
+static bool isReadable(const QString &line) {
+    static const QRegularExpression word("^[\"“”„«'‘’(]*[\\p{L}\\p{N}€$£][\\p{L}\\p{N}'’.,:/%&@€$£-]*[)\"”“»'’?!….:]*$", QRegularExpression::UseUnicodePropertiesOption);
+    const QStringList words = line.split(' ', Qt::SkipEmptyParts);
+    return !words.isEmpty() && std::all_of(words.begin(), words.end(), [](const QString &one) { return word.match(one).hasMatch(); });
+}
+
+// The lines of it, also two that go on in each other, and of each the sentences.
+static QStringList sentencesIn(const QString &text) {
+    static const QRegularExpression end("(?<=[.?!？。…])[\"”’)]*\\s+");
+    QStringList lines = text.left(4000).split('\n', Qt::SkipEmptyParts), all;
+    for (QString &line : lines)
+        line = line.simplified();
+    for (const QString &line : std::as_const(lines))
+        all += line.split(end, Qt::SkipEmptyParts);
+    for (qsizetype i = 1; i < lines.size(); ++i)
+        all += QString(lines[i - 1] + ' ' + lines[i]).split(end, Qt::SkipEmptyParts);
+    return all;
+}
+
+QString Labels::tellingAll(const QString &text, Topic wanted) {
+    if (wanted == None)
+        return {};
+    const QStringList all = sentencesIn(text);
+    static const QRegularExpression ends("[.?!？。…]\\W*$");
+    // Of a sentence that goes on on the next line the whole is wanted.
+    QString best;
+    for (const bool sentences : {true, false})
+        for (const QString &line : all)
+            if (best.isEmpty() && ends.match(line).hasMatch() == sentences && line.contains(' ') && line.size() <= 160 && isReadable(line) && warning(line) == wanted)
+                best = line;
+    return best.isEmpty() ? telling(text, wanted) : best;
+}
+
+QString Labels::askedIn(const QString &text) {
+    static const QSet<int> risky{Delete, Discard, Pay, Publish, Send, Uninstall, Install, Access, Command, Power};
+    static const QRegularExpression question("[?？]\\W*$");
+    QString found;
+    Topic worst = None;
+    for (const QString &line : sentencesIn(text)) {
+        if (!(question.match(line).hasMatch() ? line.contains(' ') && isReadable(line) : isSentence(line)))
+            continue;
+        if (const Topic topic = warning(line); risky.contains(topic) && (worst == None || topic < worst)) {
+            worst = topic;
+            found = line;
+        }
+    }
+    return found;
+}
+
+QString Labels::amountIn(const QString &text) {
+    static const QRegularExpression amount("(?:[€$£¥]|\\b(?:EUR|USD|GBP)\\b)\\s?\\d[\\d.,]*|\\b\\d[\\d.,]*\\s?(?:[€$£¥]|(?:EUR|USD|GBP|euro)\\b)", QRegularExpression::CaseInsensitiveOption);
+    return amount.match(text).captured();
+}
+
+QString Labels::telling(const QString &text, Topic wanted) {
+    static const QRegularExpression sides("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{N}]+$", QRegularExpression::UseUnicodePropertiesOption);
+    if (wanted == None)
+        return {};
+    const auto is = [wanted](const QString &words) { return topic(words, Button) == wanted || topic(words, Picture) == wanted || warning(words) == wanted; };
+    const QString all = text.left(4000);
+    // It may also run over two lines.
+    const QStringList lines = all.split('\n', Qt::SkipEmptyParts) + QStringList{all};
+    for (const QString &line : lines) {
+        if (!is(line))
+            continue;
+        const QString whole = line.simplified();
+        if (isSentence(whole))
+            return whole;
+        const QStringList words = whole.split(' ');
+        for (qsizetype length = 1; length <= qMin<qsizetype>(6, words.size()); ++length)
+            for (qsizetype start = 0; start + length <= words.size(); ++start)
+                if (const QString some = words.mid(start, length).join(' ').remove(sides); is(some))
+                    return some;
+    }
+    return {};
+}
+
+Labels::Signing Labels::signing(const QString &label) {
+    static const Index in = indexOf(signInWords), out = indexOf(signOutWords), up = indexOf(signUpWords), extras = indexOf("now|here|to continue|to your account|nu|hier|jetzt|securely|veilig");
+    for (const QList<Word> &words : readings(label)) {
+        // "Nu inloggen" and "Log in to your account" are that and nothing more.
+        QList<Word> rest = withoutFillers(words);
+        for (qsizetype i = 0; i < rest.size();) {
+            const Phrase *extra = extras.at(rest, i, false);
+            if (extra)
+                rest.remove(i, extra->words.size());
+            else
+                ++i;
+        }
+        if (in.isWhole(rest) || in.isWhole(words))
+            return SigningIn;
+    }
+    if (topic(label, Button) != SignIn)
+        return NotSigning;
+    if (isAny(out, label, false) || isAny(up, label, false))
+        return isAny(out, label, false) ? SigningOut : SigningUp;
+    static const QSet<QString> with{"with", "using", "via", "as", "met", "als", "mit", "avec", "con", "com", "med", "som", "jako", "ile", "z", "s", "przez", "pres", "через", "как", "з", "як"};
+    const QStringList all = words(label);
+    const bool plain = isAny(in, label, false) && std::none_of(all.begin(), all.end(), [](const QString &word) { return with.contains(word); });
+    return plain ? SigningInSomewhere : SigningInWith;
+}
+
 Labels::Topic Labels::warning(const QString &text) {
     // "Confirm" and "This cannot be undone" make the worst of the two.
     Topic worst = topic(text, Picture);
@@ -1468,7 +1612,18 @@ bool Labels::isYes(const QString &label) {
     for (const QList<Word> &words : readings(label))
         if (index.isWhole(withoutFillers(words)) || index.isWhole(words))
             return true;
-    return false;
+    // "Yes, I'm sure" and "Ja, graag".
+    static const QSet<QString> first{"yes", "ja", "oui", "si", "sim", "ok", "okay", "tak", "ano", "evet", "kylla", "да", "так"};
+    const QStringList all = words(label);
+    return all.size() > 1 && all.size() <= 6 && first.contains(all.first());
+}
+
+bool Labels::isEveryday(const QString &label) {
+    static const QSet<QString> first{"new", "reply", "forward", "search", "edit", "view", "help", "menu", "more", "home", "inbox", "compose", "copy", "print", "share", "filter", "sort",
+                                     "nieuw", "nieuwe", "beantwoorden", "allen", "doorsturen", "zoeken", "bewerken", "meer", "postvak", "opstellen", "kopieren", "afdrukken", "sorteren",
+                                     "neu", "neue", "antworten", "weiterleiten", "suchen", "nouveau", "nouvelle", "repondre", "transferer", "nuevo", "nueva", "responder", "nuovo", "rispondi"};
+    const QStringList all = words(label);
+    return !all.isEmpty() && all.size() <= 4 && first.contains(all.first());
 }
 
 bool Labels::isWayBack(const QString &label) {
@@ -1527,6 +1682,90 @@ bool Labels::isWithin(const QString &label, const QString &text) {
         return true;
     const QString joined = there.join(QString()), whole = wanted.join(QString());
     return isUnspaced(whole.toUcs4().constFirst()) && joined.contains(whole);
+}
+
+// Where the words of phrase are in those of text, for as long as accepts wants another place.
+static bool isSaid(const QString &text, const QString &phrase, const std::function<bool(const QStringList &there, qsizetype at)> &accepts) {
+    const QStringList wanted = Labels::words(phrase), there = Labels::words(text);
+    if (wanted.isEmpty())
+        return false;
+    // The sign is no word, and "100%" isn't "100 files".
+    static const QRegularExpression percentage("\\d\\s?%");
+    if (phrase.contains('%') && !percentage.match(text).hasMatch())
+        return false;
+    if (isUnspaced(wanted.first().toUcs4().constFirst()))
+        return there.join(QString()).contains(wanted.join(QString()));
+    for (qsizetype i = 0; i + wanted.size() <= there.size(); ++i)
+        if (std::equal(wanted.begin(), wanted.end(), there.begin() + i) && accepts(there, i))
+            return true;
+    return false;
+}
+
+bool Labels::says(const QString &text, const QString &phrase) {
+    return isSaid(text, phrase, [](const QStringList &, qsizetype) { return true; });
+}
+
+bool Labels::saysByNow(const QString &text, const QString &phrase, bool ofAll) {
+    static const QRegularExpression part("(?<![\\d.,])(\\d{1,3})(?:[.,]\\d+)?\\s?%");
+    if (const auto found = part.match(text); found.hasMatch() && found.captured(1).toInt() < 100)
+        return false;
+    static const QSet<QString> denials{"0", "no", "not", "non", "never", "without", "dont", "isnt", "arent", "wasnt", "hasnt", "cannot", "cant", "niet", "geen",
+                                       "nooit", "zonder", "nicht", "kein", "keine", "keinen", "ohne", "pas", "sans", "aucun", "aucune", "sin", "ningun", "nessun", "sem", "nao"},
+        between{"yet", "been", "fully", "completely", "quite", "nog", "helemaal", "ganz", "encore", "aun", "ancora", "ainda"};
+    // "0 tests failed", in one go: "0 warnings, failed" is about something else.
+    static const QSet<QString> none{"0", "zero", "no", "geen", "kein", "keine", "keinen", "aucun", "aucune", "ningun", "ninguna", "nessun", "nessuna", "nenhum", "nenhuma"};
+    static const QRegularExpression ofNone("(?<![\\p{L}\\p{N}.,])(?:0|zero|no|geen|keinen?|keine|aucune?|ning[uú]na?|nessuna?|nenhuma?)\\s+[\\p{L}'’-]+\\s+[\\p{L}\\p{N}]",
+                                           QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    // "3 of 5 uploads complete", and "3/5", unless that is a day.
+    static const QRegularExpression slash("(?<![\\d/.])(\\d{1,6})\\s?/\\s?(\\d{1,6})(?![\\d/.])(\\s+\\p{L}+)?", QRegularExpression::UseUnicodePropertiesOption),
+        from("\\b(?:of|on|for|from|van|voor|op|vom|am|du|de|del)\\s*$", QRegularExpression::CaseInsensitiveOption);
+    const auto isDay = [&phrase](const QRegularExpressionMatch &found, const QString &before) {
+        const int one = found.captured(1).toInt(), other = found.captured(2).toInt();
+        if (other >= 1900 && other <= 2100)
+            return true;
+        if (one < 1 || other < 1 || qMin(one, other) > 12 || qMax(one, other) > 31)
+            return false;
+        // "3/5 uploads" and "3/5 complete" are about a number of things.
+        const QString behind = found.captured(3).trimmed();
+        const bool counted = behind.endsWith('s') || behind.endsWith('n') || (!behind.isEmpty() && words(phrase).value(0) == words(behind).value(0));
+        return !counted || before.contains(from);
+    };
+    QString plain = text;
+    for (auto found = slash.match(plain); found.hasMatch();) {
+        const QString instead = isDay(found, plain.left(found.capturedStart())) ? found.captured().chopped(found.capturedLength(3)) : found.captured(1) + " of " + found.captured(2);
+        const qsizetype start = found.capturedStart();
+        plain.replace(start, found.capturedLength() - found.capturedLength(3), instead);
+        found = slash.match(plain, start + instead.size());
+    }
+    // The 0 of "GPU 0" counts nothing, and that of "with 0 errors" does. When in doubt
+    // nothing went wrong.
+    static const QRegularExpression number("\\b(?!(?:with|and|but|or|found|has|had|have|are|were|is|was|only|met|en|maar|mit|und|aber|avec|et|con|y|e)\\s)(\\p{L}+)\\s0(?=\\s+\\p{L})",
+                                           QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    if (ofAll && !words(phrase).contains("0"))
+        plain.replace(number, "\\1");
+    const bool counts = ofNone.match(plain).hasMatch();
+    static const QSet<QString> of{"of", "von", "van", "de", "di", "av", "af", "sur", "out"};
+    // None of all is never anything, and some are enough for what went wrong.
+    const auto isPart = [ofAll](const QStringList &there, qsizetype last) {
+        qsizetype first = last - 1;
+        while (first > 0 && last - first < 3 && of.contains(there[first]))
+            --first;
+        bool isNumber = false, isTotal = false;
+        const int some = first >= 0 ? there[first].toInt(&isNumber) : 0, all = there[last].toInt(&isTotal);
+        return last - first > 1 && isNumber && isTotal && some < all && (ofAll || some == 0);
+    };
+    return isSaid(plain, phrase, [&](const QStringList &there, qsizetype at) {
+        const qsizetype before = at > 1 && between.contains(there[at - 1]) ? at - 2 : at - 1;
+        if (before < 0)
+            return true;
+        return !denials.contains(there[before]) && !(counts && at > 1 && none.contains(there[at - 2]))
+            && !isPart(there, at - 1) && !(at > 1 && isPart(there, at - 2));
+    });
+}
+
+QString Labels::plainName(const QString &name) {
+    static const QRegularExpression after("[\\s.:…]+$");
+    return name.simplified().remove(after).toCaseFolded();
 }
 
 bool Labels::overlap(const QString &one, const QString &other) {

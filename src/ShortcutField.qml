@@ -3,6 +3,7 @@ import QtQuick.Layouts
 
 // Shows the shortcut that opens Omargo, and listens for another one. Keys the
 // desktop already uses never get here, which is just as well: they are taken.
+// It is as wide as its first line; what is wrong goes below that.
 ColumnLayout {
     id: field
 
@@ -69,10 +70,13 @@ ColumnLayout {
 
     RowLayout {
         Layout.fillWidth: true
+        Layout.maximumWidth: field.recording ? 420 : implicitWidth
         spacing: 12
 
         KeyCaps {
             objectName: "shortcutKeys"
+            Layout.fillWidth: true
+            Layout.maximumWidth: implicitWidth
             visible: !field.recording
             keys: settings.shortcut
         }
@@ -81,8 +85,8 @@ ColumnLayout {
             objectName: "shortcutCatcher"
             visible: field.recording
             Layout.fillWidth: true
-            Layout.maximumWidth: 320
-            implicitHeight: Math.max(34, prompt.implicitHeight + 14)
+            implicitWidth: Math.ceil(prompt.implicitWidth) + 22
+            implicitHeight: Math.max(Room.controlHeight, prompt.implicitHeight + 14)
             radius: Look.smallRadius
             color: Look.surface
             border.width: 2
@@ -116,11 +120,14 @@ ColumnLayout {
                 anchors.margins: 10
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("Press the keys you want…")
+                font.pixelSize: Room.controlSize
             }
         }
         PushButton {
             id: change
             objectName: "changeShortcut"
+            implicitHeight: Room.controlHeight
+            font.pixelSize: Room.controlSize
             text: field.recording ? qsTr("Cancel") : qsTr("Change")
             focusPolicy: field.recording ? Qt.NoFocus : Qt.StrongFocus
             onClicked: {
@@ -136,10 +143,11 @@ ColumnLayout {
     Words {
         objectName: "shortcutProblem"
         Layout.fillWidth: true
+        Layout.preferredWidth: 0
         visible: text !== ""
         text: field.objection !== "" ? field.objection : shortcut.problem !== "" ? shortcut.problem
             : field.recording ? qsTr("If nothing happens, the desktop already uses that one.") : ""
         color: field.recording && field.objection === "" && shortcut.problem === "" ? Look.quiet : Look.text
-        font.pixelSize: 13
+        font.pixelSize: Room.helpSize
     }
 }

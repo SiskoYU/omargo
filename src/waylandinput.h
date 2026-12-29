@@ -22,6 +22,7 @@ public:
     void scroll(int horizontal, int vertical) override;
     bool combination(const QStringList &keys) override;
     bool type(const QString &text, const Going &going) override;
+    void stir() override;
     void releaseAll() override;
 
 private:

@@ -3,7 +3,9 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QJsonValue>
+#include <QSet>
 #include <QStringList>
+#include <QTimer>
 #include <functional>
 #include <optional>
 
@@ -29,6 +31,8 @@ public:
         // times as quickly. A model without it just answers at its usual speed.
         bool fast = false;
         bool hears = false; // The model takes sound as well.
+        // Milliseconds in which Codex itself, not the AI, says that it is still there.
+        int answersWithin = 30000;
     };
     struct Model {
         QString id;
@@ -60,15 +64,18 @@ public:
     void reset() override;
     bool busy() const override { return m_busy; }
     bool hears() const override { return m_options.hears; }
+    bool goOnWith(const Choice &next) override;
 
 signals:
-    // A conversation is open and the next request goes out at once.
+    // A conversation is open. The next request goes out at once, if the account is known.
     void ready();
     // What the last answer took, for measuring.
     void tokensUsed(int input, int cached, int output);
 
 private:
     void startServer();
+    void askAccount(bool again = false);
+    void lookAfterCodex();
     void closeServer();
     void serverGone(bool missing);
     void startThread();
@@ -77,9 +84,10 @@ private:
     void turnStarted(int serial, const QString &thread, const QString &turn, const QJsonObject &error);
     void adoptTurn(const QString &id);
     void endTurn();
-    void interruptTurn(const QString &thread, const QString &turn, int serial);
+    void interruptTurn(const QString &thread, const QString &turn, int serial, bool again = false);
     void settle(int serial);
     void receive(const QJsonObject &message);
+    bool isOver(const QJsonObject &params) const;
     void answerRequest(const QJsonObject &message);
     void itemStarted(const QString &type);
     void turnCompleted(const QJsonObject &turn);
@@ -95,19 +103,25 @@ private:
     bool m_isSetUp = false;
 
     CodexServer *m_server = nullptr;
+    bool m_onPlan = false; // It has said so. Until then nothing goes out.
     bool m_restarted = false; // Once, until a turn works again.
+    QTimer m_watch; // While there is a request.
+    bool m_unanswered = false; // What was asked to see whether it is still there.
 
     QString m_thread; // Empty until Codex has opened it.
     int m_threadSerial = 0;
     bool m_threadUsed = false;
+    bool m_switched = false; // It was opened for another model or speed, so every turn says which.
 
     bool m_busy = false;
     std::optional<Message> m_waiting; // Not handed to Codex yet.
     int m_serial = 0; // Of the turn last handed over.
     int m_settling = 0; // The turn that was cut off and that Codex is still ending.
     QString m_turn; // Empty until Codex has named it.
+    QSet<QString> m_over; // The turns of this conversation that have ended.
     QHash<QString, QJsonValue> m_calls; // Tool calls without an answer, and the request each came in.
     QList<Message> m_later; // What the user added and Codex didn't take yet.
+    QString m_added; // The last of what it was sent while it worked, until the AI has it.
 
     QString m_answer;
     bool m_wrote = false, m_newMessage = false;

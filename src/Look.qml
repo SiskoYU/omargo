@@ -16,6 +16,11 @@ QtObject {
     readonly property color text: readable(theme.foreground, hovered)
     readonly property color quiet: readable(mix(theme.background, theme.foreground, 0.62), hovered)
     readonly property color accentText: readable(theme.accent, raised)
+    // That something is connected or went well, the theme's own green. Next to a
+    // word or a sign that says so, never alone.
+    readonly property color good: readable(theme.colors.green || inks.green, hovered)
+    // The button that ends a task, wherever it is.
+    readonly property color stop: readable(theme.colors.red || inks.red, hovered)
 
     // The accent under words, pointed at and pressed: a step towards those
     // words, or away from them where they would get hard to read.
@@ -38,6 +43,9 @@ QtObject {
     readonly property int body: 14
     readonly property int entry: 16
     readonly property int title: 20
+
+    // How high the strip under the bar is: its place, that is.
+    readonly property int strip: 56
 
     readonly property int quick: 140
 

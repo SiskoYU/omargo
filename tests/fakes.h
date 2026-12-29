@@ -9,6 +9,7 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMutex>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -37,9 +38,15 @@ public:
     std::atomic<int> shift{0};
     // Too busy to answer where the pointer is.
     std::atomic<bool> silent{false};
+    // What Lua says of who gets the keys: a line "keys", and one for each menu that has
+    // them. Without it this is a Hyprland that doesn't know the question, and an empty one
+    // is no answer.
+    QByteArray keys;
     // An /eval with this in it is refused, this many times.
     QByteArray refused;
     int refusals = 0;
+    // Focusing a window brings it to the front, as it does for real.
+    bool obeys = false;
     // The windows there are from when one was first to be left out of a picture.
     QByteArray afterwards;
 
@@ -78,10 +85,17 @@ public:
                         socket->write(QJsonDocument(QJsonObject{{"x", x.load()}, {"y", y.load()}}).toJson());
                     else if (question == "j/activewindow" && !answers.contains(question))
                         socket->write(QJsonDocument(front()).toJson());
+                    else if (question == "j/locked" && !answers.contains(question))
+                        socket->write(R"({"locked": false})");
+                    else if (question.startsWith("/repl ") && !keys.isNull())
+                        socket->write(keys);
                     else if (refusals > 0 && question.startsWith("/eval ") && question.contains(refused) && refusals--)
                         socket->write("error");
                     else
                         socket->write(answers.value(question, "ok"));
+                    static const QRegularExpression focusing("hl\\.dsp\\.focus\\(\\{ window = \"address:(0x[0-9a-f]+)\"");
+                    if (const auto found = focusing.match(question); obeys && found.hasMatch())
+                        putForward(found.captured(1).toUtf8());
                     if (question == "j/cursorpos" && --userMovesAfter == 0)
                         x = x + 60;
                     socket->flush();
@@ -109,6 +123,9 @@ public:
     // Makes another window the one in front.
     void bringForward(const QByteArray &address) {
         QMutexLocker locker(&lock);
+        putForward(address);
+    }
+    void putForward(const QByteArray &address) {
         QJsonArray windows = QJsonDocument::fromJson(answers["j/clients"]).array();
         for (QJsonValueRef value : windows) {
             QJsonObject window = value.toObject();
@@ -180,8 +197,25 @@ public:
     bool named = true, made = false;
     // The user connects one more keyboard at that very moment.
     bool another = false;
-    bool connected() override { return made; }
+    // The connection breaks at this, such as "left down", and after that nothing gets
+    // through until there is a new one.
+    QString breaksAt;
+    bool broken = false;
+    QString error() const override { return broken ? "Closed." : QString(); }
+    bool connected() override {
+        if (broken)
+            desktop->answer("j/devices", R"({"mice":[{"name":"mouse"}],"keyboards":[{"name":"keyboard"}]})");
+        return made && !broken;
+    }
+    void note(const QString &what) {
+        if (!broken)
+            *log << what;
+        if (what == breaksAt)
+            broken = !std::exchange(breaksAt, {}).isEmpty();
+    }
     bool ready() override {
+        if (std::exchange(broken, false))
+            *log << "connected again";
         made = true;
         const QByteArray more = another ? ",{\"name\":\"keychron-k2\"}" : "";
         desktop->answer("j/devices", named ? R"({"mice":[{"name":"mouse"},{"name":"unknown-device-1"}],
@@ -193,8 +227,8 @@ public:
         desktop->x = int(position.x()) + desktop->shift;
         desktop->y = int(position.y());
     }
-    void button(Button button, bool pressed) override { *log << QString("%1 %2").arg(button == Left ? "left" : "right", pressed ? "down" : "up"); }
-    void scroll(int horizontal, int vertical) override { *log << QString("scroll %1 %2").arg(horizontal).arg(vertical); }
+    void button(Button button, bool pressed) override { note(QString("%1 %2").arg(button == Left ? "left" : "right", pressed ? "down" : "up")); }
+    void scroll(int horizontal, int vertical) override { note(QString("scroll %1 %2").arg(horizontal).arg(vertical)); }
     bool combination(const QStringList &keys) override {
         *log << "key " + keys.join('+');
         return keys != QStringList("nonsense");
@@ -208,15 +242,20 @@ public:
         *log << (whole ? "typed " + text : "typing stopped");
         return whole;
     }
+    void stir() override { *log << "stir"; }
     void releaseAll() override { *log << "released"; }
 };
 
 inline Observation twoWindows(const FakeHyprland &desktop) {
     Observation seen;
     const Hyprland hyprland(desktop.directory.path());
-    seen.monitors = hyprland.monitors();
-    seen.windows = hyprland.windows(seen.monitors);
+    // On a busy machine an answer can come too late.
+    for (int tries = 0; tries < 10 && (seen.monitors.isEmpty() || seen.windows.isEmpty()); ++tries) {
+        seen.monitors = hyprland.monitors();
+        seen.windows = hyprland.windows(seen.monitors);
+    }
     seen.window = seen.windows.first();
+    seen.overlay = hyprland.overlay();
     seen.region = seen.monitors.first().geometry;
     seen.image = QImage(1000, 500, QImage::Format_RGB32);
     Element button;

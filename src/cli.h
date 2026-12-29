@@ -21,8 +21,8 @@ public:
     // can send commands, and none of them may approve a risky step. Only the
     // person at the keyboard can.
     struct Command {
-        QString name; // open, toggle, listen, talk, talk-end, ask, stop, settings, status or quit.
-        QString text; // What to ask. It counts as a request typed by the user, no more.
+        QString name; // open, toggle, listen, talk, talk-end, ask, stop, settings, status, debug or quit.
+        QString text; // What to ask. It counts as a request typed by the user, no more. For debug: on, off or mark.
         bool json = false;
     };
 
@@ -40,6 +40,8 @@ public:
     bool listen(QString *error = nullptr);
     // What `omargo status` tells.
     void setStatus(std::function<QJsonObject()> status) { m_status = std::move(status); }
+    // Does what `omargo debug` asks, and tells how things are with the log then.
+    void setDebug(std::function<QJsonObject(const QString &wish)> debug) { m_debug = std::move(debug); }
 
     // The icon in the bar stays connected: it asks to "watch", gets a line with
     // this for every change after that, and sends its clicks as commands.
@@ -49,7 +51,7 @@ public:
     int watchers() const { return m_watchers.size() - m_unseen.size(); }
 
 signals:
-    // Every command but status, which is answered here.
+    // Every command but status and debug, which are answered here.
     void received(const Cli::Command &command);
     void watchersChanged();
 
@@ -60,6 +62,7 @@ private:
 
     QString m_socket;
     std::function<QJsonObject()> m_status, m_watched;
+    std::function<QJsonObject(const QString &)> m_debug;
     QList<QLocalSocket *> m_watchers, m_unseen;
     QByteArray m_told;
     // Goes first: its connections end with it, and take themselves off the lists.

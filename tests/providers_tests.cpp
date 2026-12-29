@@ -154,9 +154,17 @@ public:
     void steer(const Message &) override {}
     void interrupt() override {}
     void reset() override {}
-    bool busy() const override { return false; }
+    bool busy() const override { return working; }
+    bool goOnWith(const Choice &next) override {
+        if (goesOn)
+            wentOn << next.model + (next.fast ? " fast" : "") + (next.hears ? " hears" : "");
+        return goesOn;
+    }
 
     QJsonArray tools;
+    bool working = false;
+    bool goesOn = false; // With another model, in the same conversation.
+    QStringList wentOn;
 
 private:
     Act m_act;
@@ -855,6 +863,20 @@ private slots:
         QVERIFY2(custom.value("privacy").toString().contains(says), qPrintable(custom.value("privacy").toString()));
     }
 
+    // The sound goes along only when the AI is what hears.
+    void privacySaysTheSoundOnlyWhenItGoes() {
+        Desk desk;
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        const auto says = [&] { return providers.find("codex").value("privacy").toString(); };
+        QVERIFY(says().contains("the sound"));
+        QSignalSpy changed(&providers, &Providers::changed);
+        desk.settings.setHearing("here");
+        QVERIFY(says().contains("go to OpenAI") && !says().contains("sound"));
+        QCOMPARE(changed.size(), 1);
+        desk.settings.setView("window");
+        QCOMPARE(changed.size(), 1);
+    }
+
     void whatStaysOnThisPcNeedsNoProxy() {
         FakeServer proxy, server([](const Request &) { return Reply{200, "{\"data\":[{\"id\":\"any\"}]}"}; });
         QNetworkProxy::setApplicationProxy({QNetworkProxy::HttpProxy, "127.0.0.1", quint16(QUrl(proxy.address()).port())});
@@ -933,6 +955,80 @@ private slots:
         QVERIFY(providers.engine() && !desk.built.last().fast);
         // A key pays by use, so it isn't offered there.
         QVERIFY(!providers.find("openai").value("canBeFast").toBool());
+    }
+
+    void anotherModelTakesOverTheConversation() {
+        Desk desk;
+        desk.places.codexAccount = [](QObject *context, std::function<void(bool, bool, const QString &)> done) {
+            QTimer::singleShot(0, context, [done] { done(true, true, "Plus"); });
+        };
+        desk.places.codexModels = [](QObject *context, std::function<void(const QList<CodexEngine::Model> &)> done) {
+            QTimer::singleShot(0, context, [done] {
+                done({{"quick", "Quick", true, true, "", true, true}, {"usual", "Usual", true, false, "", false}});
+            });
+        };
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.choose("codex");
+        QTRY_VERIFY(providers.engine());
+        const QPointer<FakeEngine> engine = static_cast<FakeEngine *>(providers.engine());
+        engine->goesOn = true;
+        QSignalSpy engineChanged(&providers, &Providers::engineChanged);
+
+        providers.setFast("codex", true);
+        QCOMPARE(engine->wentOn, QStringList({"quick fast hears"}));
+
+        // A turn that is running ends as it began, also in what it can take.
+        engine->working = true;
+        providers.setModel("codex", "usual");
+        QCOMPARE(providers.engine(), engine);
+        QCOMPARE(engine->wentOn.size(), 1);
+        QVERIFY(providers.hears() && !providers.current().value("hears").toBool());
+        engine->working = false;
+        QSignalSpy changed(&providers, &Providers::changed);
+        emit engine->turnFinished("Done.");
+        QTRY_COMPARE(engine->wentOn.value(1), "usual");
+        QVERIFY(!changed.isEmpty() && !providers.hears());
+
+        // And changed back again before it was done, there is nothing to take over.
+        engine->working = true;
+        providers.setModel("codex", "quick");
+        providers.setModel("codex", "usual");
+        engine->working = false;
+        QCOMPARE(providers.engine(), engine);
+        QCOMPARE(engine->wentOn.size(), 2);
+        QCOMPARE(desk.built.size(), 1);
+        QCOMPARE(engineChanged.size(), 0);
+
+        // Another AI knows nothing of it.
+        desk.save("openai", "key-openai");
+        providers.choose("openai");
+        QCOMPARE(engineChanged.size(), 1);
+        QTRY_VERIFY(!engine);
+    }
+
+    // One that is stopped ends without a word, and from then on the chosen one hears.
+    void whoHearsNowIsTold() {
+        Desk desk;
+        desk.places.codexAccount = [](QObject *context, std::function<void(bool, bool, const QString &)> done) {
+            QTimer::singleShot(0, context, [done] { done(true, true, "Plus"); });
+        };
+        desk.places.codexModels = [](QObject *context, std::function<void(const QList<CodexEngine::Model> &)> done) {
+            QTimer::singleShot(0, context, [done] { done({{"quick", "Quick", true, true, "", true, true}, {"usual", "Usual", true, false, "", false}}); });
+        };
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.choose("codex");
+        QTRY_VERIFY(providers.engine());
+        QCOMPARE(providers.property("hearsNow"), QVariant(true));
+        FakeEngine *engine = static_cast<FakeEngine *>(providers.engine());
+        engine->goesOn = true;
+        engine->working = true;
+        providers.setModel("codex", "usual");
+        QVERIFY(!providers.current().value("hears").toBool());
+        QCOMPARE(providers.property("hearsNow"), QVariant(true));
+        QSignalSpy changed(&providers, &Providers::changed);
+        engine->working = false;
+        QTRY_VERIFY(!changed.isEmpty());
+        QCOMPARE(providers.property("hearsNow"), QVariant(false));
     }
 
     void onlyTheLastLookAsksCodexForItsModels() {
@@ -1024,6 +1120,32 @@ private slots:
         QTest::qWait(50);
         QCOMPARE(server.requests.size(), 0);
         QCOMPARE(desk.secrets.reads, QStringList());
+    }
+
+    // A request can wait for it, rather than be asked again.
+    void saysWhenItIsKnown() {
+        Desk desk;
+        FakeServer server([](const Request &) { return Reply{200, "{\"data\":[{\"id\":\"claude-sonnet-5-6\"},{\"id\":\"gpt-6.1-terra\"}]}"}; });
+        desk.places.openAi = desk.places.anthropic = server.address();
+        desk.save("openai", "key-openai");
+        desk.save("anthropic", "key-anthropic");
+        desk.settings.setProvider("anthropic");
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.refresh();
+        QVERIFY(providers.isLooking() && !providers.engine());
+        int told = 0;
+        providers.whenKnown([&] { told += providers.engine() ? 1 : 100; });
+        QCOMPARE(told, 0);
+        QTRY_COMPARE(told, 1);
+        QVERIFY(!providers.isLooking());
+        providers.whenKnown([&] { ++told; });
+        QCOMPARE(told, 2);
+        // One that has only a key so far: asking for it is what has it read.
+        QTRY_COMPARE(state(providers, "openai"), "ready");
+        desk.settings.setProvider("openai");
+        QVERIFY(!providers.engine() && providers.isLooking());
+        providers.whenKnown([&] { told += providers.engine() ? 1 : 100; });
+        QTRY_COMPARE(told, 3);
     }
 
     void theKeyringIsReadOnlyWhenItMatters() {

@@ -3,6 +3,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkProxy>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSignalSpy>
 #include <QTcpServer>
@@ -619,8 +621,12 @@ private slots:
         Listener heard(engine.get());
         engine->send({"Go", {}});
         QTRY_COMPARE(heard.calls.size(), 1);
+        // The app hears of it when that reached the AI, and not before.
+        const QSignalSpy caughtUp(engine.get(), &Engine::caughtUp);
         engine->steer({"The blue one, please", {}});
+        QCOMPARE(caughtUp.size(), 0);
         engine->answerTool("callDDDD1", {"Seen", {picture}}, true);
+        QTRY_COMPARE(caughtUp.size(), 1);
         QTRY_COMPARE(heard.finished.size(), 1);
         QCOMPARE(server.requests.size(), 2);
         QVERIFY(json(server.requests.at(1).body).contains("The blue one, please"));
@@ -638,8 +644,10 @@ private slots:
         Listener heard(engine.get());
         connect(engine.get(), &Engine::textDelta, engine.get(), [&] { engine->steer({"And the other?", {}}); },
                 Qt::SingleShotConnection);
+        const QSignalSpy caughtUp(engine.get(), &Engine::caughtUp);
         engine->send({"Which?", {}});
         QTRY_COMPARE(heard.finished.size(), 1);
+        QCOMPARE(caughtUp.size(), 1);
         QCOMPARE(heard.finished.first().first().toString(), "The left one.\n\nAnd the right one.");
         QCOMPARE(server.requests.size(), 2);
         QCOMPARE(flawIn(kind, server.requests.at(1).body), QString());
@@ -730,7 +738,7 @@ private slots:
         ResponsesEngine engine({server.address("/v1"), "gpt-6.2-sol", true}, [&](auto done) { later = done; });
         engine.setUp("You help.", tools);
         Listener heard(&engine);
-        engine.send({"Go", {picture}});
+        engine.send({"Go\n\n<screen>\nWindow SampleNotes7851\n</screen>", {picture}});
         QTRY_VERIFY(later);
         engine.interrupt();
         std::exchange(later, {})(key, {});
@@ -740,6 +748,34 @@ private slots:
         QTRY_COMPARE(heard.finished.size(), 1);
         QCOMPARE(server.requests.size(), 1);
         QCOMPARE(picturesIn(server.requests.first().body), 0);
+        // The screen in words is as much of it as the picture.
+        QVERIFY(!json(server.requests.first().body).contains("SampleNotes7851"));
+        QVERIFY(json(server.requests.first().body).contains("Go"));
+    }
+
+    // The titles of the windows and the names of what is in them went along with every
+    // request after it, though the user had stopped it, perhaps because of those.
+    void whatWasOnTheScreenLeavesWithAStop_data() { kinds(); }
+    void whatWasOnTheScreenLeavesWithAStop() {
+        QFETCH(int, number);
+        const Kind kind = Kind(number);
+        FakeServer server;
+        server.answers = {whole(kind, stream(kind, {}, {{"callFFFF1", "look", {}}, {"callFFFF2", "click", {{"element", 1}}}})),
+                          whole(kind, stream(kind, "Hello."))};
+        const auto engine = make(kind, server);
+        Listener heard(engine.get());
+        const QString screen = "\n\n<screen>\nWindow %1\n</screen>";
+        engine->send({"Where is it?" + screen.arg("SampleNotes7851"), {}});
+        QTRY_COMPARE(heard.calls.size(), 2);
+        engine->answerTool("callFFFF1", {"Seen." + screen.arg("SampleNotes7852"), {}}, true);
+        engine->interrupt();
+        engine->send({"And now?" + screen.arg("SampleNotes7853"), {}});
+        QTRY_COMPARE(heard.finished.size(), 1);
+        const QJsonObject body = server.requests.at(1).body;
+        QCOMPARE(flawIn(kind, body), QString());
+        QVERIFY(!json(body).contains("SampleNotes7851") && !json(body).contains("SampleNotes7852"));
+        for (const char *stays : {"Where is it?", "Seen.", "And now?", "SampleNotes7853"})
+            QVERIFY2(json(body).contains(stays), stays);
     }
 
     void interruptsFromWithinTheText_data() { kinds(); }
@@ -781,6 +817,67 @@ private slots:
         engine->send({"Which word?", {}});
         QTRY_COMPARE(heard.finished.size(), 3);
         QVERIFY(!json(server.requests.at(2).body).contains("marmalade"));
+    }
+
+    void anotherModelGoesOnWithTheConversation_data() { kinds(); }
+    void anotherModelGoesOnWithTheConversation() {
+        QFETCH(int, number);
+        const Kind kind = Kind(number);
+        FakeServer server;
+        server.answers = {whole(kind, stream(kind, "Looking.", {{"a", "look", {}}})), whole(kind, stream(kind, "Noted.")),
+                          whole(kind, stream(kind, "Marmalade."))};
+        const auto engine = make(kind, server);
+        Listener heard(engine.get());
+        connect(engine.get(), &Engine::toolCall, engine.get(), [&](const QString &id) { engine->answerTool(id, {"OK", {}}, true); });
+        engine->send({"The word is marmalade", {}});
+        QTRY_COMPARE(heard.finished.size(), 1);
+
+        QVERIFY(engine->goOnWith({"another-model"}));
+        engine->send({"Which word?", {}});
+        QTRY_COMPARE(heard.finished.size(), 2);
+        QCOMPARE(server.requests.at(1).body["model"], server.requests.at(0).body["model"]);
+        const QJsonObject body = server.requests.at(2).body;
+        QCOMPARE(body["model"].toString(), "another-model");
+        QCOMPARE(flawIn(kind, body), QString());
+        const QByteArray all = json(body);
+        for (const char *kept : {"The word is marmalade", "Looking.", "\"look\"", "Noted."})
+            QVERIFY2(all.contains(kept), all);
+        // What was under seal is for the model before, and so is the name OpenAI knows a call by.
+        for (const char *gone : {"\"sealed\"", "\"signed\"", "\"fc_a\""})
+            QVERIFY2(!all.contains(gone), all);
+    }
+
+    void onlyTheSpeedChanges() {
+        FakeServer server;
+        server.answers = {whole(Responses, stream(Responses, "Noted.")), whole(Responses, stream(Responses, "Marmalade."))};
+        const auto engine = make(Responses, server);
+        Listener heard(engine.get());
+        engine->send({"The word is marmalade", {}});
+        QTRY_COMPARE(heard.finished.size(), 1);
+        QVERIFY(engine->goOnWith({"gpt-6.2-sol", true}));
+        engine->send({"Which word?", {}});
+        QTRY_COMPARE(heard.finished.size(), 2);
+        QVERIFY(!server.requests.at(0).body.contains("service_tier"));
+        QCOMPARE(server.requests.at(1).body["service_tier"].toString(), "priority");
+        // The same model still has the use of its own thoughts.
+        QVERIFY(json(server.requests.at(1).body).contains("\"sealed\""));
+    }
+
+    void anotherLocalModelIsLoadedAhead() {
+        FakeServer server;
+        const auto engine = make(Ollama, server);
+        const Answer loaded = whole(Ollama, json({{"done", true}, {"done_reason", "load"}}) + "\n");
+        server.answers = {loaded, loaded};
+        engine->warmUp();
+        QTRY_COMPARE(server.requests.size(), 1);
+        LocalProfile smaller;
+        smaller.context = LocalProfile::small;
+        QVERIFY(engine->goOnWith({"other-vl:4b", false, false, smaller, false}));
+        engine->warmUp();
+        QTRY_COMPARE(server.requests.size(), 2);
+        QCOMPARE(server.requests.at(1).body["model"].toString(), "other-vl:4b");
+        QCOMPARE(server.requests.at(1).body["options"]["num_ctx"].toInt(), LocalProfile::small);
+        QVERIFY(!engine->manner().points);
     }
 
     void explainsErrors_data() {
@@ -1170,6 +1267,37 @@ private slots:
         }
     }
 
+    // Whoever asks what it looks like gets to see it, and it isn't done.
+    void showsACallThatWasAskedAbout_data() {
+        QTest::addColumn<QString>("asked");
+        QTest::addColumn<QString>("answer");
+        QTest::addColumn<bool>("done");
+        const QString fence = "```json\n{\"name\": \"look\", \"arguments\": {}}\n```", bare = "{\"name\": \"look\", \"arguments\": {}}";
+        const QString screen = "\n\n<screen>\n1 button Show JSON\n</screen>";
+        QTest::newRow("asked for JSON") << "Show me an example of a tool call in JSON." + screen << fence << false;
+        QTest::newRow("in Dutch") << "Hoe ziet zo'n functie eruit in json?" + screen << fence << false;
+        QTest::newRow("without a fence") << "What does a tool call look like?" << bare << false;
+        QTest::newRow("only on the screen") << "Take another look." + screen << fence << true;
+        QTest::newRow("a file with that name") << "Open settings.json" + screen << fence << true;
+        QTest::newRow("a button with that name") << "Click the JSON tab" + screen << fence << true;
+        QTest::newRow("explained around it") << "Go" << "This is how I would look:\n" + fence << false;
+        QTest::newRow("explained after it") << "Go" << fence + "\nThat looks at the screen." << false;
+    }
+    void showsACallThatWasAskedAbout() {
+        QFETCH(QString, asked);
+        QFETCH(QString, answer);
+        QFETCH(bool, done);
+        FakeServer server;
+        server.answers = {{200, typeFor(Chat), shred(stream(Chat, answer), 20), {}, Answer::Whole}, whole(Chat, stream(Chat, "Done."))};
+        const auto engine = make(Chat, server);
+        Listener heard(engine.get());
+        connect(engine.get(), &Engine::toolCall, engine.get(), [&](const QString &id) { engine->answerTool(id, {"OK", {}}, true); });
+        engine->send({asked, {}});
+        QTRY_COMPARE(heard.finished.size(), 1);
+        QCOMPARE(heard.calls.size(), done ? 1 : 0);
+        QCOMPARE(heard.text(), done ? QString("Done.") : answer);
+    }
+
     void hidesThoughts_data() {
         QTest::addColumn<QStringList>("pieces");
         QTest::addColumn<QString>("shown");
@@ -1264,6 +1392,7 @@ private slots:
         const Request request = server.requests.at(1);
         QCOMPARE(request.path, "/v1/chat/completions");
         QCOMPARE(request.headers.value("authorization"), "Bearer " + key.toUtf8());
+        QCOMPARE(request.headers.value("user-agent"), "Omargo");
         QVERIFY(!request.body.contains("tool_choice"));
         const QJsonArray messages = request.body["messages"].toArray();
         QCOMPARE(messages.size(), 7);
@@ -1347,6 +1476,32 @@ private slots:
         QCOMPARE(request.body["max_tokens"].toInt(), 1);
         QCOMPARE(request.body["messages"][0]["content"].toString(), "You help.");
         QCOMPARE(request.body["tools"].toArray().size(), 2);
+    }
+
+    // Nothing was asked yet, so nobody else needs to know what the user told Omargo
+    // about themselves. The stand-in is a proxy, as no test reaches another PC.
+    void nothingGoesAheadToAnotherPc_data() {
+        QTest::addColumn<QString>("provider");
+        for (const char *provider : {"ollama", "llamacpp", "lmstudio", "custom"})
+            QTest::newRow(provider) << provider;
+    }
+    void nothingGoesAheadToAnotherPc() {
+        QFETCH(QString, provider);
+        FakeServer proxy;
+        const QNetworkProxy before = QNetworkProxy::applicationProxy();
+        QNetworkProxy::setApplicationProxy({QNetworkProxy::HttpProxy, "127.0.0.1", proxy.serverPort()});
+        const auto restore = qScopeGuard([&] { QNetworkProxy::setApplicationProxy(before); });
+        ChatEngine engine({QUrl("http://192.168.1.20:8080/v1"), "some-model", {}, provider, true});
+        engine.setUp(Tools::instructions("My boat is called Marmalade."), Tools::definitions());
+        engine.warmUp();
+        QTRY_COMPARE(proxy.connections, 1);
+        QTest::qWait(100);
+        QCOMPARE(proxy.requests.size(), 0);
+        // With a request of the user's it does go along, over that same connection.
+        engine.send({"What is my boat called?", {}});
+        QTRY_COMPARE(proxy.requests.size(), 1);
+        QVERIFY(json(proxy.requests.first().body).contains("Marmalade"));
+        QCOMPARE(proxy.connections, 1);
     }
 
     void saysWhatAModelCannotDo() {

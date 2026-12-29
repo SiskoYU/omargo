@@ -2,10 +2,13 @@
 
 #include <QDeadlineTimer>
 #include <QFile>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QStandardPaths>
+#include <QThread>
 
 #include <algorithm>
 
@@ -18,6 +21,15 @@
 namespace {
 
 constexpr int answerTimeout = 500;
+// How long it is asked again when it doesn't say whether the screen is locked.
+constexpr int patience = 800;
+
+// What the menus, launchers and panels that take the keyboard call themselves.
+bool wantsKeys(const QString &name) {
+    static const QRegularExpression known("menu|launcher|clipboard|emojis|image-selector|keyboard-panel$|reminders|dock-apps|polkit|fingerprint|rofi|wofi|fuzzel"
+                                          "|walker|anyrun|tofi|logout");
+    return known.match(name).hasMatch();
+}
 
 QString defaultDirectory() {
     const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR"), instance = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
@@ -32,7 +44,8 @@ QRect box(const QJsonObject &from) {
 } // namespace
 
 Hyprland::Hyprland(const QString &directory, QObject *parent)
-    : QObject(parent), m_directory(directory.isEmpty() ? defaultDirectory() : directory) {
+    : QObject(parent), m_directory(directory.isEmpty() ? defaultDirectory() : directory),
+      m_blocks((directory.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) : directory) + "/omarchy/monitors/workspaces") {
     m_reconnect.setSingleShot(true);
     m_reconnect.setInterval(1000);
     connect(&m_reconnect, &QTimer::timeout, this, &Hyprland::follow);
@@ -82,8 +95,21 @@ QJsonDocument Hyprland::read(const QByteArray &command) const {
     return QJsonDocument::fromJson(QString::fromUtf8(request(command)).toUtf8());
 }
 
+// By monitor. Each line of the file is a number, a monitor that is connected or
+// nothing, and what kind of monitor it is.
+static QHash<QString, int> blocksIn(const QString &path) {
+    QHash<QString, int> blocks;
+    QFile file(path);
+    if (file.open(QIODevice::ReadOnly))
+        for (const QString &line : QString::fromUtf8(file.read(65536)).split('\n'))
+            if (const QStringList fields = line.split('\t'); fields.size() >= 3 && !fields[1].isEmpty())
+                blocks.insert(fields[1], fields[0].toInt());
+    return blocks;
+}
+
 QList<Monitor> Hyprland::monitors() const {
     QList<Monitor> found;
+    const QHash<QString, int> blocks = blocksIn(m_blocks);
     for (const QJsonValue &value : read("j/monitors").array()) {
         const QJsonObject from = value.toObject();
         if (from.value("disabled").toBool())
@@ -102,6 +128,7 @@ QList<Monitor> Hyprland::monitors() const {
             size.transpose();
         monitor.geometry = QRect(QPoint(from.value("x").toInt(), from.value("y").toInt()),
                                  QSize(qRound(size.width() / monitor.scale), qRound(size.height() / monitor.scale)));
+        monitor.block = blocks.value(monitor.name, -1);
         found << monitor;
     }
     return found;
@@ -171,14 +198,12 @@ QString Hyprland::front() const {
 double Hyprland::zoom() const { return read("j/getoption cursor:zoom_factor").object().value("float").toDouble(1); }
 
 QString Hyprland::overlay() const {
-    static const QRegularExpression wantsKeys("menu|launcher|clipboard|emojis|image-selector|keyboard-panel$|reminders|dock-apps|polkit|fingerprint|rofi|wofi|fuzzel"
-                                              "|walker|anyrun|tofi|logout");
     const QJsonObject monitors = read("j/layers").object();
     for (const QJsonValue &monitor : monitors) {
         const QJsonObject levels = monitor.toObject().value("levels").toObject();
         for (const char *level : {"3", "2"})
             for (const QJsonValue &layer : levels.value(QLatin1String(level)).toArray())
-                if (const QString name = layer.toObject().value("namespace").toString(); wantsKeys.match(name).hasMatch())
+                if (const QString name = layer.toObject().value("namespace").toString(); wantsKeys(name))
                     return name;
     }
     return {};
@@ -195,7 +220,36 @@ Hyprland::Devices Hyprland::devices() const {
     return {names("keyboards"), names("mice")};
 }
 
-bool Hyprland::locked() const { return read("j/locked").object().value("locked").toBool(); }
+bool Hyprland::locked(bool *known) const {
+    const QDeadlineTimer most(patience);
+    for (;;) {
+        const QJsonValue answer = read("j/locked").object().value("locked");
+        if (known)
+            *known = answer.isBool();
+        if (answer.isBool() || most.hasExpired() || !available())
+            return answer.toBool(true);
+        QThread::msleep(20);
+    }
+}
+
+void Hyprland::askLocked(QObject *who, const std::function<void(bool, bool)> &then, QDeadlineTimer most) const {
+    auto *socket = new QLocalSocket(who);
+    connect(socket, &QLocalSocket::connected, socket, [socket] { socket->write("j/locked"); });
+    // Hyprland closes the connection behind its answer.
+    connect(socket, &QLocalSocket::stateChanged, socket, [this, socket, who, then, most](QLocalSocket::LocalSocketState state) {
+        if (state != QLocalSocket::UnconnectedState)
+            return;
+        socket->disconnect();
+        socket->deleteLater();
+        const QJsonValue answer = QJsonDocument::fromJson(socket->readAll()).object().value("locked");
+        if (answer.isBool() || most.hasExpired())
+            then(answer.toBool(true), answer.isBool());
+        else
+            QTimer::singleShot(100, who, [this, who, then, most] { askLocked(who, then, most); });
+    });
+    QTimer::singleShot(int(most.remainingTime()), socket, [socket] { socket->abort(); });
+    socket->connectToServer(m_directory + "/.socket.sock");
+}
 
 bool Hyprland::dispatch(const QString &lua, QString *error) const {
     const QByteArray answer = request("/dispatch " + lua.toUtf8()).trimmed();
@@ -219,6 +273,40 @@ static QString inPlace(const QString &lua) {
 
 bool Hyprland::focusInPlace(const QString &address) const {
     return evaluate(inPlace("hl.dispatch(hl.dsp.focus({ window = " + quoted("address:" + address) + " })) "));
+}
+
+std::optional<QString> Hyprland::keysOverlay() const {
+    const QString there = overlay();
+    if (there.isEmpty())
+        return QString();
+    // How much each wants the keys (0 not at all, 1 always, 2 when it is chosen) only Lua
+    // tells. A line for each that has them. One on another monitor that takes them when it
+    // is chosen has lost them to the window in front there, if that came after it; which
+    // gets them once more, so that this is certain and no guess.
+    const QByteArray question = "/repl local left, window, here = " + QByteArray(m_windowCameLast && isFollowing() ? "true" : "false")
+        + ", hl.get_active_window(), hl.get_active_monitor() "
+          "left = left and window and window.monitor and here and window.monitor.name == here.name "
+          "local told, lost = \"keys\", false "
+          "for _, layer in ipairs(hl.get_layers()) do local wants, on = layer.keyboard_interactivity, layer.monitor "
+          "local without = left and wants == 2 and on and on.name ~= here.name lost = lost or without "
+          "if layer.mapped and wants ~= 0 and not without then told = told .. \"\\n\" .. layer.namespace end end "
+          "if lost then " + inPlace("hl.dispatch(hl.dsp.focus({ window = \"address:\" .. window.address })) ").toUtf8() + " end return told";
+    const QDeadlineTimer most(patience);
+    QByteArray answer = request(question);
+    while (answer.isEmpty() && !most.hasExpired()) {
+        QThread::msleep(20);
+        answer = request(question);
+    }
+    if (answer.isEmpty())
+        return std::nullopt;
+    const QStringList lines = QString::fromUtf8(answer).split('\n');
+    // An older Hyprland doesn't know that question. Then it is any that is there.
+    if (lines.first().trimmed() != "keys")
+        return there;
+    for (const QString &name : lines.mid(1))
+        if (wantsKeys(name))
+            return name.trimmed();
+    return QString();
 }
 
 bool Hyprland::goTo(const QString &monitor, const QString &workspace) const {
@@ -278,8 +366,14 @@ void Hyprland::readEvents() {
     while (m_events.canReadLine()) {
         const QString line = QString::fromUtf8(m_events.readLine()).chopped(1);
         const qsizetype split = line.indexOf(">>");
-        if (split > 0)
-            emit happened(line.left(split), line.mid(split + 2));
+        if (split <= 0)
+            continue;
+        const QString name = line.left(split), data = line.mid(split + 2);
+        if (name == "openlayer" && wantsKeys(data))
+            m_windowCameLast = false;
+        else if (name == "activewindowv2" && !data.isEmpty())
+            m_windowCameLast = true;
+        emit happened(name, data);
     }
 }
 

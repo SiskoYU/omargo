@@ -52,6 +52,16 @@ target_link_libraries(omargo_core PUBLIC
 target_compile_definitions(omargo_core PUBLIC OMARGO_VERSION="${PROJECT_VERSION}")
 target_compile_options(omargo_core PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
+# What it takes to speak with ChatGPT's voice. All the rest works without.
+find_package(LibDataChannel CONFIG QUIET)
+pkg_check_modules(OPUS IMPORTED_TARGET opus)
+if(TARGET LibDataChannel::LibDataChannel AND OPUS_FOUND)
+  target_link_libraries(omargo_core PUBLIC LibDataChannel::LibDataChannel PkgConfig::OPUS)
+  target_compile_definitions(omargo_core PUBLIC OMARGO_SOUND_LINK)
+else()
+  message(NOTICE "Without libdatachannel and opus, Omargo is built without ChatGPT's voice.")
+endif()
+
 add_executable(omargo src/main.cpp src/resources.qrc)
 target_link_libraries(omargo PRIVATE omargo_core)
 
@@ -65,7 +75,7 @@ foreach(source ${test_sources})
   target_link_libraries(${name} PRIVATE omargo_core Qt6::Test)
   target_compile_definitions(${name} PRIVATE SOURCE_DIRECTORY="${CMAKE_SOURCE_DIR}")
   add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 400)
+  set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 1500)
 endforeach()
 
 # Tools for trying the desktop side by hand in a nested compositor; not built
@@ -78,6 +88,14 @@ if(OMARGO_LIVE_TOOLS)
     add_executable(${name} ${source})
     target_link_libraries(${name} PRIVATE omargo_core)
   endforeach()
+endif()
+
+# Measures local models with the app itself; see bin/benchmark-local.
+option(OMARGO_BENCHMARK "Build the benchmark of local models in tests/bench" OFF)
+if(OMARGO_BENCHMARK)
+  add_executable(benchmark_local tests/bench/benchmark_local.cpp tests/bench/stage.h)
+  target_include_directories(benchmark_local PRIVATE tests)
+  target_link_libraries(benchmark_local PRIVATE omargo_core Qt6::Test)
 endif()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher

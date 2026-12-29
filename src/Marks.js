@@ -1,7 +1,8 @@
 .pragma library
 
 // Where the labels of the marks go, and from which side an arrow points. Every
-// box here is {x, y, width, height} on the overlay's own monitor.
+// box here is {x, y, width, height} on the overlay's own monitor. An area is the
+// {width, height} of that monitor, and the top of it that is taken by a strip.
 
 const gap = 8;
 const reach = 56;
@@ -15,7 +16,7 @@ function overlap(a, b) {
 function kept(box, area) {
     return {
         x: Math.round(Math.max(gap, Math.min(area.width - box.width - gap, box.x))),
-        y: Math.round(Math.max(gap, Math.min(area.height - box.height - gap, box.y))),
+        y: Math.round(Math.max(area.top + gap, Math.min(area.height - box.height - gap, box.y))),
         width: box.width, height: box.height
     };
 }
@@ -39,7 +40,7 @@ function places(mark, box, size, area) {
         left: { x: box.x - far - size.width, y: middle.y - size.height / 2 }
     };
     const room = {
-        below: area.height - box.y - box.height - size.height, above: box.y - size.height,
+        below: area.height - box.y - box.height - size.height, above: box.y - area.top - size.height,
         right: area.width - box.x - box.width - size.width, left: box.x - size.width
     };
     const order = ["below", "above", "right", "left"];

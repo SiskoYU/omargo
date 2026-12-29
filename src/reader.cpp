@@ -61,10 +61,19 @@ void forPatches(QSize size, bool diagonal, Belongs belongs, Together together, F
     }
 }
 
+// A picture of nothing but letters, and where in the original that is.
+struct Letters {
+    QImage image;
+    QPointF corner;
+    double scale = 1; // So many pixels of image for one of the original.
+
+    QRectF inOriginal(const QRectF &box) const { return {corner + box.topLeft() / scale, box.size() / scale}; }
+};
+
 // Dark letters on white, whatever the colours were: white on a blue button on a
 // light page, grey on black. Tesseract was made for paper, and finds barely
 // half of the buttons without this. Null when there is nothing like a letter.
-QImage lettersOf(const QImage &picture) {
+Letters lettersOf(const QImage &picture) {
     const QImage grey = picture.convertToFormat(QImage::Format_Grayscale8);
     const int width = grey.width(), height = grey.height(), count = width * height;
     QList<int> level(count);
@@ -177,8 +186,13 @@ QImage lettersOf(const QImage &picture) {
     const int usual = heights[heights.size() / 2];
     // On a sharp screen everything is twice the size, the lines around a button
     // as well, and then a line looks like an l. Back to the ordinary size first.
-    if (usual > 13)
-        return lettersOf(grey.scaled(grey.size() * (10.0 / usual), Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+    if (usual > 13) {
+        const double smaller = 10.0 / usual;
+        Letters found = lettersOf(grey.scaled(grey.size() * smaller, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        found.corner /= smaller;
+        found.scale *= smaller;
+        return found;
+    }
 
     // Full black for the strongest pixel around, so faint text counts as well.
     QList<int> across(count, 0);
@@ -209,8 +223,8 @@ QImage lettersOf(const QImage &picture) {
     // Letters of about twenty pixels are what tesseract reads best.
     letters = letters.copy(written.translated(margin, margin).adjusted(-margin, -margin, margin, margin));
     const double scale = qBound(1.0, 22.0 / usual, 3.0);
-    return letters.scaled(letters.size() * scale, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-        .convertToFormat(QImage::Format_Grayscale8);
+    return {letters.scaled(letters.size() * scale, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_Grayscale8),
+            written.topLeft() - QPoint(margin, margin), scale};
 }
 
 // The plainest file there is: no compression, no metadata, nothing to parse.
@@ -249,18 +263,229 @@ QString languagesFrom(const QString &listing) {
     return wanted.mid(0, 3).join('+');
 }
 
+bool isWord(const QString &text) {
+    return std::any_of(text.begin(), text.end(), [](QChar c) { return c.isLetterOrNumber(); });
+}
+
 // Without empty lines, and without what a stray line or icon was taken for.
 QString tidied(const QString &text) {
     QStringList lines;
     for (const QString &line : text.split('\n')) {
         QStringList words;
         for (const QString &word : line.split(' ', Qt::SkipEmptyParts))
-            if (std::any_of(word.begin(), word.end(), [](QChar c) { return c.isLetterOrNumber(); }))
+            if (isWord(word))
                 words << word;
         if (!words.isEmpty())
             lines << words.join(' ');
     }
     return lines.join('\n');
+}
+
+// ---- What is written where ----
+
+struct Word {
+    QString text;
+    QRectF box;
+    QString line; // Which one tesseract has it in.
+    double sureness = 0; // Up to 100, as tesseract has it.
+
+    // In Chinese and the like a sign says as much as some letters do.
+    int letters() const {
+        int count = 0;
+        for (const QChar c : text)
+            count += c.isLetterOrNumber() ? c.unicode() >= 0x2E80 ? 2 : 1 : 0;
+        return count;
+    }
+
+    // How large the letters are, by what sticks out above and below in this word:
+    // "no" is half as high as "Copy" in the same letters.
+    double size() const {
+        const auto has = [this](auto what) { return std::any_of(text.begin(), text.end(), what); };
+        const double above = has([](QChar c) { return !c.isLower() || QStringLiteral("bdfhijklt").contains(c); }) ? 0.73 : 0.53;
+        return box.height() / (above + (hangs() ? 0.21 : 0));
+    }
+    // Where the letters stand on.
+    double foot() const { return box.bottom() - (hangs() ? 0.21 * size() : 0); }
+    double awayFrom(const QPointF &point) const {
+        return qMax(0.0, qMax(box.left() - point.x(), point.x() - box.right())) + qMax(0.0, qMax(box.top() - point.y(), point.y() - box.bottom()));
+    }
+
+private:
+    bool hangs() const { return std::any_of(text.begin(), text.end(), [](QChar c) { return QStringLiteral("gjpqy").contains(c); }); }
+};
+
+// Tesseract's table: a line for each thing it found, and 5 is a word.
+QList<Word> wordsIn(const QString &table, const Letters &letters) {
+    QList<Word> words;
+    for (const QString &row : table.split('\n')) {
+        const QStringList cells = row.split('\t');
+        if (cells.size() < 12 || cells[0] != "5" || !isWord(cells[11]))
+            continue;
+        const QRectF box(cells[6].toDouble(), cells[7].toDouble(), cells[8].toDouble(), cells[9].toDouble());
+        if (box.isValid())
+            words << Word{cells[11].trimmed(), letters.inOriginal(box), cells.mid(1, 4).join('.'), cells[10].toDouble()};
+    }
+    return words;
+}
+
+QString allOf(const QList<Word> &words) {
+    QString text;
+    for (qsizetype i = 0; i < words.size(); ++i)
+        text += (i == 0 ? QString() : words[i].line == words[i - 1].line ? QStringLiteral(" ") : QStringLiteral("\n")) + words[i].text;
+    return text;
+}
+
+// Whether they are written on the same thing: next to each other with no more
+// than a space between them, also in letters that are all as wide as each other,
+// or under each other as lines of one text are. Buttons next to each other, and
+// the lines of a menu, are further apart.
+bool belongTogether(const Word &one, const Word &other) {
+    const double size = qMin(one.size(), other.size());
+    const double across = qMax(one.box.left(), other.box.left()) - qMin(one.box.right(), other.box.right());
+    const double shared = qMin(one.box.bottom(), other.box.bottom()) - qMax(one.box.top(), other.box.top());
+    if (shared * 2 >= qMin(one.box.height(), other.box.height()))
+        return across <= 0.85 * size;
+    return -across * 2 >= qMin(one.box.width(), other.box.width()) && qAbs(one.foot() - other.foot()) <= 1.55 * size
+        && qMax(one.size(), other.size()) <= 1.4 * size;
+}
+
+// The words on one thing, a name of more than one line included.
+QList<QList<Word>> togetherIn(const QList<Word> &words) {
+    QList<QList<Word>> groups;
+    QList<bool> taken(words.size(), false);
+    for (qsizetype first = 0; first < words.size(); ++first) {
+        if (std::exchange(taken[first], true))
+            continue;
+        QList<Word> group;
+        QList<qsizetype> open{first};
+        while (!open.isEmpty()) {
+            const Word &word = words[open.takeLast()];
+            group << word;
+            for (qsizetype i = 0; i < words.size(); ++i)
+                if (!taken[i] && belongTogether(word, words[i])) {
+                    taken[i] = true;
+                    open << i;
+                }
+        }
+        // As somebody reads it: the lines from above, each from the left.
+        std::sort(group.begin(), group.end(), [](const Word &a, const Word &b) { return a.foot() < b.foot(); });
+        for (auto from = group.begin(), to = from; from != group.end(); from = to) {
+            to = std::find_if(from, group.end(), [from](const Word &word) { return word.foot() - from->foot() > from->size() / 2; });
+            std::sort(from, to, [](const Word &a, const Word &b) { return a.box.left() < b.box.left(); });
+        }
+        groups << group;
+    }
+    return groups;
+}
+
+QString inOneLine(const QList<Word> &words) {
+    QStringList all;
+    for (const Word &word : words)
+        all << word.text;
+    return all.join(' ');
+}
+
+// The words on the thing at this point, or nearest to it.
+Reader::Found foundAt(const QList<Word> &words, const QPointF &point) {
+    Reader::Found found;
+    found.around = allOf(words);
+    // How large the words are here. An icon is read as one or two letters, of
+    // another size than those, and mostly it says that it isn't sure of them.
+    QList<double> sizes;
+    for (const int letters : {3, 2})
+        for (const Word &word : words)
+            if (sizes.isEmpty() || letters == 3)
+                if (word.letters() >= letters && word.sureness >= 50)
+                    sizes << word.size();
+    if (sizes.isEmpty())
+        return found;
+    std::nth_element(sizes.begin(), sizes.begin() + sizes.size() / 2, sizes.end());
+    const double usual = sizes[sizes.size() / 2];
+    const auto isAlike = [usual](const Word &word) { return qMax(word.size(), usual) <= 1.4 * qMin(word.size(), usual); };
+    const auto isName = [&](const Word &word) {
+        return word.letters() >= 3 ? word.sureness >= (isAlike(word) ? 25 : 50) : word.letters() == 2 && isAlike(word) && word.sureness >= 80;
+    };
+    // The "3" of "Delete 3 files" as well, but not the bin beside it that was read as "TJ".
+    const auto isClear = [&](const Word &word) {
+        return word.sureness >= 80 && isAlike(word) && (word.letters() >= 3 || qMax(word.size(), usual) <= 1.15 * qMin(word.size(), usual));
+    };
+
+    struct Thing {
+        QList<Word> words;
+        QRectF name; // Null when there may only be an icon in it.
+        double away = -1, nameAway = -1;
+        bool level = false; // On the same line as the point.
+    };
+    QList<Thing> things;
+    double nearest = -1, nearestName = -1;
+    for (const QList<Word> &group : togetherIn(words)) {
+        Thing thing{group, {}};
+        for (const Word &word : group) {
+            const double away = word.awayFrom(point);
+            if (thing.away < 0 || away < thing.away)
+                thing.away = away;
+            if (!isName(word))
+                continue;
+            if (thing.nameAway < 0 || away < thing.nameAway)
+                thing.nameAway = away;
+            thing.name |= word.box;
+            thing.level |= qAbs(word.foot() - 0.36 * word.size() - point.y()) <= 0.7 * word.size();
+        }
+        if (nearest < 0 || thing.away < nearest)
+            nearest = thing.away;
+        if (thing.nameAway >= 0 && (nearestName < 0 || thing.nameAway < nearestName))
+            nearestName = thing.nameAway;
+        things << thing;
+    }
+    // The name of an icon is no further from the middle of it.
+    found.close = nearestName >= 0 && nearestName <= 3.5 * usual;
+
+    // Between two that are as near there is no telling which it is. And what may only
+    // be an icon counts, but it doesn't take the place of a name.
+    const auto isNear = [&](const Thing &thing) { return thing.away <= nearest || (thing.nameAway >= 0 && thing.nameAway <= nearestName + usual / 8); };
+    // The name under an icon has its middle under the point. When that isn't so, or when
+    // names stand right under each other, this may be a menu, pressed beside a short name
+    // with a longer one above or below it. Then the one on the same line counts as well.
+    const auto countsToo = [&](const Thing &level) {
+        return std::none_of(things.begin(), things.end(), [&](const Thing &thing) {
+            return thing.nameAway >= 0 && isNear(thing) && !(thing.name.left() < level.name.right() && level.name.left() < thing.name.right())
+                && qAbs(thing.name.center().x() - point.x()) <= usual;
+        });
+    };
+    // The name of an icon is under it, and a row of tabs over it may be just as near. In
+    // a menu, where the names begin at the same place, the line below is another choice.
+    const Thing *below = nullptr;
+    const bool onName = std::any_of(words.begin(), words.end(), [&](const Word &word) { return word.letters() >= 3 && isName(word) && word.awayFrom(point) <= 0; });
+    if (!onName)
+        for (const Thing &thing : std::as_const(things))
+            if (thing.nameAway >= 0 && thing.nameAway <= 4.5 * usual && thing.name.top() > point.y() && thing.name.left() - usual <= point.x() && thing.name.right() + usual >= point.x()
+                && std::none_of(things.begin(), things.end(), [&](const Thing &other) { return other.level && other.name.right() < point.x() && qAbs(other.name.left() - thing.name.left()) <= usual; })
+                && (!below || thing.nameAway < below->nameAway))
+                below = &thing;
+    const Thing *beside = nullptr;
+    for (const Thing &thing : std::as_const(things))
+        if (thing.level && (!beside || thing.nameAway < beside->nameAway))
+            beside = &thing;
+    if (beside && !countsToo(*beside))
+        beside = nullptr;
+
+    QStringList texts, clear;
+    for (const Thing &thing : std::as_const(things)) {
+        if (!isNear(thing) && &thing != beside && &thing != below)
+            continue;
+        texts << inOneLine(thing.words);
+        QList<Word> sure = thing.words;
+        sure.removeIf([&](const Word &word) { return !isClear(word); });
+        while (!sure.isEmpty() && sure.first().letters() < 2)
+            sure.removeFirst();
+        while (!sure.isEmpty() && sure.last().letters() < 2)
+            sure.removeLast();
+        if (!sure.isEmpty())
+            clear << inOneLine(sure);
+    }
+    found.at = texts.join('\n');
+    found.clear = clear.join('\n');
+    return found;
 }
 
 } // namespace
@@ -304,6 +529,27 @@ void Reader::readDialog(const QImage &picture, std::function<void(const QString 
 }
 
 void Reader::read(const QImage &picture, std::function<void(const QString &)> done, int budget, const QSize &most) {
+    // What matters is around the middle.
+    QRect area(QPoint(), picture.size().boundedTo(most));
+    area.moveCenter(picture.rect().center());
+    const Letters letters = available() && !picture.isNull() ? lettersOf(picture.copy(area)) : Letters();
+    recognise(letters.image, {}, budget, [done = std::move(done)](const QString &text) { done(tidied(text)); });
+}
+
+void Reader::readAt(const QImage &picture, const QPoint &point, std::function<void(const Found &)> done, int budget) {
+    // Where the click lands is in it, also when it is at the edge of the picture.
+    constexpr QSize most(800, 300);
+    QRect area(QPoint(), picture.size().boundedTo(most));
+    area.moveCenter(point);
+    area.moveLeft(qBound(0, area.left(), picture.width() - area.width()));
+    area.moveTop(qBound(0, area.top(), picture.height() - area.height()));
+    const Letters letters = available() && !picture.isNull() ? lettersOf(picture.copy(area)) : Letters();
+    recognise(letters.image, {"-c", "tessedit_create_tsv=1"}, budget,
+              [letters, at = point - area.topLeft(), done = std::move(done)](const QString &table) { done(foundAt(wordsIn(table, letters), at)); });
+}
+
+// Letters is a picture of nothing else, or a null one when there are none.
+void Reader::recognise(const QImage &letters, const QStringList &also, int budget, std::function<void(const QString &)> done) {
     // One answer, whichever comes first: the words, a failure or the clock.
     auto *timer = new QTimer(this);
     timer->setSingleShot(true);
@@ -315,16 +561,11 @@ void Reader::read(const QImage &picture, std::function<void(const QString &)> do
         done(text);
     };
     connect(timer, &QTimer::timeout, this, [answer] { answer({}); }, Qt::QueuedConnection);
-
-    // What matters is around the middle, where the click lands.
-    QRect area(QPoint(), picture.size().boundedTo(most));
-    area.moveCenter(picture.rect().center());
-    const QImage letters = available() && !picture.isNull() ? lettersOf(picture.copy(area)) : QImage();
     timer->start(letters.isNull() ? 0 : budget);
     if (letters.isNull())
         return;
 
-    const auto start = [this, clock, answer, bytes = toPgm(letters)] {
+    const auto start = [this, clock, answer, also, bytes = toPgm(letters)] {
         if (!clock)
             return;
         auto *process = new QProcess(this);
@@ -332,7 +573,7 @@ void Reader::read(const QImage &picture, std::function<void(const QString &)> do
         connect(process, &QProcess::finished, this, [answer, process](int code, QProcess::ExitStatus status) {
             const bool fine = status == QProcess::NormalExit && code == 0;
             process->deleteLater();
-            answer(fine ? tidied(QString::fromUtf8(process->readAllStandardOutput())) : QString());
+            answer(fine ? QString::fromUtf8(process->readAllStandardOutput()) : QString());
         });
         connect(process, &QProcess::errorOccurred, this, [answer, process](QProcess::ProcessError error) {
             if (error != QProcess::FailedToStart)
@@ -347,7 +588,7 @@ void Reader::read(const QImage &picture, std::function<void(const QString &)> do
         process->setStandardErrorFile(QProcess::nullDevice());
         // Sparse text: a button is no paragraph, and two buttons next to each
         // other are no sentence.
-        process->start(m_program, {"stdin", "stdout", "--psm", "11", "--oem", "1", "-l", m_languages});
+        process->start(m_program, QStringList{"stdin", "stdout", "--psm", "11", "--oem", "1", "-l", m_languages} + also);
         // Through a pipe, because what is on the screen stays off the disk.
         process->write(bytes);
         process->closeWriteChannel();

@@ -781,7 +781,7 @@ CommandLine::Problem CommandLine::check(const QString &text) {
     // "^echo^sudo" runs the last command with another word in it.
     hides |= line.trimmed().startsWith('^') && line.count('^') > 1;
     // Nothing but keys that can't be followed: the Gate says so itself.
-    if (QString(line).remove(QChar(unknown)).trimmed().isEmpty())
+    if (QString(line).remove(QChar(unknown)).remove(QChar(recalled)).trimmed().isEmpty())
         return None;
     int left = 15000;
     Problem problem = checkLine(line, {0, &left});

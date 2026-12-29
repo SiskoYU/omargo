@@ -271,6 +271,71 @@ private slots:
         QVERIFY(Settings(directory.path() + "/none.json").setAside().isEmpty());
     }
 
+    void aSecondMistakeKeepsTheFirst() {
+        QTemporaryDir directory;
+        const QString path = directory.path() + "/settings.json";
+        for (const char *text : {"{\"first\": 1,, }", "{\"second\": 2,, }", "{\"third\": 3,, }"}) {
+            QVERIFY(write(path, text));
+            Settings settings(path);
+            QCOMPARE(read(settings.setAside()), QByteArray(text));
+            settings.setStartAtLogin(true);
+        }
+        QCOMPARE(read(path + ".broken"), QByteArray("{\"first\": 1,, }"));
+        QCOMPARE(QDir(directory.path()).entryList(QDir::Files).size(), 4);
+    }
+
+    // Without a copy, writing would be the end of the only one there is.
+    void aMistakeThatStaysIsNotWrittenOver_data() {
+        QTest::addColumn<bool>("readable");
+        QTest::newRow("with a mistake") << true;
+        QTest::newRow("that nobody may read") << false;
+    }
+    void aMistakeThatStaysIsNotWrittenOver() {
+        QFETCH(bool, readable);
+        QTemporaryDir directory;
+        const QString folder = directory.path() + "/omargo", path = folder + "/settings.json";
+        QDir().mkpath(folder);
+        const QByteArray text = readable ? "{\"keepLog\": false,, }" : "{\"keepLog\": false}";
+        QVERIFY(write(path, text));
+        if (!readable)
+            QVERIFY(QFile::setPermissions(path, QFile::Permissions()));
+        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
+        if (QFile probe(folder + "/probe"); probe.open(QIODevice::WriteOnly))
+            QSKIP("whoever runs this may write everywhere");
+        QStringList said;
+        {
+            Settings settings(path);
+            QCOMPARE(settings.setAside(), path);
+            connect(&settings, &Settings::saveFailed, this, [&](const QString &why) { said << why; });
+            // Someone makes the folder right again, but not the file.
+            QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+            settings.setStartAtLogin(true);
+            settings.save();
+        }
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+        QCOMPARE(read(path), text);
+        QVERIFY2(said.value(0).contains("couldn't be set aside"), qPrintable(said.join('|')));
+    }
+
+    // The warning about it goes away with what it was about.
+    void itIsSaidWhenSavingWorksAgain() {
+        QTemporaryDir directory;
+        Settings settings(directory.path() + "/settings.json");
+        QSignalSpy failed(&settings, &Settings::saveFailed);
+        settings.save();
+        QCOMPARE(failed.size(), 0);
+        QVERIFY(QFile::setPermissions(directory.path(), QFile::ReadOwner | QFile::ExeOwner));
+        if (QFile probe(directory.path() + "/probe"); probe.open(QIODevice::WriteOnly))
+            QSKIP("whoever runs this may write everywhere");
+        settings.save();
+        QVERIFY(QFile::setPermissions(directory.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(failed.size() == 1 && !failed[0][0].toString().isEmpty());
+        settings.save();
+        QVERIFY(failed.size() == 2 && failed[1][0].toString().isEmpty());
+        settings.save();
+        QCOMPARE(failed.size(), 2);
+    }
+
     void namesAreLearned() {
         QTemporaryDir directory;
         const QString path = directory.path() + "/omargo/learned.json";
@@ -352,17 +417,85 @@ private slots:
 
     void startsAtLoginOnlyWhenAsked() {
         QTemporaryDir dir;
-        const Autostart autostart(dir.path() + "/autostart");
+        const Autostart autostart(dir.path() + "/autostart", "/opt/bin/omargo");
         QVERIFY(!autostart.enabled());
         QVERIFY(autostart.set(false));
         QVERIFY(autostart.set(true) && autostart.enabled());
-        QVERIFY(read(dir.path() + "/autostart/omargo.desktop").contains("Exec=omargo start --hidden\n"));
+        QVERIFY(read(dir.path() + "/autostart/omargo.desktop").contains("Exec=/opt/bin/omargo start --hidden\n"));
         QVERIFY(autostart.set(false) && !autostart.enabled());
         // Another program can switch it off in the file itself.
         QVERIFY(write(dir.path() + "/autostart/omargo.desktop", "[Desktop Entry]\nType=Application\nExec=omargo start --hidden\nHidden = true\n"));
         QVERIFY(!autostart.enabled());
         QVERIFY(autostart.set(true) && autostart.enabled());
         QVERIFY(!read(dir.path() + "/autostart/omargo.desktop").contains("Hidden"));
+    }
+
+    // At login ~/.local/bin is not in the PATH yet, so the file says where the program is,
+    // and one from before it did is put right. What somebody made of it themselves stays.
+    void theStartAtLoginFindsTheProgram() {
+        QTemporaryDir dir;
+        const QString file = dir.path() + "/autostart/omargo.desktop";
+        const auto entry = [](const QByteArray &exec) {
+            return "[Desktop Entry]\nType=Application\nName=Omargo\nIcon=omargo\nExec=" + exec + " start --hidden\nNoDisplay=true\n";
+        };
+        const Autostart autostart(dir.path() + "/autostart", "/home/a b/50% $x/omargo");
+        QVERIFY(autostart.set(true));
+        const QByteArray right = entry("\"/home/a b/50%% \\\\$x/omargo\"");
+        QCOMPARE(read(file), right);
+        for (const QByteArray &before : {entry("omargo"), entry("/usr/bin/omargo"), entry("\"/home/a c/omargo\"")}) {
+            QVERIFY(write(file, before));
+            Settings settings(dir.path() + "/settings.json");
+            autostart.follow(&settings);
+            QCOMPARE(read(file), right);
+            QVERIFY(settings.startAtLogin());
+        }
+        for (const QByteArray &other : {entry("omargo") + "Hidden=true\n", entry("env A=1 omargo-mine"), QByteArray("[Desktop Entry]\nExec=omargo start --hidden\n")}) {
+            QVERIFY(write(file, other));
+            Settings settings(dir.path() + "/settings.json");
+            autostart.follow(&settings);
+            QCOMPARE(read(file), other);
+        }
+        // Without a file there is none after it either.
+        QVERIFY(QFile::remove(file));
+        Settings settings(dir.path() + "/settings.json");
+        autostart.follow(&settings);
+        QVERIFY(!QFile::exists(file) && !settings.startAtLogin());
+        // The one that is used says a place that is there.
+        const Autostart real(dir.path() + "/real");
+        QVERIFY(real.set(true));
+        static const QRegularExpression exec("\nExec=\"?(/[^\"\n]*?)\"? start --hidden\n");
+        const auto found = exec.match(QString::fromUtf8(read(dir.path() + "/real/omargo.desktop")));
+        QVERIFY(found.hasMatch() && QFile::exists(found.captured(1)));
+    }
+
+    // Switched off elsewhere it stays off, whatever else is changed here.
+    void anotherSettingLeavesTheStartAlone() {
+        QTemporaryDir dir;
+        const QString file = dir.path() + "/autostart/omargo.desktop";
+        const QByteArray off = "[Desktop Entry]\nType=Application\nExec=omargo start --hidden\nHidden=true\n";
+        const Autostart autostart(dir.path() + "/autostart");
+        QVERIFY(autostart.set(true));
+        Settings settings(dir.path() + "/settings.json");
+        autostart.follow(&settings);
+        QVERIFY(settings.startAtLogin());
+        QVERIFY(write(file, off));
+        settings.setKeepLog(!settings.keepLog());
+        QCOMPARE(read(file), off);
+        QVERIFY(!settings.startAtLogin());
+        // The user's own word on it counts.
+        settings.setStartAtLogin(true);
+        QVERIFY(autostart.enabled() && settings.startAtLogin());
+        settings.setStartAtLogin(false);
+        QVERIFY(!QFile::exists(file));
+        // And a switch that did nothing doesn't say it did.
+        QVERIFY(QFile::setPermissions(dir.path() + "/autostart", QFile::ReadOwner | QFile::ExeOwner));
+        if (QFile probe(dir.path() + "/autostart/probe"); probe.open(QIODevice::WriteOnly))
+            QSKIP("whoever runs this may write everywhere");
+        QSignalSpy failed(&settings, &Settings::saveFailed);
+        settings.setStartAtLogin(true);
+        QVERIFY(!settings.startAtLogin());
+        QCOMPARE(failed.size(), 1);
+        QVERIFY(QFile::setPermissions(dir.path() + "/autostart", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
     }
 };
 

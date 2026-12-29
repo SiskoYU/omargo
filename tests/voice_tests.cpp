@@ -57,7 +57,7 @@ struct Studio {
 
     QString path(const QString &name) const { return directory.filePath(name); }
     void script(const QByteArray &body) {
-        write(transcriber, "#!/bin/bash\ncd '" + directory.path().toUtf8() + "'\n" + body);
+        write(transcriber, "#!/bin/bash\ncd '" + directory.path().toUtf8() + "'\nif [ \"$1\" = config ]; then cat languages; exit; fi\n" + body);
         QFile::setPermissions(transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     }
     // As voxtype 1.4 prints it.
@@ -66,6 +66,8 @@ struct Studio {
                               "Processing 35001 samples (2.19s)...\n\n" + text + "\n");
     }
     QByteArray pid() const { return read(path("transcriber.pid")).trimmed(); }
+    // The languages Voxtype is set to, as it tells them.
+    void understands(const QByteArray &languages) { write(path("languages"), languages + "\n"); }
     // How often it was asked.
     int times() const { return read(path("times")).size(); }
     // How long the clip was that the transcriber got; the header is 44 bytes.
@@ -108,10 +110,74 @@ private slots:
         QVERIFY(studio.leftNothing());
     }
 
+    // Voxtype broke off, and what it had written by then can be anything.
+    void whatABrokenTranscriberSaysIsNothing() {
+        Studio studio;
+        studio.script("echo Yes\nexit 1\n");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        voice.setSoundWillDo(true);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 1);
+        QVERIFY(said(heard).sound.startsWith("RIFF"));
+        QCOMPARE(said(heard).text, QString());
+    }
+
+    // Voxtype is taken away or replaced while something is being said. Whoever waits
+    // for the text hears that there won't be any.
+    void theTranscriberGoesWhileSomethingIsSaid_data() {
+        QTest::addColumn<bool>("always");
+        QTest::newRow("held") << false;
+        QTest::newRow("always") << true;
+    }
+    void theTranscriberGoesWhileSomethingIsSaid() {
+        QFETCH(bool, always);
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        voice.start(always ? Voice::Always : Voice::Held);
+        studio.microphone.play(hiss(0.2) + ::voice(1));
+        QVERIFY(QFile::remove(studio.transcriber));
+        studio.microphone.play(hiss(2));
+        voice.finish();
+        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 1500);
+        QVERIFY(failed[0][0].toString().contains("Voxtype"));
+        QVERIFY(heard.isEmpty() && !voice.listening());
+    }
+
+    // The sound is only for an AI that was to get it from the first word on.
+    void theSoundStaysHere() {
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        studio.microphone.play(hiss(0.2) + ::voice(1));
+        voice.setSoundWillDo(true);
+        studio.microphone.play(::voice(0.5) + hiss(2));
+        QTRY_COMPARE(heard.size(), 1);
+        QVERIFY(said(heard).staysHere);
+        // Nothing was being said when it changed, so what comes next is fine.
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 2);
+        QVERIFY(!said(heard, 1).staysHere);
+        voice.setSoundWillDo(false);
+        voice.setSoundWillDo(true);
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 3);
+        QVERIFY(!said(heard, 2).staysHere);
+        studio.microphone.play(hiss(0.2) + ::voice(1));
+        voice.setSoundWillDo(false);
+        voice.setSoundWillDo(true);
+        studio.microphone.play(hiss(2));
+        QTRY_COMPARE(heard.size(), 4);
+        QVERIFY(said(heard, 3).staysHere);
+    }
+
     void tellsVoxtypeTheLanguage_data() {
         QTest::addColumn<QString>("code");
         QTest::addColumn<QString>("told");
-        QTest::newRow("Dutch") << "nl" << "--quiet --source local --language nl transcribe";
+        QTest::newRow("Dutch") << "nl" << "--quiet --source local --language nl --initial-prompt Ja, doe maar.";
         QTest::newRow("none") << "" << "--quiet --source local transcribe";
         QTest::newRow("not a language") << "--model x" << "--quiet --source local transcribe";
     }
@@ -125,6 +191,88 @@ private slots:
         talk(voice, studio);
         QTRY_COMPARE(heard.size(), 1);
         QVERIFY2(read(studio.path("transcriber.arguments")).startsWith(told.toUtf8()), read(studio.path("transcriber.arguments")).constData());
+    }
+
+    // "Ja, doe maar" was heard as "Yeah, do more". But "no, CNN" became "não se
+    // enan", when the answer before it had looked Portuguese.
+    void goesByTheLanguageOfBefore_data() {
+        QTest::addColumn<double>("seconds");
+        QTest::addColumn<QByteArray>("languages");
+        QTest::addColumn<QString>("chosen");
+        QTest::addColumn<QString>("told");
+        const QString plain = "--quiet --source local transcribe", dutch = "--quiet --source local --language nl --initial-prompt Ja, doe maar.";
+        QTest::newRow("a few words") << 1.0 << QByteArray("en,nl") << "" << dutch;
+        QTest::newRow("a sentence, which can be told by itself") << 4.0 << QByteArray("en,nl") << "" << plain;
+        QTest::newRow("any language") << 1.0 << QByteArray("auto") << "" << dutch;
+        QTest::newRow("a language the user doesn't speak") << 1.0 << QByteArray("en,de") << "" << plain;
+        QTest::newRow("only one language") << 1.0 << QByteArray("en") << "" << plain;
+        QTest::newRow("nobody knows which") << 1.0 << QByteArray() << "" << plain;
+        QTest::newRow("the user chose one") << 1.0 << QByteArray("en,nl") << "de" << "--quiet --source local --language de transcribe";
+        QTest::newRow("a sentence, in the chosen one") << 4.0 << QByteArray("en,nl") << "nl" << "--quiet --source local --language nl transcribe";
+    }
+    void goesByTheLanguageOfBefore() {
+        QFETCH(double, seconds);
+        QFETCH(QByteArray, languages);
+        QFETCH(QString, chosen);
+        QFETCH(QString, told);
+        Studio studio;
+        studio.understands(languages);
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        voice.setLanguage(chosen);
+        voice.expectLanguage("nl");
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start();
+        // It was asked for its languages first.
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        studio.microphone.play(hiss(1) + ::voice(seconds) + hiss(1.5));
+        voice.finish();
+        QTRY_COMPARE(heard.size(), 1);
+        QVERIFY2(read(studio.path("transcriber.arguments")).startsWith(told.toUtf8()), read(studio.path("transcriber.arguments")).constData());
+    }
+
+    // Told that it is English, Voxtype makes English of what is Dutch as well. It
+    // hears by itself that it is, as long as it has only a few to choose from.
+    void hearsEnglishByItself_data() {
+        QTest::addColumn<QByteArray>("languages");
+        QTest::addColumn<QString>("told");
+        QTest::newRow("between two") << QByteArray("en,nl") << "--quiet --source local transcribe";
+        QTest::newRow("between all of them") << QByteArray("auto") << "--quiet --source local --language en transcribe";
+    }
+    void hearsEnglishByItself() {
+        QFETCH(QByteArray, languages);
+        QFETCH(QString, told);
+        Studio studio;
+        studio.understands(languages);
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        voice.expectLanguage("en");
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start();
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        studio.microphone.play(hiss(1) + ::voice(1) + hiss(1.5));
+        voice.finish();
+        QTRY_COMPARE(heard.size(), 1);
+        QVERIFY2(read(studio.path("transcriber.arguments")).startsWith(told.toUtf8()), read(studio.path("transcriber.arguments")).constData());
+    }
+
+    // "Switch to Sol" was written down as "which is cool".
+    void tellsVoxtypeTheNames() {
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QStringList names{"Omawrite", "Sol", "Omargo"};
+        voice.setNames([&] { return names; });
+        QSignalSpy heard(&voice, &Voice::heard);
+        talk(voice, studio);
+        QTRY_COMPARE(heard.size(), 1);
+        QVERIFY(read(studio.path("transcriber.arguments")).startsWith("--quiet --source local --initial-prompt Omawrite, Sol, Omargo. transcribe"));
+        voice.setLanguage("nl");
+        talk(voice, studio);
+        QTRY_COMPARE(heard.size(), 2);
+        QVERIFY(read(studio.path("transcriber.arguments")).contains("Ga door. Omawrite, Sol, Omargo. transcribe"));
+        names.clear();
+        voice.setLanguage({});
+        talk(voice, studio);
+        QTRY_COMPARE(heard.size(), 3);
+        QVERIFY(read(studio.path("transcriber.arguments")).startsWith("--quiet --source local transcribe"));
     }
 
     void givesTheTranscriberOnlyTheSpeech() {
@@ -351,6 +499,89 @@ private slots:
         QCOMPARE(said(heard, 1).text, "second");
     }
 
+    // Many short sentences, and a transcriber that takes longer than those. Each had one of
+    // its own, all at the same time, with the whole speech model in it.
+    void aFewTranscribersAtATime() {
+        Studio studio;
+        studio.script("echo >> times\ntouch run.$$\nls run.* | wc -l >> together\nsleep 0.25\nrm run.$$\nstat -Lc %s \"${@: -1}\"\n");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        for (int i = 0; i < 6; ++i)
+            studio.microphone.say(0.5 + 0.1 * i, 2);
+        QTRY_COMPARE(heard.size(), 6);
+        // In the order in which it was said, and each only once.
+        for (int i = 0; i < 6; ++i)
+            QCOMPARE(said(heard, i).text.toLongLong(), said(heard, i).sound.size());
+        for (int i = 1; i < 6; ++i)
+            QVERIFY(said(heard, i).sound.size() > said(heard, i - 1).sound.size());
+        QCOMPARE(studio.times(), 6);
+        const QByteArrayList together = read(studio.path("together")).split('\n');
+        for (const QByteArray &count : together)
+            QVERIFY2(count.toInt() <= 2, count.constData());
+    }
+
+    // Voxtype is gone by the time it is the turn of those that wait. The AI gets the sound then.
+    void whatWaitsForALostTranscriberIsStillHeard() {
+        Studio studio;
+        studio.script("echo >> times\nsleep 0.4\necho text\n");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        voice.setSoundWillDo(true);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        voice.start(Voice::Always);
+        for (int i = 0; i < 6; ++i)
+            studio.microphone.say(0.5, 2);
+        QTRY_COMPARE(studio.times(), 2);
+        QVERIFY(QFile::remove(studio.transcriber));
+        QTRY_COMPARE(heard.size(), 6);
+        QCOMPARE(failed.size(), 0);
+        QVERIFY(said(heard, 5).text.isEmpty() && !said(heard, 5).sound.isEmpty());
+    }
+
+    // And none of them begins any more once the user has had enough.
+    void whatWaitsForATranscriberGoesToo_data() {
+        QTest::addColumn<bool>("listens");
+        QTest::newRow("it stops listening") << false;
+        QTest::newRow("it goes on listening") << true;
+    }
+    void whatWaitsForATranscriberGoesToo() {
+        QFETCH(bool, listens);
+        Studio studio;
+        studio.script("echo >> times\nexec sleep 0.3\n");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        voice.start(Voice::Always);
+        for (int i = 0; i < 5; ++i)
+            studio.microphone.say(0.5, 2);
+        QTRY_COMPARE(studio.times(), 2);
+        if (listens)
+            voice.forgetSaid();
+        else
+            voice.cancel();
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        QTest::qWait(400);
+        QCOMPARE(studio.times(), 2);
+        QCOMPARE(heard.size() + failed.size(), 0);
+        QCOMPARE(voice.listening(), listens);
+        if (!listens)
+            return;
+        // Of what is being said at that moment nothing is lost.
+        studio.script("stat -Lc %s \"${@: -1}\"\n");
+        studio.microphone.play(hiss(0.2) + ::voice(1));
+        voice.forgetSaid();
+        QVERIFY(voice.speaking());
+        studio.microphone.play(hiss(2));
+        QTRY_COMPARE(heard.size(), 1);
+        QVERIFY(Studio::seconds(said(heard).sound) > 1);
+        // But when it was quiet already it is over.
+        studio.microphone.play(hiss(0.2) + ::voice(1) + hiss(0.4));
+        voice.forgetSaid();
+        QVERIFY(!voice.speaking());
+        studio.microphone.play(hiss(2));
+        QTest::qWait(200);
+        QCOMPARE(heard.size(), 1);
+    }
+
     void nobodyTalksForever() {
         Studio studio;
         Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
@@ -492,11 +723,40 @@ private slots:
         studio.microphone.say();
         QTRY_COMPARE(heard.size(), 1);
 
+        // It was unplugged. However long that takes, the user has listening on.
         studio.microphone.broken = true;
+        const int before = studio.microphone.opened;
         emit studio.microphone.lost();
-        QTRY_COMPARE_WITH_TIMEOUT(failed.size(), 1, 8000);
-        QVERIFY(failed[0][0].toString().contains("microphone"));
-        QVERIFY(!voice.listening());
+        QCOMPARE(voice.obstacle(), "");
+        QTRY_COMPARE(voice.obstacle(), "gone");
+        QTRY_VERIFY_WITH_TIMEOUT(studio.microphone.opened > before + 6, 15000);
+        QVERIFY(voice.listening());
+        QCOMPARE(failed.size(), 0);
+        QCOMPARE(voice.obstacle(), "gone");
+        studio.microphone.broken = false;
+        QTRY_VERIFY(studio.microphone.isOpen);
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 2);
+        QCOMPARE(voice.obstacle(), "");
+    }
+
+    void opensOnlyWhenItMay() {
+        Studio studio;
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        bool may = false;
+        int asked = 0;
+        voice.setMayOpen([&] { return ++asked, may; });
+        voice.start(Voice::Always);
+        studio.microphone.isOpen = false;
+        emit studio.microphone.lost();
+        QTRY_COMPARE(asked, 1);
+        QVERIFY(voice.listening() && !studio.microphone.isOpen);
+        may = true;
+        QTRY_VERIFY(studio.microphone.isOpen);
+        // Not any more once listening is off.
+        emit studio.microphone.lost();
+        voice.cancel();
+        QVERIFY(!QTest::qWaitFor([&] { return asked > 2; }, 1500));
     }
 
     void goesWithoutVoxtypeWhenTheAiHears() {
@@ -607,7 +867,9 @@ private slots:
             });
             voice.start(mode);
             studio.microphone.say();
-            voice.finish();
+            // On a slow machine it was heard while the quiet after it still came in.
+            if (!once)
+                voice.finish();
             QTRY_COMPARE(heard.size(), 1);
             QVERIFY(voice.listening());
             disconnect(restarting);
@@ -657,6 +919,29 @@ private slots:
     }
 
     // — What can go wrong —
+
+    // With a large model of an AI loaded there may be no room for this one. Listening
+    // stopped altogether then.
+    void doesWithoutTheGraphicsCard() {
+        Studio studio;
+        studio.script("echo >> times\nif [ \"$VK_DRIVER_FILES\" != /dev/null ]; then echo 'Error: Transcription failed: native engine: out of device memory' >&2; exit 1; fi\n"
+                      "cat \"${@: -1}\" > given.wav\ncat answer\n");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        voice.start(Voice::Always);
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 1);
+        QCOMPARE(said(heard).text, QString("Open the settings."));
+        QCOMPARE(said(heard).sound, read(studio.path("given.wav")));
+        QCOMPARE(studio.times(), 2);
+        QVERIFY(voice.listening());
+        // Once is enough to know that it is something else.
+        studio.script("echo >> times\necho 'out of memory' >&2\nexit 1\n");
+        studio.microphone.say();
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(studio.times(), 4);
+        QVERIFY(!voice.listening());
+    }
 
     void saysWhatWentWrong_data() {
         QTest::addColumn<QByteArray>("transcriber");

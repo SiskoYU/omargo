@@ -2,6 +2,7 @@
 
 #include <QDBusArgument>
 #include <QDBusConnection>
+#include <QElapsedTimer>
 #include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QDBusPendingCall>
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cmath>
 #include <deque>
 #include <optional>
@@ -28,6 +30,18 @@
 #include "labels.h"
 
 namespace {
+
+// What a field with a number says. Browsers pass it on in half the precision, and
+// 19.99 becomes 19.9899997711182 when that isn't taken into account.
+QString digitsOf(double number) {
+    if (const float half = float(number); double(half) == number) {
+        char digits[64];
+        const auto end = std::to_chars(digits, digits + sizeof digits, half, std::chars_format::fixed);
+        if (end.ec == std::errc())
+            return QString::fromLatin1(digits, end.ptr - digits);
+    }
+    return QString::number(number, 'g', 15);
+}
 
 const QString accessibleInterface = "org.a11y.atspi.Accessible", componentInterface = "org.a11y.atspi.Component",
               textInterface = "org.a11y.atspi.Text", valueInterface = "org.a11y.atspi.Value",
@@ -50,11 +64,13 @@ enum Role {
 
 enum State : quint64 {
     Active = 1ull << 1, Checked = 1ull << 4, Defunct = 1ull << 6, Editable = 1ull << 7, Enabled = 1ull << 8,
-    Expandable = 1ull << 9, Expanded = 1ull << 10, Focusable = 1ull << 11, Focused = 1ull << 12, Pressed = 1ull << 20, Selected = 1ull << 23,
+    Expandable = 1ull << 9, Expanded = 1ull << 10, Focusable = 1ull << 11, Focused = 1ull << 12, MultiLine = 1ull << 17, Pressed = 1ull << 20, Selected = 1ull << 23,
     Sensitive = 1ull << 24, Showing = 1ull << 25, Visible = 1ull << 30, ReadOnly = 1ull << 43,
 };
 
-constexpr uint windowCoordinates = 1;
+constexpr uint screenCoordinates = 0, windowCoordinates = 1;
+// To where the least has to move for it to show.
+constexpr uint anywhere = 6;
 
 // How many calls are under way at once. Enough to keep an app busy, and few
 // enough that a slow one isn't left with a pile of work nobody waits for. A bus
@@ -65,6 +81,8 @@ constexpr int manyChildren = 100;
 constexpr int mostRows = 400;
 constexpr int mostChildren = 2000;
 constexpr int mostNodes = 5000;
+// And of what a web page has out of view.
+constexpr int mostFurther = 600;
 
 // One object in an app's tree: the app's name on the bus, and the object's path.
 struct Ref {
@@ -80,6 +98,7 @@ struct Surroundings {
     QRect clip; // What the scrolling areas around it leave on show.
     bool web = false; // In a web page.
     QPoint error; // How far off the app's own idea of its position is.
+    bool sheets = false; // Right in a file of a spreadsheet program.
 };
 
 struct Node {
@@ -94,11 +113,16 @@ struct Node {
     Surroundings around;
 
     QString value;
+    QStringList choices;
     bool password = false;
     bool dropped = false;
+    // Of a list: it has rows below the part that shows. Of a row: it is the last one that does.
+    bool goesOn = false, last = false;
 
     QRect shown() const { return box & around.clip; }
     bool isShowing() const { return (states & Showing) && (states & Visible) && !(states & Defunct); }
+    // Part of the page, but scrolled out of view: what a page hides isn't visible either.
+    bool isOutOfView() const { return !(states & Showing) && (states & Visible) && !(states & Defunct); }
 };
 
 // What an app tells about all its objects in one answer, which is everything but
@@ -128,8 +152,7 @@ struct Placement {
     }
     QRect toDesktop(const QRect &rect, const Window &window) const {
         return QRectF((rect.x() - origin.x()) / scale + window.geometry.x(),
-                      (rect.y() - origin.y()) / scale + window.geometry.y(), rect.width() / scale, rect.height() / scale)
-                   .toRect() & window.geometry;
+                      (rect.y() - origin.y()) / scale + window.geometry.y(), rect.width() / scale, rect.height() / scale).toRect();
     }
     QPoint toWindow(const QPoint &point, const Window &window) const {
         return ((QPointF(point) - window.geometry.topLeft()) * scale + origin).toPoint();
@@ -155,6 +178,9 @@ struct Kind {
 };
 
 Kind kindOf(const Node &node) {
+    // Millions of cells, one after the other the same thing to the keyboard.
+    if (node.role == Table && node.around.sheets)
+        return {Kind::Control, "spreadsheet", true};
     static const QHash<int, Kind> kinds{
         {Button, {Kind::Control, "button", true}}, {PushButtonMenu, {Kind::Control, "button", true}},
         {ToggleButton, {Kind::Control, "toggle button", true}}, {Link, {Kind::Control, "link", true}},
@@ -184,18 +210,18 @@ Kind kindOf(const Node &node) {
                                     DocumentPresentation, DocumentText, DocumentWeb, DocumentEmail, ListBox};
     const auto known = kinds.constFind(node.role);
     if (known != kinds.cend())
-        return *known;
+        return known->name == "text field" && (node.states & MultiLine) ? Kind{Kind::Control, "text area", true} : *known;
     if (holders.contains(node.role))
         return {};
     // A web page can make a text field out of anything, and an app can draw its own controls.
     if ((node.states & Focusable) && (node.states & Editable))
-        return {Kind::Control, "text field", true};
+        return {Kind::Control, node.states & MultiLine ? "text area" : "text field", true};
     if ((node.states & Focusable) && !node.name.isEmpty() && node.children == 0)
         return {Kind::Control, "control", true};
     return {};
 }
 
-bool isTextField(const Node &node) { return kindOf(node).name == "text field"; }
+bool isTextField(const Node &node) { return kindOf(node).name.startsWith("text "); }
 
 // Areas that show a part of what is in them. A web page's lists don't scroll by
 // themselves, and a menu may well hang out of one.
@@ -242,7 +268,19 @@ QString once(const QString &name) {
     return name.size() % 2 && name[half] == ' ' && name.left(half) == name.mid(half + 1) ? name.left(half) : name;
 }
 
+// Many pages hide the checkbox itself and draw their own in its label, which is
+// what gets the click then: at its start, since there may be a link further on.
+bool isHiddenToggle(const Node &node) {
+    return node.around.web && (node.role == CheckBox || node.role == RadioButton) && !node.box.isEmpty() && (node.box.width() <= 2 || node.box.height() <= 2);
+}
+QRect drawnIn(const QRect &label, const QRect &own) {
+    constexpr int size = 24, tallest = 120;
+    return label.height() > 2 && label.height() <= tallest && label.width() > 2 ? QRect(label.topLeft(), label.size().boundedTo(QSize(size, size))) : own;
+}
+
 constexpr int longestLabel = 80, longestValue = 200;
+// Of a field that was filled in: more than ever goes into one, see Tools.
+constexpr int longestWhole = 2400;
 // While labels are compared, before they are cut to size.
 constexpr int longestName = 400;
 
@@ -455,6 +493,39 @@ void sortForReading(QList<Element> &elements) {
     elements = sorted;
 }
 
+// What is on top at a point, inside one node: a control when there is one, or
+// else words.
+int topmostAt(const std::vector<Node> &nodes, int top, const QPoint &point) {
+    const auto topmost = [&](auto &&self, int index, bool words) -> int {
+        for (int i = int(nodes.size()) - 1; i > index; --i) {
+            const int found = nodes[i].parent == index ? self(self, i, words) : -1;
+            if (found >= 0)
+                return found;
+        }
+        const Kind::Type type = kindOf(nodes[index]).type;
+        // A row without a name has a label inside that isn't at this point.
+        const bool counts = nodes[index].shown().contains(point)
+            && (!nodes[index].dropped || (type == Kind::Row && nodes[index].name.isEmpty()));
+        return counts && (type == Kind::Reading) == words ? index : -1;
+    };
+    const int found = topmost(topmost, top, false);
+    return found < 0 ? topmost(topmost, top, true) : found;
+}
+
+// The open menu or dialog at a point, which covers what comes later all the
+// same, or -1. GTK 4 hangs its menus in the button that opens them.
+int floatingAt(const std::vector<Node> &nodes, const QPoint &point) {
+    int top = -1;
+    for (int i = 1; i < int(nodes.size()); ++i) {
+        const Node &node = nodes[i], &holder = nodes[node.parent];
+        const bool floats = node.role == PopupMenu || node.role == Dialog || node.role == Alert
+            || (node.role == Menu && holder.role != MenuBar) || (kindOf(holder).leaf && !holder.box.contains(node.box));
+        if (floats && node.shown().contains(point))
+            top = i;
+    }
+    return top;
+}
+
 } // namespace
 
 struct Accessibility::Private {
@@ -473,6 +544,13 @@ struct Accessibility::Private {
     bool late = false;
     // There was more than it is worth looking at.
     bool cut = false;
+    // What the last walk() passed by in a web page because it is out of view.
+    std::vector<Node> passedBy;
+    // This walk() is through that, and hides nothing for not showing.
+    bool further = false;
+    // What a field holds is read to its end, to compare it.
+    bool whole = false;
+    int most() const { return whole ? longestWhole : longestValue; }
 
     // Which apps on the bus belong to a process, and where each window's tree
     // starts. Names on a bus are never used twice, so these only go stale by
@@ -484,7 +562,8 @@ struct Accessibility::Private {
 
     void start(int budget) {
         deadline = QDeadlineTimer(budget, Qt::PreciseTimer);
-        late = cut = false;
+        late = cut = further = whole = false;
+        passedBy.clear();
     }
     // QtDBus's timers may be five percent late, so ask for a little less.
     int timeLeft() const { return qMax(1, int(deadline.remainingTime() * 95 / 100)); }
@@ -521,18 +600,35 @@ struct Accessibility::Private {
     bool placeAgain(const Window &window, Placement *placement);
     void measure(const Window &window, Placement *placement);
 
-    std::vector<Node> walk(const Ref &top, const Surroundings &around, const Placement &placement, const Cache &cache = {});
+    std::vector<Node> walk(const std::vector<Node> &tops, const Placement &placement, const Cache &cache = {});
+    std::vector<Node> walk(const Ref &top, const Surroundings &around, const Placement &placement, const Cache &cache = {}) {
+        Node first;
+        first.ref = top;
+        first.around = around;
+        return walk(std::vector<Node>{first}, placement, cache);
+    }
+    QList<Element> beyond(const Placement &placement, const Window &window, const Cache &cache, int most, bool *more);
     Cache cacheOf(const Placement &placement);
     QList<Ref> rowsOnShow(const Node &list);
+    std::vector<Node> onShow(const Window &window, Placement *placement, Cache *cache);
+    QList<Node *> worthTelling(std::vector<Node> &nodes, const Placement &placement, bool stopped);
+    void tellWhereListsGoOn(const std::vector<Node> &nodes, const QList<Node *> &kept);
     void addPadding(std::vector<Node> &nodes);
     void nameByContents(std::vector<Node> &nodes);
     void dropRepeats(std::vector<Node> &nodes);
     void describe(const QList<Node *> &nodes);
+    void readChoices(const QList<Node *> &nodes);
     Element elementOf(const Node &node, const Placement &placement, const Window &window) const;
     Element look(const Ref &ref, const Placement &placement, const Window &window);
     Ref hitTest(const QPoint &point, const Placement &placement);
     Ref holderOf(const Ref &hit, const Placement &placement);
+    void placeHiddenToggles(std::vector<Node> &nodes);
+    enum Top { Itself, Around, SomethingElse };
+    Top onTop(const Ref &ref, const QRect &box, const Placement &placement, Ref *other = nullptr);
+    void toTheMiddle(const Ref &ref, const Placement &placement, const Window &window, QPoint *place = nullptr);
     Ref search(const QPoint &point, const Placement &placement, const Window &window);
+    std::vector<Node> spread(const Ref &top, const QRect &area, const Placement &placement);
+    std::optional<Element> inMenu(std::vector<Node> &nodes, const QPoint &point, const Placement &placement, const Window &window);
 };
 
 void Accessibility::Private::hangUp() {
@@ -556,6 +652,12 @@ bool Accessibility::Private::fail(const QString &why, bool isBroken, int retryAf
     broken = isBroken;
     retry = QDeadlineTimer(retryAfter);
     return false;
+}
+
+void Accessibility::announce() {
+    QDBusMessage message = QDBusMessage::createMethodCall("org.a11y.Bus", "/org/a11y/bus", propertiesInterface, "Set");
+    message.setArguments({"org.a11y.Status", "IsEnabled", QVariant::fromValue(QDBusVariant(true))});
+    QDBusConnection::sessionBus().asyncCall(message);
 }
 
 // Asks the session bus where the accessibility bus is, and switches
@@ -762,8 +864,7 @@ Cache Accessibility::Private::cacheOf(const Placement &placement) {
 // Questions go out as soon as there is something to ask, without waiting for
 // the answers to earlier ones: asked one by one, a window takes many times as
 // long. And each is work for the app too, so nothing is asked that isn't needed.
-std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surroundings &around, const Placement &placement,
-                                               const Cache &cache) {
+std::vector<Node> Accessibility::Private::walk(const std::vector<Node> &tops, const Placement &placement, const Cache &cache) {
     struct Asked {
         Node node;
         // Where it is in the list, once it is known to be on show.
@@ -795,6 +896,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
         child.parent = index;
         child.around = node.around;
         child.around.web |= node.role == DocumentWeb;
+        child.around.sheets = node.role == DocumentSpreadsheet;
         if (scrolls(node) && !node.box.isEmpty())
             child.around.clip = node.shown();
         cut |= children.size() > mostChildren;
@@ -823,12 +925,31 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
         send(std::move(next));
     };
 
-    Node first;
-    first.ref = top;
-    first.around = around;
-    todo.push_back({first, false});
+    const auto keepForLater = [&](const Node &node) {
+        if (!further && node.around.web && int(passedBy.size()) < (node.box.isEmpty() ? mostRows : mostChildren))
+            passedBy.push_back(node);
+    };
+    const auto passBy = [&](const Node &node) {
+        if (node.isShowing() || (further && node.isOutOfView()))
+            return false;
+        if (node.isOutOfView())
+            keepForLater(node);
+        return true;
+    };
 
-    while (nodes.size() < mostNodes) {
+    // A row that is there, but below the part of its list that shows.
+    const auto noteBelow = [&](const Node &node) {
+        if (node.parent < 0 || node.box.isEmpty() || !(node.states & Visible))
+            return;
+        Node &list = nodes[node.parent];
+        list.goesOn |= holdsRows(list.role) && scrolls(list) && !node.around.clip.isEmpty() && node.box.top() > node.around.clip.bottom();
+    };
+
+    for (const Node &top : tops)
+        todo.push_back({top, false});
+
+    const size_t most = further ? mostFurther : mostNodes;
+    while (nodes.size() < most) {
         while (!todo.empty() && waiting < callsAtOnce) {
             Asked next;
             std::tie(next.node, next.boxOnly) = todo.front();
@@ -838,7 +959,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
             if (known != cache.cend()) {
                 node.role = known->role;
                 node.states = known->states;
-                if (!node.isShowing())
+                if (passBy(node))
                     continue;
             } else if (!next.boxOnly) {
                 next.role = call(node.ref, accessibleInterface, "GetRole");
@@ -889,15 +1010,19 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
         const auto known = cached(node.ref);
         if (known == cache.cend()) {
             if (current.boxOnly) {
-                if (!outside)
+                if (outside)
+                    keepForLater(node);
+                else
                     todo.push_back({node, false});
                 continue;
             }
             node.role = numberIn(role);
             node.states = statesIn(states);
-            if (!node.isShowing())
+            noteBelow(node);
+            if (passBy(node))
                 continue;
         } else {
+            noteBelow(node);
             node.name = clean(known->name, longestName);
             node.children = known->children;
         }
@@ -927,7 +1052,7 @@ std::vector<Node> Accessibility::Private::walk(const Ref &top, const Surrounding
         if (next.calls())
             send(std::move(next));
     }
-    cut |= nodes.size() >= mostNodes;
+    cut |= nodes.size() >= most;
     return nodes;
 }
 
@@ -995,7 +1120,10 @@ QList<Ref> Accessibility::Private::rowsOnShow(const Node &list) {
 // in it, and that is the same on both sides unless there is no telling; a guess
 // of half is at worst half as wrong as none.
 void Accessibility::Private::addPadding(std::vector<Node> &nodes) {
-    constexpr int most = 32;
+    // The parts of a dialog that are as wide as it is have more room around them.
+    const auto mostIn = [&](const QRect &outer) {
+        return (nodes[0].role == Dialog || nodes[0].role == Alert) && outer.width() == nodes[0].box.width() ? 64 : 32;
+    };
     std::vector<QRect> contents(nodes.size());
     for (const Node &node : nodes)
         if (node.parent >= 0 && !kindOf(nodes[node.parent]).leaf)
@@ -1005,6 +1133,7 @@ void Accessibility::Private::addPadding(std::vector<Node> &nodes) {
         // The window itself is measured() already.
         if (index == 0 || outer.isEmpty() || inner.isEmpty())
             return QPoint();
+        const int most = mostIn(outer);
         const int wide = outer.width() - inner.width() - 2 * inner.x(), high = outer.height() - inner.height() - 2 * inner.y();
         // Rows start at the top, however much room there is below them.
         const bool wideFits = wide >= 0 && wide <= most, highFits = high >= 0 && high <= most && !holdsRows(nodes[index].role);
@@ -1051,6 +1180,33 @@ void Accessibility::Private::nameByContents(std::vector<Node> &nodes) {
         for (const int i : std::as_const(*it))
             words << nodes[i].name;
         nodes[it.key()].name = clean(words.join(' '), longestName);
+    }
+}
+
+void Accessibility::Private::placeHiddenToggles(std::vector<Node> &nodes) {
+    constexpr int most = 60;
+    struct Question {
+        Node *node;
+        QDBusPendingCall role, box;
+    };
+    std::vector<Question> questions;
+    for (Node &node : nodes) {
+        if (!isHiddenToggle(node) || questions.size() >= most || late)
+            continue;
+        if (node.parent >= 0) {
+            if (nodes[node.parent].role == Label)
+                node.box = drawnIn(nodes[node.parent].box, node.box);
+            continue;
+        }
+        const Ref label = parentIn(propertyIn(answer(property(node.ref, accessibleInterface, "Parent"))), node.ref.bus);
+        if (!label.isNull())
+            questions.push_back({&node, call(label, accessibleInterface, "GetRole"), call(label, componentInterface, "GetExtents", {windowCoordinates})});
+    }
+    for (const Question &question : questions) {
+        const int role = numberIn(answer(question.role));
+        const QRect box = boxIn(answer(question.box));
+        if (!late && role == Label)
+            question.node->box = drawnIn(box, question.node->box);
     }
 }
 
@@ -1103,6 +1259,45 @@ void Accessibility::Private::dropRepeats(std::vector<Node> &nodes) {
     }
 }
 
+// What a closed dropdown has to pick from, and which of those is picked. Browsers
+// and Qt tell; GTK makes its list up when it opens.
+void Accessibility::Private::readChoices(const QList<Node *> &nodes) {
+    constexpr int mostDropdowns = 16, mostChoices = 60;
+    struct Question {
+        Node *node;
+        QDBusPendingCall children;
+        std::vector<QDBusPendingCall> names, states;
+    };
+    std::vector<Question> questions;
+    for (Node *node : nodes)
+        if (node->role == ComboBox && !(node->states & (Editable | Expanded)) && questions.size() < mostDropdowns)
+            questions.push_back({node, call(node->ref, accessibleInterface, "GetChildren"), {}, {}});
+    // The list hangs in the dropdown, and what is in it in the list.
+    QList<QList<Ref>> inside;
+    for (const Question &question : questions)
+        inside << refsIn(answer(question.children), question.node->ref.bus);
+    for (qsizetype i = 0; i < inside.size(); ++i)
+        if (inside[i].size() == 1)
+            questions[i].children = call(inside[i].constFirst(), accessibleInterface, "GetChildren");
+    for (qsizetype i = 0; i < inside.size(); ++i) {
+        const QList<Ref> refs = inside[i].size() == 1 ? refsIn(answer(questions[i].children), inside[i].constFirst().bus) : inside[i];
+        for (const Ref &ref : refs.mid(0, mostChoices)) {
+            questions[i].names.push_back(property(ref, accessibleInterface, "Name"));
+            questions[i].states.push_back(call(ref, accessibleInterface, "GetState"));
+        }
+    }
+    for (Question &question : questions) {
+        for (size_t i = 0; i < question.names.size(); ++i) {
+            const QString name = clean(propertyIn(answer(question.names[i])).toString(), longestLabel);
+            if (name.isEmpty())
+                continue;
+            question.node->choices << name;
+            if (question.node->value.isEmpty() && (statesIn(answer(question.states[i])) & Selected))
+                question.node->value = name;
+        }
+    }
+}
+
 // What a field holds, and what an unnamed control says about itself. A
 // password is never asked for, so it can't get anywhere either.
 void Accessibility::Private::describe(const QList<Node *> &nodes) {
@@ -1131,7 +1326,7 @@ void Accessibility::Private::describe(const QList<Node *> &nodes) {
         if (!question.number.empty()) {
             const QVariant number = propertyIn(answer(question.number.front()));
             if (number.typeId() == QMetaType::Double)
-                node.value = QString::number(number.toDouble(), 'g', 6);
+                node.value = node.role == SpinButton ? digitsOf(number.toDouble()) : QString::number(number.toDouble());
         }
         if (question.attributes.empty())
             continue;
@@ -1140,7 +1335,7 @@ void Accessibility::Private::describe(const QList<Node *> &nodes) {
         if (node.name.isEmpty())
             node.name = clean(attributes.value("placeholder-text", attributes.value("placeholder")), longestName);
         if (node.role == ComboBox)
-            node.value = clean(attributes.value("valuetext"), longestValue);
+            node.value = clean(attributes.value("valuetext"), most());
         node.password = node.password || namesPassword(attributes) || namesPassword(node.name)
             || (Labels::saysPassword(node.name) && !Labels::saysSearch(node.name));
         // Without its attributes nobody knows whether this may be read, unless
@@ -1150,7 +1345,7 @@ void Accessibility::Private::describe(const QList<Node *> &nodes) {
                                          "org.freedesktop.DBus.Error.UnknownObject"};
         const bool told = holds(reply, "a{ss}") || unknown.contains(reply.errorName());
         if (!node.password && node.value.isEmpty() && told)
-            question.text.push_back(call(node.ref, textInterface, "GetText", {0, longestValue + 1}));
+            question.text.push_back(call(node.ref, textInterface, "GetText", {0, most() + 1}));
     }
     for (const Question &question : questions) {
         if (question.text.empty())
@@ -1158,12 +1353,24 @@ void Accessibility::Private::describe(const QList<Node *> &nodes) {
         const QDBusMessage reply = answer(question.text.front());
         if (!holds(reply, "s"))
             continue;
-        const QString value = clean(reply.arguments().constFirst().toString(), longestValue);
+        const QString value = clean(reply.arguments().constFirst().toString(), most());
         if (isMasked(value))
             question.node->password = true;
         else
             question.node->value = value;
     }
+    // Qt shows what is picked in a text inside the dropdown, which itself has nothing to say.
+    std::vector<std::pair<Node *, QDBusPendingCall>> inside, words;
+    for (Node *node : nodes)
+        if (node->role == ComboBox && node->value.isEmpty() && !node->password && node->children > 0)
+            inside.push_back({node, call(node->ref, accessibleInterface, "GetChildAtIndex", {0})});
+    for (const auto &[node, asked] : inside)
+        if (const Ref text = refIn(answer(asked), node->ref.bus); !text.isNull())
+            words.push_back({node, call(text, textInterface, "GetText", {0, most() + 1})});
+    for (const auto &[node, asked] : words)
+        if (const QDBusMessage reply = answer(asked); holds(reply, "s"))
+            node->value = clean(reply.arguments().constFirst().toString(), most());
+    readChoices(nodes);
 }
 
 Element Accessibility::Private::elementOf(const Node &node, const Placement &placement, const Window &window) const {
@@ -1172,19 +1379,92 @@ Element Accessibility::Private::elementOf(const Node &node, const Placement &pla
     Element element;
     element.role = node.role == Menu ? QString("menu") : kind.name;
     element.name = clean(twice ? once(node.name) : node.name, longestLabel);
-    element.box = placement.toDesktop(node.shown(), window);
+    element.box = placement.toDesktop(node.shown(), window) & window.geometry;
     element.enabled = node.states & (Enabled | Sensitive);
     element.focused = node.states & Focused;
     element.password = node.password;
-    if (!node.password && node.value != node.name)
+    if (!node.password && (whole || node.value != node.name))
         element.value = node.value;
-    element.editable = (node.states & Editable) || (isTextField(node) && !(node.states & ReadOnly));
+    element.choices = node.choices;
+    element.editable = (node.states & Editable) || kind.name == "spreadsheet" || (isTextField(node) && !(node.states & ReadOnly));
+    element.namedByValue = !node.password && !node.value.isEmpty() && node.value == node.name && (element.editable || node.role == ComboBox);
+    element.lastOnShow = node.last;
     // The tab or row that is picked is as good as ticked.
     element.checked = node.states & (Checked | Pressed)
         || ((kind.type == Kind::Row || node.role == PageTab) && (node.states & Selected));
     element.bus = node.ref.bus;
     element.path = node.ref.path;
     return element;
+}
+
+// What the last walk() passed by, for as far as that is worth telling: someone
+// who fills in a form or reads a page would scroll down to it next.
+QList<Element> Accessibility::Private::beyond(const Placement &placement, const Window &window, const Cache &cache, int most, bool *more) {
+    // Each word of it is one more to read for the AI.
+    constexpr int mostLetters = 4000, longestText = 300;
+    constexpr size_t atOnce = 16;
+    further = true;
+    const QRect clip = placement.clip();
+    std::vector<Node> tops = std::exchange(passedBy, {});
+    const auto distance = [&](const Node &node) { return node.box.top() > clip.bottom() ? node.box.top() - clip.bottom() : clip.top() - node.box.bottom(); };
+    std::vector<std::optional<QDBusPendingCall>> boxes(tops.size());
+    for (size_t i = 0; i < tops.size(); ++i)
+        if (tops[i].box.isEmpty())
+            boxes[i] = call(tops[i].ref, componentInterface, "GetExtents", {windowCoordinates});
+    for (size_t i = 0; i < tops.size(); ++i)
+        if (boxes[i])
+            tops[i].box = boxIn(answer(*boxes[i]));
+    tops.erase(std::remove_if(tops.begin(), tops.end(), [&](const Node &top) {
+        return top.box.isEmpty() || top.box.right() < clip.left() || top.box.left() > clip.right();
+    }), tops.end());
+    // The nearest first: of a page without an end nobody needs all.
+    std::stable_sort(tops.begin(), tops.end(), [&](const Node &a, const Node &b) { return distance(a) < distance(b); });
+
+    QList<Element> found;
+    int letters = 0;
+    size_t next = 0;
+    bool full = false;
+    while (next < tops.size() && !full && !late && deadline.remainingTime() > 20) {
+        std::vector<Node> some(tops.begin() + next, tops.begin() + std::min(next + atOnce, tops.size()));
+        next += some.size();
+        for (Node &top : some) {
+            top.parent = -1;
+            // As wide as what shows, and as high as it takes.
+            top.around.clip = QRect(clip.x(), -1000000, clip.width(), 2000000);
+        }
+        std::vector<Node> nodes = walk(some, placement, cache);
+        nameByContents(nodes);
+        placeHiddenToggles(nodes);
+        dropRepeats(nodes);
+        QList<Node *> kept;
+        for (Node &node : nodes)
+            if (!node.dropped && node.box.width() > 2 && node.box.height() > 2 && distance(node) >= 0)
+                kept << &node;
+        std::stable_sort(kept.begin(), kept.end(), [&](const Node *a, const Node *b) { return distance(*a) < distance(*b); });
+        full = kept.size() > most - found.size();
+        kept.resize(qMin<qsizetype>(kept.size(), most - found.size()));
+        describe(kept);
+        // Without the last answers nobody knows which of these are passwords.
+        if (late)
+            break;
+        for (const Node *node : std::as_const(kept)) {
+            Element element = elementOf(*node, placement, window);
+            // There is no picture of it to read the rest from.
+            if (kindOf(*node).type == Kind::Reading)
+                element.name = clean(node->name, longestText);
+            letters += int(element.name.size() + element.value.size());
+            if (letters > mostLetters) {
+                full = true;
+                break;
+            }
+            element.box = placement.toDesktop(node->box, window);
+            surroundings[window.address][element.bus + element.path] = {clip, true, node->around.error};
+            found << element;
+        }
+    }
+    *more = full || late || next < tops.size();
+    sortForReading(found);
+    return found;
 }
 
 // One object as read() would give it.
@@ -1194,6 +1474,7 @@ Element Accessibility::Private::look(const Ref &ref, const Placement &placement,
     if (nodes.empty())
         return {};
     nameByContents(nodes);
+    placeHiddenToggles(nodes);
     Node &node = nodes.front();
     const Kind::Type type = kindOf(node).type;
     if ((type == Kind::None && node.role != Menu) || (type == Kind::Row && node.name.isEmpty()) || node.shown().isEmpty())
@@ -1229,6 +1510,53 @@ Ref Accessibility::Private::hitTest(const QPoint &point, const Placement &placem
     return hit;
 }
 
+// What gets a click in the middle of something: the thing itself, or what lies
+// over it, such as a bar that stays put while the page moves, a banner or a
+// dialog. What is drawn on it or right around it, such as the label and the
+// picture of a checkbox, is part of it. Around is all a browser says at times.
+Accessibility::Private::Top Accessibility::Private::onTop(const Ref &ref, const QRect &box, const Placement &placement, Ref *other) {
+    const Ref hit = hitTest(box.center(), placement);
+    if (hit.isNull() || hit == ref)
+        return Itself;
+    const auto upFrom = [&](Ref from) {
+        QList<Ref> line;
+        for (int height = 0; height < 24 && !from.isNull() && !(from == placement.frame) && !late; ++height) {
+            line << from;
+            from = parentIn(propertyIn(answer(property(from, accessibleInterface, "Parent"))), from.bus);
+        }
+        return line;
+    };
+    const QList<Ref> its = upFrom(hit), mine = upFrom(ref);
+    if (late || its.contains(ref))
+        return Itself;
+    const auto shared = std::find_if(its.begin(), its.end(), [&](const Ref &one) { return mine.contains(one); });
+    if (shared != its.end()) {
+        const QRect around = boxIn(answer(call(*shared, componentInterface, "GetExtents", {windowCoordinates})));
+        if (around.height() <= qMax(3 * box.height(), 120))
+            return Itself;
+    }
+    if (hit == placement.frame || mine.contains(hit))
+        return Around;
+    if (other)
+        *other = hit;
+    return SomethingElse;
+}
+
+// Has the page scroll until something is in the middle of what it is in, clear
+// of the bars many pages keep at their top and bottom.
+void Accessibility::Private::toTheMiddle(const Ref &ref, const Placement &placement, const Window &window, QPoint *place) {
+    QRect clip = surroundings.value(window.address).value(ref.bus + ref.path, {placement.clip(), false, {}}).clip & placement.clip();
+    if (clip.isEmpty())
+        clip = placement.clip();
+    const QRect box = boxIn(answer(call(ref, componentInterface, "GetExtents", {windowCoordinates})));
+    const QPoint there(qBound(clip.left(), box.left(), qMax(clip.left(), clip.right() - box.width())),
+                       clip.center().y() - qMin(box.height(), clip.height()) / 2);
+    if (place)
+        *place = there;
+    if (!holds(answer(call(ref, componentInterface, "ScrollToPoint", {windowCoordinates, there.x(), there.y()})), "b"))
+        answer(call(ref, componentInterface, "ScrollTo", {anywhere}));
+}
+
 // From a label up to the button it is on; the label itself when it is on none.
 Ref Accessibility::Private::holderOf(const Ref &hit, const Placement &placement) {
     Ref words, up = hit;
@@ -1255,39 +1583,10 @@ Ref Accessibility::Private::holderOf(const Ref &hit, const Placement &placement)
 // what comes later is on top.
 Ref Accessibility::Private::search(const QPoint &point, const Placement &placement, const Window &window) {
     // Where things are in GTK 4 takes all of them to know.
-    const QRect area = placement.isGtk4() ? placement.clip() : QRect(point, QSize(1, 1));
-    std::vector<Node> nodes = walk(placement.frame, {area, false, {}}, placement, cacheOf(placement));
+    const std::vector<Node> nodes = spread(placement.frame, placement.isGtk4() ? placement.clip() : QRect(point, QSize(1, 1)), placement);
     if (nodes.empty())
         return {};
-    if (placement.isGtk4())
-        addPadding(nodes);
-    nameByContents(nodes);
-    dropRepeats(nodes);
-    auto topmost = [&](auto &&self, int index, bool words) -> int {
-        for (int i = int(nodes.size()) - 1; i > index; --i) {
-            const int found = nodes[i].parent == index ? self(self, i, words) : -1;
-            if (found >= 0)
-                return found;
-        }
-        const Kind::Type type = kindOf(nodes[index]).type;
-        // A row without a name has a label inside that isn't at this point.
-        const bool counts = nodes[index].shown().contains(point)
-            && (!nodes[index].dropped || (type == Kind::Row && nodes[index].name.isEmpty()));
-        return counts && (type == Kind::Reading) == words ? index : -1;
-    };
-    // An open menu or dialog covers what comes later all the same. GTK 4 hangs
-    // its menus in the button that opens them.
-    int top = 0;
-    for (int i = 1; i < int(nodes.size()); ++i) {
-        const Node &node = nodes[i], &holder = nodes[node.parent];
-        const bool floats = node.role == PopupMenu || node.role == Dialog || node.role == Alert
-            || (node.role == Menu && holder.role != MenuBar) || (kindOf(holder).leaf && !holder.box.contains(node.box));
-        if (floats && node.shown().contains(point))
-            top = i;
-    }
-    int found = topmost(topmost, top, false);
-    if (found < 0)
-        found = topmost(topmost, top, true);
+    const int found = topmostAt(nodes, qMax(0, floatingAt(nodes, point)), point);
     if (found < 0)
         return {};
     const Node &node = nodes[found];
@@ -1297,6 +1596,18 @@ Ref Accessibility::Private::search(const QPoint &point, const Placement &placeme
     return node.ref;
 }
 
+// All there is from an object down, named and placed, for finding what is at a point.
+std::vector<Node> Accessibility::Private::spread(const Ref &top, const QRect &area, const Placement &placement) {
+    std::vector<Node> nodes = walk(top, {area, false, {}}, placement, cacheOf(placement));
+    if (nodes.empty())
+        return nodes;
+    if (placement.isGtk4())
+        addPadding(nodes);
+    nameByContents(nodes);
+    dropRepeats(nodes);
+    return nodes;
+}
+
 Accessibility::Accessibility(const QString &busAddress) : d(std::make_unique<Private>()) {
     d->givenAddress = busAddress;
     d->seenRepairs = repairs;
@@ -1304,7 +1615,75 @@ Accessibility::Accessibility(const QString &busAddress) : d(std::make_unique<Pri
 
 Accessibility::~Accessibility() { d->hangUp(); }
 
-Accessibility::Result Accessibility::read(const Window &window, int budget, int limit) {
+// All there is in view in a window, as it comes.
+std::vector<Node> Accessibility::Private::onShow(const Window &window, Placement *placement, Cache *cache) {
+    if (!place(window, placement))
+        return {};
+    *cache = cacheOf(*placement);
+    return walk(placement->frame, {placement->clip(), false, {}}, *placement, *cache);
+}
+
+QList<Node *> Accessibility::Private::worthTelling(std::vector<Node> &nodes, const Placement &placement, bool stopped) {
+    if (placement.isGtk4() && !stopped)
+        addPadding(nodes);
+    nameByContents(nodes);
+    placeHiddenToggles(nodes);
+    dropRepeats(nodes);
+    QList<Node *> kept;
+    for (Node &node : nodes)
+        if (!node.dropped && node.shown().width() > 2 && node.shown().height() > 2 && !(node.ref == placement.frame))
+            kept << &node;
+    return kept;
+}
+
+void Accessibility::Private::tellWhereListsGoOn(const std::vector<Node> &nodes, const QList<Node *> &kept) {
+    QHash<int, Node *> lowest;
+    for (Node *node : kept) {
+        int list = node->parent;
+        while (list >= 0 && !holdsRows(nodes[list].role))
+            list = nodes[list].parent;
+        if (list < 0 || !nodes[list].goesOn)
+            continue;
+        Node *&last = lowest[list];
+        // The first thing in the lowest row, which is where a reader is told.
+        if (!last || node->box.center().y() > last->box.bottom())
+            last = node;
+    }
+    for (Node *last : std::as_const(lowest))
+        last->last = true;
+}
+
+Accessibility::Result Accessibility::names(const Window &window, int budget) {
+    d->start(budget);
+    Result result;
+    if (!d->connect()) {
+        result.broken = d->broken;
+        return result;
+    }
+    Placement placement;
+    Cache cache;
+    std::vector<Node> nodes = d->onShow(window, &placement, &cache);
+    QHash<QString, Surroundings> &around = d->surroundings[window.address];
+    // Somebody can look out for something here for hours.
+    if (around.size() > mostNodes)
+        around.clear();
+    for (const Node *node : d->worthTelling(nodes, placement, d->late)) {
+        Element element = d->elementOf(*node, placement, window);
+        if (element.box.isEmpty())
+            continue;
+        element.id = int(result.elements.size()) + 1;
+        element.name = clean(node->name, longestName);
+        element.value.clear();
+        // One of them can be the next to be pressed.
+        around[element.bus + element.path] = node->around;
+        result.elements << element;
+    }
+    result.complete = !result.elements.isEmpty() && !d->late && !d->cut;
+    d->finish();
+    return result;
+}
+
+Accessibility::Result Accessibility::read(const Window &window, int budget, int limit, int further) {
     d->start(budget);
     Result result;
     if (!d->connect()) {
@@ -1315,21 +1694,12 @@ Accessibility::Result Accessibility::read(const Window &window, int budget, int 
     // What was found still has to be described when a slow app has used up its time.
     const QDeadlineTimer whole = d->deadline;
     d->deadline = QDeadlineTimer(qMax<qint64>(1, whole.remainingTime() * 8 / 10), Qt::PreciseTimer);
-    std::vector<Node> nodes;
     Placement placement;
-    if (d->place(window, &placement))
-        nodes = d->walk(placement.frame, {placement.clip(), false, {}}, placement, d->cacheOf(placement));
+    Cache cache;
+    std::vector<Node> nodes = d->onShow(window, &placement, &cache);
     const bool stopped = d->late;
     d->deadline = whole;
-
-    if (placement.isGtk4() && !stopped)
-        d->addPadding(nodes);
-    d->nameByContents(nodes);
-    d->dropRepeats(nodes);
-    QList<Node *> kept;
-    for (Node &node : nodes)
-        if (!node.dropped && node.shown().width() > 2 && node.shown().height() > 2 && !(node.ref == placement.frame))
-            kept << &node;
+    QList<Node *> kept = d->worthTelling(nodes, placement, stopped);
     auto rank = [](const Node *node) {
         const bool reading = kindOf(*node).type == Kind::Reading || node->role == RowHeader || node->role == TableRowHeader;
         return node->states & Focused ? 0 : reading ? 2 : 1;
@@ -1337,6 +1707,7 @@ Accessibility::Result Accessibility::read(const Window &window, int budget, int 
     std::stable_sort(kept.begin(), kept.end(), [&](const Node *a, const Node *b) { return rank(a) < rank(b); });
     const bool fits = kept.size() <= limit;
     kept.resize(qMin<qsizetype>(kept.size(), limit));
+    d->tellWhereListsGoOn(nodes, kept);
     d->describe(kept);
 
     // Windows come and go; what is known of old ones isn't worth keeping.
@@ -1359,6 +1730,15 @@ Accessibility::Result Accessibility::read(const Window &window, int budget, int 
     for (qsizetype i = 0; i < result.elements.size(); ++i)
         result.elements[i].id = int(i) + 1;
     result.complete = fits && !d->late && !d->cut;
+    result.slow = d->late;
+    result.many = !fits || d->cut;
+    // What shows comes first, so only when that is all there and time is left.
+    if (further > 0 && result.complete && !d->passedBy.empty()) {
+        d->deadline = QDeadlineTimer(qMin<qint64>(120, whole.remainingTime()), Qt::PreciseTimer);
+        result.beyond = d->beyond(placement, window, cache, further, &result.moreBeyond);
+        for (qsizetype i = 0; i < result.beyond.size(); ++i)
+            result.beyond[i].id = int(result.elements.size() + i) + 1;
+    }
     if (stopped && result.elements.isEmpty())
         result.note = tr("This app didn't say in time what is in its window, so Omargo goes by the picture alone.");
     d->finish();
@@ -1377,6 +1757,120 @@ Element Accessibility::refresh(const Element &element, const Window &window, int
     if (now.box.isEmpty() || now.role != element.role || now.name != element.name)
         return {};
     now.id = element.id;
+    return now;
+}
+
+std::optional<QString> Accessibility::over(const Element &element, const Window &window, int budget) {
+    d->start(budget);
+    Placement placement;
+    const Ref ref{element.bus, element.path};
+    std::optional<QString> found;
+    if (element.isValid() && d->connect() && d->surroundings.value(window.address).value(ref.bus + ref.path).web && d->placeAgain(window, &placement)) {
+        const QRect box = boxIn(d->answer(d->call(ref, componentInterface, "GetExtents", {windowCoordinates})));
+        Ref other;
+        if (!box.isEmpty() && d->onTop(ref, box, placement, &other) == Private::SomethingElse && !d->late) {
+            const Ref holder = d->holderOf(other, placement);
+            found = clean(propertyIn(d->answer(d->property(holder.isNull() ? other : holder, accessibleInterface, "Name"))).toString(), longestLabel);
+        }
+    }
+    d->finish();
+    return found;
+}
+
+Element Accessibility::bring(const Element &element, const Window &window, int budget) {
+    d->start(budget);
+    Placement placement;
+    if (!element.isValid() || !d->connect() || !d->placeAgain(window, &placement))
+        return {};
+    const Ref ref{element.bus, element.path};
+    const auto box = [&] { return boxIn(d->answer(d->call(ref, componentInterface, "GetExtents", {windowCoordinates}))); };
+    QPoint middle;
+    d->toTheMiddle(ref, placement, window, &middle);
+    // Some pages glide there, and a click on the way lands on something else.
+    // The browser only tells now and then where things are by then, but does
+    // know what is at a point.
+    constexpr int startsWithin = 200;
+    QElapsedTimer since;
+    since.start();
+    Private::Top top = Private::SomethingElse;
+    QRect before;
+    while (!d->late && !d->deadline.hasExpired()) {
+        const QRect now = box();
+        const bool there = qAbs(now.top() - middle.y()) <= 2;
+        if (!now.isEmpty() && now == before && (there || since.elapsed() > startsWithin)) {
+            top = placement.clip().contains(now.center()) ? d->onTop(ref, now, placement) : Private::SomethingElse;
+            if (top == Private::Itself && box() == now)
+                break;
+        }
+        before = now;
+        QThread::msleep(16);
+    }
+    Element now;
+    if (!d->late && top != Private::SomethingElse)
+        now = d->look(ref, placement, window);
+    d->finish();
+    if (now.box.isEmpty() || now.role != element.role || bare(now.name) != bare(clean(element.name, longestLabel)))
+        return {};
+    now.id = element.id;
+    return now;
+}
+
+Element Accessibility::enter(const Element &element, const Window &window, int budget) {
+    d->start(budget);
+    Placement placement;
+    if (!element.isValid() || !d->connect() || !d->placeAgain(window, &placement))
+        return {};
+    const Ref ref{element.bus, element.path};
+    const auto has = [&] { return bool(statesIn(d->answer(d->call(ref, accessibleInterface, "GetState"))) & Focused); };
+    bool focused = has();
+    // It had the keyboard already, and may have been scrolled away since.
+    bool asked = !focused;
+    if (!focused && holds(d->answer(d->call(ref, componentInterface, "GrabFocus")), "b"))
+        while (!(focused = has()) && !d->late && !d->deadline.hasExpired())
+            QThread::msleep(8);
+    Element now;
+    // Most pages have it in view by then, and some glide there.
+    while (focused && !d->late) {
+        now = d->look(ref, placement, window);
+        if (!now.box.isEmpty() || d->deadline.hasExpired())
+            break;
+        if (!asked)
+            d->toTheMiddle(ref, placement, window);
+        asked = true;
+        QThread::msleep(16);
+    }
+    d->finish();
+    if (now.box.isEmpty() || !now.focused || now.role != element.role || bare(now.name) != bare(clean(element.name, longestLabel)))
+        return {};
+    now.id = element.id;
+    return now;
+}
+
+QList<Element> Accessibility::again(const QList<Element> &elements, const Window &window, int budget) {
+    d->start(budget);
+    QList<Element> now(elements.size());
+    Placement placement;
+    if (!d->connect() || !d->placeAgain(window, &placement))
+        return now;
+    d->further = d->whole = true;
+    for (qsizetype i = 0; i < elements.size() && !d->late; ++i) {
+        const Element &element = elements[i];
+        Node top;
+        top.ref = {element.bus, element.path};
+        top.around.clip = QRect(-1000000, -1000000, 2000000, 2000000);
+        top.around.sheets = element.role == "spreadsheet";
+        std::vector<Node> nodes = d->walk({top}, placement);
+        if (nodes.empty())
+            continue;
+        d->nameByContents(nodes);
+        d->describe({&nodes.front()});
+        const Element found = d->elementOf(nodes.front(), placement, window);
+        if (d->late || found.role != element.role)
+            continue;
+        now[i] = found;
+        now[i].id = element.id;
+    }
+    d->finish();
     return now;
 }
 
@@ -1402,6 +1896,78 @@ Element Accessibility::at(const QPoint &point, const Window &window, int budget)
         return {};
     element.id = 1;
     return element;
+}
+
+// The item of a menu that is at a point, told as the rest is but not cut off at
+// the edge of the window.
+std::optional<Element> Accessibility::Private::inMenu(std::vector<Node> &nodes, const QPoint &point, const Placement &placement, const Window &window) {
+    const int menu = nodes.empty() ? -1 : nodes[0].role == PopupMenu || nodes[0].role == Menu ? 0 : floatingAt(nodes, point);
+    if (menu < 0)
+        return {};
+    const int found = topmostAt(nodes, menu, point);
+    if (late || found < 0 || found == menu)
+        return Element();
+    describe({&nodes[found]});
+    Element element = elementOf(nodes[found], placement, window);
+    element.box = placement.toDesktop(nodes[found].box, window);
+    element.id = 1;
+    return late ? Element() : element;
+}
+
+std::optional<Element> Accessibility::menuAt(const QPoint &point, const Window &window, int budget) {
+    d->start(budget);
+    Placement placement;
+    if (!d->connect() || !d->placeAgain(window, &placement))
+        return {};
+    std::optional<Element> found;
+    const QPoint inside = placement.toWindow(point, window);
+    const QRect everywhere(-1000000, -1000000, 2000000, 2000000);
+    // To many apps an open menu is a window of its own. Where that is only shows
+    // from where they think that both of them are.
+    struct Question {
+        Ref ref;
+        QDBusPendingCall role, states, onScreen, box, children;
+    };
+    std::vector<Question> questions;
+    for (const Ref &root : d->appsOf(window.pid))
+        for (const Ref &ref : refsIn(d->answer(d->call(root, accessibleInterface, "GetChildren")), root.bus).mid(0, 64))
+            if (!(ref == placement.frame) && ref.bus == placement.frame.bus)
+                questions.push_back({ref, d->call(ref, accessibleInterface, "GetRole"), d->call(ref, accessibleInterface, "GetState"),
+                                     d->call(ref, componentInterface, "GetExtents", {screenCoordinates}),
+                                     d->call(ref, componentInterface, "GetExtents", {windowCoordinates}), d->call(ref, accessibleInterface, "GetChildren")});
+    const QRect frame = questions.empty() ? QRect() : boxIn(d->answer(d->call(placement.frame, componentInterface, "GetExtents", {screenCoordinates})));
+    for (const Question &question : questions) {
+        Node node;
+        node.role = numberIn(d->answer(question.role));
+        node.states = statesIn(d->answer(question.states));
+        const QRect onScreen = boxIn(d->answer(question.onScreen)), box = boxIn(d->answer(question.box));
+        const QList<Ref> children = refsIn(d->answer(question.children), question.ref.bus);
+        const auto isMenu = [](int role) { return role == Menu || role == PopupMenu; };
+        if (!node.isShowing()
+            || (!isMenu(node.role) && (children.size() != 1 || !isMenu(numberIn(d->answer(d->call(children.constFirst(), accessibleInterface, "GetRole")))))))
+            continue;
+        if (d->late || onScreen.isEmpty() || frame.isEmpty() || onScreen.topLeft() == frame.topLeft()) {
+            if (!found)
+                found = Element();
+            continue;
+        }
+        Placement there = placement;
+        // Where the window's own corner would be for this menu.
+        there.origin = placement.origin - placement.box.topLeft() + frame.topLeft() - onScreen.topLeft() + box.topLeft();
+        const QPoint in = there.toWindow(point, window);
+        if (!box.contains(in))
+            continue;
+        std::vector<Node> nodes = d->spread(isMenu(node.role) ? question.ref : children.constFirst(), everywhere, there);
+        found = d->inMenu(nodes, in, there, window).value_or(Element());
+    }
+    // One that hangs out of the window is in the same tree. Within the window
+    // at() knows of it already.
+    if (!found && !window.geometry.contains(point)) {
+        std::vector<Node> nodes = d->spread(placement.frame, everywhere, placement);
+        found = d->inMenu(nodes, inside, placement, window);
+    }
+    d->finish();
+    return found;
 }
 
 namespace {

@@ -1,16 +1,27 @@
 #include "chatengine.h"
 
 #include <QJsonDocument>
+#include <QPointer>
 #include <QRegularExpression>
 
 namespace {
 
-// Room for the instructions, the tools, a picture and a good number of steps.
-// More would take memory that the model itself needs.
-constexpr int contextTokens = 16384;
-
 const QString thinkStart = QStringLiteral("<think>"), thinkEnd = QStringLiteral("</think>");
 const QString callStart = QStringLiteral("<tool_call>");
+
+// Ollama counts in nanoseconds, and only what there was to do.
+Engine::Timing timingIn(const QJsonObject &last) {
+    const auto milliseconds = [&](const char *name) { return last[QLatin1String(name)].isDouble() ? qint64(last[QLatin1String(name)].toDouble() / 1e6) : -1; };
+    Engine::Timing timing;
+    timing.total = milliseconds("total_duration");
+    timing.load = milliseconds("load_duration");
+    timing.prompt = milliseconds("prompt_eval_duration");
+    timing.output = milliseconds("eval_duration");
+    timing.promptTokens = last["prompt_eval_count"].toInt(-1);
+    timing.cachedTokens = last["prompt_eval_cached_count"].toInt(-1);
+    timing.outputTokens = last["eval_count"].toInt(-1);
+    return timing;
+}
 
 } // namespace
 
@@ -19,6 +30,18 @@ ChatEngine::ChatEngine(const Options &options, QObject *parent)
     // Loading a model from disk can take a minute and more.
     if (options.local)
         setPatience(120000);
+}
+
+bool ChatEngine::goOnWith(const Choice &next) {
+    passOn([](Entry *answer) {
+        answer->extra = {};
+        for (Call &call : answer->calls)
+            call.extra = {};
+    });
+    m_options.model = next.model;
+    m_options.profile = next.profile;
+    m_options.points = next.points;
+    return true;
 }
 
 QString ChatEngine::service() const {
@@ -40,18 +63,65 @@ QUrl ChatEngine::endpoint() const {
     return url;
 }
 
+void ChatEngine::authorize(std::function<void(const QString &, const QString &)> done) {
+    if (!m_options.check)
+        return done(m_options.key, {});
+    m_options.check(m_options.model, [this, guard = QPointer<ChatEngine>(this), done](const QString &problem) {
+        if (guard)
+            done(m_options.key, problem);
+    });
+}
+
 void ChatEngine::dress(QNetworkRequest *request, const QString &secret) const {
     if (!secret.isEmpty())
         request->setRawHeader("Authorization", "Bearer " + secret.toUtf8());
 }
 
+Engine::Manner ChatEngine::manner() const {
+    Manner manner;
+    manner.units = m_options.profile.normalized ? Units::Normalized : Units::Pixels;
+    manner.compact = m_options.profile.compact;
+    manner.points = m_options.points;
+    if (m_native)
+        manner.context = m_options.profile.context;
+    return manner;
+}
+
+QString ChatEngine::tooLong() const {
+    if (!m_native || m_options.profile.context == LocalProfile::large)
+        return {};
+    return tr("There is more on the screen, or in this conversation, than %1 has room for. Choose “16,384 tokens” in Settings, or start over.").arg(m_options.model);
+}
+
+QJsonObject ChatEngine::native(const QJsonArray &messages) const {
+    // The usual size has room for the instructions, the tools, a picture and a
+    // good number of steps. More would take memory that the model itself needs.
+    QJsonObject options{{"num_ctx", m_options.profile.context}};
+    if (m_options.profile.steady) {
+        options["temperature"] = 0;
+        // Meant to keep a conversation lively. In a coordinate or a number of a
+        // control it changes the digits that came by before.
+        options["presence_penalty"] = 0;
+        options["frequency_penalty"] = 0;
+        options["repeat_penalty"] = 1;
+    }
+    QJsonObject body{{"model", m_options.model}, {"messages", messages}, {"keep_alive", "30m"}, {"options", options}};
+    if (m_options.profile.direct)
+        body["think"] = false;
+    // Without room Ollama leaves out a part from the middle by itself, which may be
+    // the rules. It says so instead now, except where nothing may change.
+    if (!m_options.profile.isUsual())
+        body["truncate"] = false;
+    return body;
+}
+
 void ChatEngine::heat() {
-    if (!m_options.local)
+    // Nothing was asked yet, so nothing of the user's goes to another machine: the
+    // instructions have their own words in them.
+    if (!isHere())
         return HttpEngine::heat();
     if (m_native) {
-        // The same context size as the real request, or Ollama loads it all over again.
-        postQuietly(endpoint(), {{"model", m_options.model}, {"messages", QJsonArray()}, {"keep_alive", "30m"},
-                                 {"options", QJsonObject{{"num_ctx", contextTokens}}}}, m_options.key);
+        postQuietly(endpoint(), native({}), m_options.key);
         return;
     }
     // One word of an answer loads the model, and has it read the instructions
@@ -74,13 +144,10 @@ QJsonArray ChatEngine::toolList() const {
 }
 
 QJsonObject ChatEngine::body() const {
-    QJsonObject body{{"model", m_options.model}, {"messages", messages()}, {"stream", true}};
+    QJsonObject body = m_native ? native(messages()) : QJsonObject{{"model", m_options.model}, {"messages", messages()}};
+    body["stream"] = true;
     if (!tools().isEmpty())
         body["tools"] = toolList();
-    if (m_native) {
-        body["keep_alive"] = "30m";
-        body["options"] = QJsonObject{{"num_ctx", contextTokens}};
-    }
     // Every Gemini model takes this one, and without it some think for half a minute.
     if (m_options.provider == "gemini")
         body["reasoning_effort"] = "low";
@@ -225,6 +292,10 @@ void ChatEngine::read(const EventStream::Event &event) {
         return refuse();
     if (!reason.isEmpty())
         m_ended = true;
+    if (reason == "length")
+        cutShort();
+    if (m_native && chunk["done"].toBool())
+        took(timingIn(chunk));
 
     QString text = message["content"].toString();
     // Mistral's thinking models send a list, with their thoughts apart.
@@ -370,6 +441,20 @@ bool ChatEngine::mayBeCall(const QString &text) const {
     return matches(callStart) || matches("{") || matches("```");
 }
 
+// The user asks what a call looks like. Then one that is written out is the answer,
+// and nothing to do.
+bool ChatEngine::wantsToSeeOne() const {
+    static const QRegularExpression asks("\\b(show|give|write|print|explain|describe|what|how|which|toon|laat|geef|schrijf|leg|wat|hoe|welke|zeig|gib|schreib|erklär|wie|was|welche"
+                                         "|montre|donne|écris|explique|comment|quel|muestra|dame|escribe|explica|cómo|qué)\\w*\\b[^.!?\\n]*"
+                                         "(?<![.\\w])(json|syntax|snippet|code ?blo(ck|k)|block of code|(tool|function)[ -]?calls?)\\b",
+                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    for (auto entry = history().crbegin(); entry != history().crend(); ++entry)
+        if (entry->fromUser)
+            // Their own words, and not what is on the screen.
+            return asks.match(entry->message.text.section("\n<screen>\n", 0, 0)).hasMatch();
+    return false;
+}
+
 // Small models often write a call as text instead of making it. That counts
 // when it is all they wrote, and names a tool that exists.
 QList<HttpEngine::Call> ChatEngine::callsIn(const QString &text) const {
@@ -383,6 +468,8 @@ QList<HttpEngine::Call> ChatEngine::callsIn(const QString &text) const {
         rest.remove(0, match.capturedEnd());
     }
     if (candidates.isEmpty()) {
+        if (wantsToSeeOne())
+            return {};
         const auto fence = fenced.match(text);
         candidates.append(fence.hasMatch() ? fence.captured(1) : text);
         rest.clear();
@@ -439,7 +526,7 @@ void ChatEngine::wrapUp() {
         call.broken = !parseArguments(piece.arguments, &call.arguments);
         answer().calls.append(call);
     }
-    if (answer().calls.isEmpty() && m_holding) {
+    if (answer().calls.isEmpty() && m_holding && !wasCutShort()) {
         for (Call call : callsIn(m_held)) {
             call.id = freshId({});
             answer().calls.append(call);
@@ -447,6 +534,9 @@ void ChatEngine::wrapUp() {
         if (!answer().calls.isEmpty())
             m_held.clear();
     }
+    // Half a call written as text is no answer either.
+    if (wasCutShort() && m_holding)
+        m_held.clear();
     // Not for the user, but a model in the middle of its work goes on from
     // what it thought, and some servers insist on having it back.
     if (!m_thoughts.isEmpty() && !answer().calls.isEmpty())

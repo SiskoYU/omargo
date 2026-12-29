@@ -28,6 +28,8 @@ public:
     // One window as it is, whatever covers it, by the id Hyprland gives it.
     QImage window(const QString &stableId);
     QString error() const;
+    // Whatever is being waited for ends, and nothing more is taken. From any thread.
+    void stop();
 
 private:
     struct Private;

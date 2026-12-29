@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVariantMap>
 
 class Hyprland;
 
@@ -11,6 +12,8 @@ class Hyprland;
 // is for. Omargo presses them instead of looking for another way: "Toggle window
 // floating/tiling" is one key, and a terminal with a command in it is not.
 class Binds : public QObject {
+    Q_OBJECT
+
 public:
     struct Bind {
         QString does; // As the desktop describes it: "Move window to left monitor".
@@ -27,6 +30,9 @@ public:
     const Bind *pressedBy(const QStringList &keys) const;
     // All of them on a line, for a model: "Full screen; Switch to workspace 1-10".
     QString listed() const;
+    // For who has never used Omargo: how many there are (count), and at most three to
+    // show (examples: {does, keys}), such as "Full screen" with "super + F".
+    Q_INVOKABLE QVariantMap introduction() const;
 
 private:
     Hyprland *m_hyprland;

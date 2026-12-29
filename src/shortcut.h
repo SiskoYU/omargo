@@ -31,6 +31,8 @@ signals:
 
 private:
     void apply();
+    // Registers these instead of what there was, or says why they can't be.
+    QString bind(const QString &keys);
     void setProblem(const QString &problem);
     // What the combination does already, by the description of its binding.
     QString taken(const QString &keys) const;

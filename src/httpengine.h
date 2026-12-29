@@ -8,6 +8,7 @@
 #include <QUrl>
 
 #include <functional>
+#include <optional>
 
 #include "engine.h"
 #include "eventstream.h"
@@ -35,6 +36,10 @@ public:
     void interrupt() override;
     void reset() override;
     bool busy() const override { return m_busy; }
+    void sendApart(const QString &instructions, const QJsonArray &tools, const Message &message) override;
+    void remember(const QString &asked, const QString &outcome) override;
+    int proposed() const override { return m_history.isEmpty() ? 0 : int(m_history.last().calls.size()); }
+    Timing timing() const override { return m_timing; }
 
     // How long the server may say nothing at all before the turn fails.
     void setPatience(int milliseconds) { m_patience = milliseconds; }
@@ -85,9 +90,14 @@ protected:
     virtual QString service() const = 0;
     virtual QString model() const = 0;
     virtual bool local() const { return false; }
-    // How many pictures go along at most, and how many are left when there are more.
+    // Of those on the user's own network, only one on this very PC.
+    bool isHere() const;
+    // How many pictures go along at most, and how many are left when there are
+    // more. A local model only gets the newest.
     virtual int mostPictures() const { return 6; }
     virtual int keptPictures() const { return 3; }
+    // How many tokens a request may be, answer included, when that is known.
+    virtual int room() const { return 0; }
     virtual void authorize(std::function<void(const QString &secret, const QString &error)> done) = 0;
     virtual bool needsKey() const { return true; }
     virtual QUrl endpoint() const = 0;
@@ -102,6 +112,8 @@ protected:
     virtual void closed() {}
     virtual void heat();
     virtual Trouble explain(const ServerError &error) const;
+    // What to say when even one request is too much, if something can be done about it.
+    virtual QString tooLong() const { return {}; }
 
     QUrl under(const QString &path) const;
     const QList<Entry> &history() const { return m_history; }
@@ -120,8 +132,17 @@ protected:
     // What was shown of this answer turns out to be the model thinking aloud.
     void retract();
     Entry &answer() { return m_answer; }
+    // Another model goes on with the conversation. What only the one before could
+    // read, such as its thoughts under seal, is to be taken out of each answer.
+    void passOn(const std::function<void(Entry *answer)> &withoutSeals);
     // Something of the answer itself arrived, so asking again is no longer free.
     void begun() { m_begun = true; }
+    // The answer stopped where its room ended. Whatever it asks to have done may
+    // be half of what was meant, so none of it is.
+    void cutShort() { m_cut = true; }
+    bool wasCutShort() const { return m_cut; }
+    // What the server says this answer took, added to those before it in the turn.
+    void took(const Timing &timing);
 
     static ServerError errorIn(int status, const QJsonValue &body);
     static bool parseArguments(const QString &text, QJsonObject *arguments);
@@ -145,6 +166,9 @@ private:
     void handle(const Trouble &trouble);
     void letGo(bool abort);
     void trimPictures();
+    void trimTurns();
+    void comeBack();
+    static qsizetype listIn(const QString &text);
     static void leaveOutList(QString *text);
     Trouble networkTrouble() const;
     // How long the server asks to wait, or -1.
@@ -159,6 +183,14 @@ private:
     QList<Entry> m_history;
     // Where in the history the turn began.
     qsizetype m_turnStart = 0;
+    // The conversation, while there is a turn apart from it.
+    struct Aside {
+        QString instructions;
+        QJsonArray tools;
+        QList<Entry> history;
+    };
+    std::optional<Aside> m_aside;
+    Timing m_timing;
 
     bool m_busy = false;
     // The model waits for the app, not the other way round.
@@ -172,7 +204,7 @@ private:
     QNetworkReply *m_reply = nullptr;
     // Which request this is, so a late token never starts an old one.
     int m_attempt = 0;
-    bool m_retried = false, m_begun = false, m_complete = false;
+    bool m_retried = false, m_begun = false, m_complete = false, m_cut = false;
     EventStream m_stream;
     QByteArray m_errorBody;
     Entry m_answer;

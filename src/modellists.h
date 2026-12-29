@@ -29,6 +29,8 @@ public:
     // question: canPress() reads the answer.
     static QList<AiModel> ollama(const QJsonObject &tags);
     static bool canPress(const QJsonObject &ollamaShow);
+    // It thinks before it answers, and can be asked not to.
+    static bool canAnswerDirectly(const QJsonObject &ollamaShow);
 
     static QList<AiModel> lmStudio(const QJsonObject &answer);
     static QList<AiModel> lmStudioOlder(const QJsonObject &answer);

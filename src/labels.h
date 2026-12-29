@@ -40,9 +40,31 @@ public:
     // "These 14 files will be deleted".
     static Topic warning(const QString &text);
 
-    // The whole label is a yes ("OK", "Continue") or a way back ("Cancel").
+    // The words that make it that, without what else was read around them: "Delete"
+    // in "vie marks <n Block Delete we". A whole sentence stays whole, for whoever
+    // has to know what is asked. Empty when there are none.
+    static QString telling(const QString &text, Topic topic);
+    // The same for a yes, which needs all of it: "Delete 14 files?", and not only
+    // "Delete". For as far as it can be read.
+    static QString tellingAll(const QString &text, Topic topic);
+    // The question or the warning that stands in a text, when it is about something
+    // risky: "Delete this repository?" over a button that says "Get rid of it". Loose
+    // words don't count, since those are on other buttons.
+    static QString askedIn(const QString &text);
+    // An amount of money in it: "€49.00".
+    static QString amountIn(const QString &text);
+
+    // What a label about signing in is about: "Log in" and nothing more, "Log in to
+    // Folio", which may be another place than this, "Log out", "Create account", or
+    // a way in that tells one company about another, such as "Sign in with Google".
+    enum Signing { NotSigning, SigningIn, SigningInSomewhere, SigningOut, SigningUp, SigningInWith };
+    static Signing signing(const QString &label);
+
+    // The whole label is a yes ("OK", "Continue", "Yes, I'm sure") or a way back ("Cancel").
     static bool isYes(const QString &label);
     static bool isWayBack(const QString &label);
+    // It begins with what every app has a button for that harms nothing: "New", "Reply".
+    static bool isEveryday(const QString &label);
 
     // A word of this sort is in it.
     static bool saysTrash(const QString &label);
@@ -55,6 +77,13 @@ public:
 
     // Every word of label is in text, give or take a letter misread.
     static bool isWithin(const QString &label, const QString &text);
+    // The words of phrase are in text: whole, next to each other and in that order.
+    static bool says(const QString &text, const QString &phrase);
+    // The same, and it is so by now: "Export complete" is in "Export complete (3
+    // files)", but not in "45%: export complete" or "0 failed".
+    static bool saysByNow(const QString &text, const QString &phrase, bool ofAll = true);
+    // A name as it counts for who names it: "Save As…" is "save as".
+    static QString plainName(const QString &name);
     // They have a word in common that isn't just "the" or "button".
     static bool overlap(const QString &one, const QString &other);
 

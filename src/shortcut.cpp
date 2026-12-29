@@ -99,9 +99,18 @@ bool Shortcut::set(const QString &keys) {
         setProblem(tr("%1 is taken: %2").arg(wanted, other));
         return false;
     }
+    // Without Hyprland there is nobody to refuse it. It is registered later.
+    if (m_hyprland->available()) {
+        if (const QString problem = bind(wanted); !problem.isEmpty()) {
+            // The one that worked until now goes on doing so.
+            bind(normalized(m_settings->shortcut()));
+            setProblem(problem);
+            return false;
+        }
+    }
     m_settings->setShortcut(wanted);
-    apply();
-    return m_problem.isEmpty();
+    setProblem({});
+    return true;
 }
 
 QString Shortcut::taken(const QString &keys) const {
@@ -134,18 +143,21 @@ QString Shortcut::taken(const QString &keys) const {
 
 void Shortcut::apply() {
     const QString keys = normalized(m_settings->shortcut());
-    if (keys.isEmpty() || !m_hyprland->available())
-        return;
+    if (!keys.isEmpty() && m_hyprland->available())
+        setProblem(bind(keys));
+}
+
+QString Shortcut::bind(const QString &keys) {
+    if (keys.isEmpty())
+        return {};
     m_hyprland->evaluate(removeAll);
-    if (const QString other = taken(keys); !other.isEmpty()) {
-        setProblem(tr("%1 is taken: %2").arg(keys, other));
-        return;
-    }
+    if (const QString other = taken(keys); !other.isEmpty())
+        return tr("%1 is taken: %2").arg(keys, other);
     QString error;
     // Transparent, or letting go of Super before the letter would lose the "up".
     const QString bind = "hl.bind(" + Hyprland::quoted(keys) + ", hl.dsp.event(\"omargo:%1\"), { description = \"Omargo\"%2 })";
     const bool done = m_hyprland->evaluate("omargo_shortcut = { " + bind.arg("down", "") + ", " + bind.arg("up", ", release = true, transparent = true") + " }", &error);
-    setProblem(done ? QString() : tr("Hyprland doesn't accept %1: %2").arg(keys, error));
+    return done ? QString() : tr("Hyprland doesn't accept %1: %2").arg(keys, error);
 }
 
 void Shortcut::setProblem(const QString &problem) {

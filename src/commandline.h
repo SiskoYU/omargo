@@ -22,6 +22,9 @@ public:
 
     // Stands in a line for a key whose effect can't be followed.
     static constexpr char16_t unknown = 0xFFFD;
+    // Only ever right behind that: what is there came from the history onto an
+    // empty line, so the cursor is at its end.
+    static constexpr char16_t recalled = 0xFFFC;
     // A file that a shell or the desktop runs by itself, by its path or its name
     // in a title, and one that holds keys, passwords or a history.
     static bool runsByItself(const QString &path);

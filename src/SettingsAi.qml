@@ -1,14 +1,62 @@
 import QtQuick
 import QtQuick.Layouts
 
+// The AIs in three groups, by who runs them and who gets paid. One of them is
+// shown, the one in use to begin with, and looking at another chooses nothing.
 SettingsPage {
     id: page
 
-    // The card that is open: the one in use, to begin with.
-    property string opened: providers.current.id || ""
+    // What the program knows, asked for once and not by every part of the page.
+    readonly property var all: providers.list
+    readonly property string current: providers.current.id || ""
+    // The one that is shown.
+    property string opened: current || firstOf("local")
 
-    title: qsTr("AI")
-    about: qsTr("Omargo works with the AI you pick here. You can change it whenever you like.")
+    readonly property var groups: [
+        { value: "local", sign: "monitor", text: qsTr("On this PC"), about: qsTr("Nothing leaves your PC, unless the server is elsewhere. It takes a good graphics card.") },
+        { value: "subscription", sign: "person", text: qsTr("Subscription"), about: qsTr("Uses the plan you already pay for.") },
+        { value: "key", sign: "key", text: qsTr("API key"), about: qsTr("Uses a key of your own. You pay the company for what you use.") }
+    ]
+    readonly property string group: kindOf(opened)
+    // Strings only change when they differ, so the parts made for them, and what
+    // is being typed in those, outlive every change of the list.
+    readonly property string kinds: groups.map(one => one.value).filter(kind => all.some(ai => ai.kind === kind)).join(" ")
+    readonly property string everybody: all.map(ai => ai.id).join(" ")
+    // Which one was looked at last in each group, and the tab of the one shown.
+    property var last: ({})
+    property Item tab: null
+
+    title: qsTr("AI model")
+    about: low ? "" : qsTr("Omargo works with the AI you pick here. You can change it whenever you like.")
+
+    end: [
+        StandingSign {
+            name: inUse.connected && inUse.agreed ? "dot" : inUse.sign
+        },
+        Words {
+            objectName: "current"
+            Layout.maximumWidth: page.across * 0.55
+            text: inUse.sentence
+            color: Look.quiet
+            font.pixelSize: page.helpSize
+        }
+    ]
+
+    function kindOf(ai: string): string {
+        const found = all.find(one => one.id === ai);
+        return found ? found.kind : "local";
+    }
+
+    function firstOf(kind: string): string {
+        const those = all.filter(ai => ai.kind === kind);
+        const found = those.find(ai => ai.id === current) || those.find(ai => ai.state === "ready") || those[0];
+        return found ? found.id : "";
+    }
+
+    function look(ai: string) {
+        last[kindOf(ai)] = ai;
+        opened = ai;
+    }
 
     Component.onCompleted: {
         // From here on it is what the user opens.
@@ -16,48 +64,101 @@ SettingsPage {
         providers.refresh();
     }
 
+    ProviderStanding {
+        id: inUse
+        all: page.all
+        current: page.current
+        ai: page.current
+    }
+
+    Choice {
+        objectName: "groups"
+        Layout.fillWidth: true
+        Layout.columnSpan: page.columns
+        Layout.topMargin: page.low ? 8 : page.gap - 4
+        look: "joined"
+        label: qsTr("Where the AI comes from")
+        options: page.groups.filter(one => page.kinds.split(" ").includes(one.value))
+        value: page.group
+        onPicked: kind => page.look(page.last[kind] || page.firstOf(kind))
+    }
+
     Repeater {
-        model: [
-            { kind: "local", title: qsTr("On this PC"), about: qsTr("Nothing leaves your PC, unless the server is elsewhere. It takes a good graphics card.") },
-            { kind: "subscription", title: qsTr("Your subscription"), about: qsTr("Uses the plan you already pay for.") },
-            { kind: "key", title: qsTr("Your own key"), about: qsTr("You pay the company for what you use.") }
-        ]
+        model: page.groups
 
         ColumnLayout {
             id: group
             required property var modelData
-            // A string only changes when it differs, so the cards, and what is
-            // being typed in them, outlive every change of the list.
-            readonly property string members: providers.list.filter(ai => ai.kind === modelData.kind).map(ai => ai.id).join(" ")
+            readonly property string members: page.all.filter(ai => ai.kind === modelData.value).map(ai => ai.id).join(" ")
 
+            objectName: "group-" + modelData.value
             Layout.fillWidth: true
-            visible: members !== ""
-            spacing: 8
+            Layout.columnSpan: page.columns
+            visible: page.group === modelData.value
+            spacing: 0
 
             Words {
                 Layout.fillWidth: true
-                text: group.modelData.title
-                font.weight: Font.Medium
-            }
-            Words {
-                Layout.fillWidth: true
-                Layout.topMargin: -5
-                Layout.bottomMargin: 4
+                Layout.maximumWidth: page.line
+                Layout.topMargin: page.low ? 8 : 12
                 text: group.modelData.about
                 color: Look.quiet
-                font.pixelSize: 13
+                font.pixelSize: page.helpSize
             }
-            Repeater {
-                model: group.members === "" ? [] : group.members.split(" ")
-                ProviderCard {
-                    required property string modelData
-                    ai: modelData
-                    Layout.fillWidth: true
-                    open: page.opened === modelData
-                    onToggled: page.opened = open ? "" : modelData
-                    onGrown: page.reveal(this)
+            // As many beside each other as fit, and no single one left over.
+            GridLayout {
+                id: tabs
+                readonly property int count: names.count
+                readonly property real widest: Array.from(children).reduce((most, one) => Math.max(most, one.needed || 0), 0)
+                readonly property int fit: Math.max(1, Math.min(count, Math.floor(page.across / Math.max(1, widest))))
+
+                Layout.fillWidth: true
+                Layout.maximumWidth: columns * 270
+                Layout.topMargin: page.low ? 8 : 14
+                columns: Math.max(1, Math.ceil(count / Math.max(1, Math.ceil(count / fit))))
+                columnSpacing: 0
+                rowSpacing: 0
+                uniformCellWidths: true
+
+                Repeater {
+                    id: names
+                    model: group.members === "" ? [] : group.members.split(" ")
+
+                    ProviderTab {
+                        required property string modelData
+                        objectName: "header-" + modelData
+                        Layout.fillWidth: true
+                        stands: ProviderStanding { all: page.all; current: page.current; ai: modelData }
+                        open: page.opened === modelData
+                        onOpenChanged: if (open) page.tab = this
+                        Component.onCompleted: if (open) page.tab = this
+                        onClicked: page.look(modelData)
+                    }
                 }
             }
+            // On under the rest of the width.
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: -1
+                Layout.preferredHeight: 1
+                color: Look.line
+                z: -1
+            }
+        }
+    }
+
+    Repeater {
+        model: page.everybody === "" ? [] : page.everybody.split(" ")
+
+        ProviderCard {
+            required property string modelData
+            Layout.fillWidth: true
+            Layout.columnSpan: page.columns
+            Layout.topMargin: page.low ? 10 : 14
+            stands: ProviderStanding { all: page.all; current: page.current; ai: modelData }
+            open: page.opened === modelData
+            onLetGo: page.tab.forceActiveFocus(Qt.TabFocusReason)
+            onGrown: newest => page.reveal(newest)
         }
     }
 }

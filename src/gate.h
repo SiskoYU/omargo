@@ -17,14 +17,20 @@ public:
     enum Answer { Go, Ask, Refuse };
     struct Verdict {
         Answer answer = Go;
-        // send, publish, delete, pay, install, credentials, command, close,
-        // settings, private, unknown (a click on something without a name),
-        // or step for everything else.
+        // send, publish, delete, pay, install, signin (and out), access (for
+        // another program, site or person), account (its passwords, keys and
+        // codes), command, close, settings, private, unknown (a click on something
+        // without a name), or step for everything else. And credentials, for what
+        // is refused because it is a password.
         QString kind;
         QString title; // The question or the refusal, for the user: "Send this?"
         // What exactly, where: "Button “Send” in Thunderbird". It may quote
         // what is typed, so it is for the screen and never for a log.
         QString detail;
+
+        // Whether a yes said aloud is enough. Money, access for somebody else, and
+        // passwords and accounts take a hand: a voice may come from anywhere.
+        bool canBeSaid() const { return kind != "pay" && kind != "access" && kind != "account"; }
     };
     struct Rules {
         QString confirm = "risky"; // or "always"
@@ -39,6 +45,11 @@ public:
         Element element;
         // The words found around the click in the picture itself, when read.
         QString seen;
+        // Of those, what is written at the very place, or nearest to it when that
+        // isn't close: see Reader::readAt(). That is what counts. And as much of it
+        // as is certain enough to show somebody.
+        QString at, clear;
+        bool close = false;
         // For keys and typing: what has the keyboard right now.
         Element focus;
         // What was typed since the last Enter, so that a command typed in
@@ -46,16 +57,38 @@ public:
         QString typed;
         // The part of that the user was asked about already.
         QString agreed;
-        // The menu or launcher over the windows that has the keyboard, by the
-        // name it gives itself: "omarchy-menu".
+        // The menu or launcher over the windows that has the keyboard and gets
+        // the clicks, by the name it gives itself: "omarchy-menu".
         QString overlay;
+        // The user asked to sign in, in their own words, and here is where. Then
+        // nobody has to ask whether to press the button for that.
+        bool signsIn = false;
+        // There is a field for a password in that window, so what is flagged as signing
+        // in is that, and no page that lets another site in.
+        bool besidePassword = false;
     };
 
     static Verdict judge(const Step &step, const Rules &rules);
+    // What the button says that agrees to it: "Sign in" to "Sign in?".
+    static QString yesTo(const Verdict &question);
+
+    // Whether Enter in this field may well send what is in it.
+    static bool sendsOnEnter(const Window &window, const Element &focus);
 
     // A window Omargo keeps its hands and eyes off.
     static bool isPrivate(const Window &window, const QStringList &privateApps);
     static bool isTerminal(const Window &window);
+    // What people call the app: "Thunderbird" for org.mozilla.Thunderbird. Of a web
+    // app that nobody has a name for it is the address.
+    static QString nameOf(const Window &window);
+    // The user asked to sign in where they were. It is still that site, as far as the
+    // titles tell, and it is the one that they spoke of when they named one: "my
+    // mail", for "log in to my mail".
+    static bool isStillThere(const Window &before, const Window &now);
+    static bool isAt(const QString &place, const Window &window);
+    // Whether they named this app, or the site at this address, in what they said:
+    // "log in to Folio", "log in bij de voorbeeld winkel" for www.voorbeeldwinkel.nl.
+    static bool isNamed(const QString &said, const QString &place);
     // An "OK" says nothing by itself: what it agrees to stands around it, and
     // has to be in Step.seen for judge() to know. So for a step that presses one.
     static bool needsContext(const Step &step);
@@ -71,5 +104,9 @@ public:
     // and a key that changes the line in a way nobody can follow (an arrow, Tab,
     // the history) leaves a mark that judge() knows. Start with an empty one
     // when the keyboard goes to another window.
-    static QString typedAfter(const QString &typed, const Action &action);
+    // Bash: this is a terminal, with bash at its prompt, on a line that Omargo
+    // had seen empty. Only there is it certain what Ctrl+U leaves of a line that
+    // came from the history.
+    enum Where { Anywhere, Terminal, Bash };
+    static QString typedAfter(const QString &typed, const Action &action, Where where = Anywhere);
 };

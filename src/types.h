@@ -10,6 +10,8 @@
 #include <QString>
 #include <QStringList>
 
+#include "coordinates.h"
+
 // Every position in Omargo is in the compositor's global logical layout: a
 // monitor's own position plus its size after rotation and scale. Pictures are
 // the one exception, and Observation::toDesktop() is the one way out of them.
@@ -23,6 +25,9 @@ struct Monitor {
     // The workspaces on show: the ordinary one, and a scratchpad over it.
     QString workspace;
     QString specialWorkspace;
+    // On Omarchy every monitor has workspaces 1 to 10 of its own, and Hyprland
+    // numbers them on: those of block 1 are its 11 to 20. Below 0 is not known.
+    int block = -1;
 };
 
 struct Window {
@@ -33,6 +38,8 @@ struct Window {
 
     QString appClass;
     QString title;
+    // What the launcher calls the app, once somebody looked that up.
+    QString appName = {};
     QRect geometry;
     QString workspace;
     int monitor = -1;
@@ -71,11 +78,23 @@ struct Element {
     bool editable = false;
     bool password = false;
     bool checked = false;
+    bool namedByValue = false; // It is called what is in it, as a dropdown of Qt is.
+    QStringList choices; // What a dropdown has to pick from, when it says so.
+    bool lastOnShow = false; // Of a list that has more rows below this one.
     // Where to ask about it again.
     QString bus;
     QString path;
 
     bool isValid() const { return id > 0; }
+    // What is written or picked in it. A value that is the name as well is only kept as that,
+    // unless it was read to its end.
+    QString contents() const { return namedByValue && value.isEmpty() ? name : value; }
+    // All cells of a spreadsheet together: the keyboard stays in it.
+    bool isSheet() const { return role == "spreadsheet"; }
+    bool canBePressed() const {
+        return role == "button" || role == "toggle button" || role == "link" || role == "checkbox" || role == "radio button" || role == "switch"
+            || role == "tab" || role == "menu item";
+    }
 };
 
 // One look at the desktop: a picture, the part of the desktop it shows, and
@@ -93,18 +112,40 @@ struct Observation {
     QList<Element> elements;
     // Nothing was left out of that list for want of time or room.
     bool complete = false;
+    // Which of the two it was, when something was.
+    bool tooSlow = false, tooMany = false;
+    // The menu or panel of the desktop that lay over the windows, by the name it
+    // gives itself. The elements are of the window under it.
+    QString overlay;
+    // What a web page has above and below the part that shows. Their numbers go
+    // on from those of the elements, and their boxes are where they would be,
+    // outside the window: nothing can be pressed there before it is brought into view.
+    QList<Element> beyond;
+    bool moreBeyond = false; // And that isn't all of it.
     // The accessibility bus is down, which the user can have repaired.
     bool accessibilityBroken = false;
     // Whether anything looks different from the time before.
     bool changed = true;
+    // Omargo's own arrow, which is in the picture.
+    QRect arrow;
     QDateTime taken;
+    // How the model is told about places in this picture, and answers with them.
+    Units units = Units::Pixels;
 
     bool isValid() const { return !image.isNull() && !region.isEmpty(); }
+    // The middle of a pixel of the picture.
     QPointF toDesktop(const QPointF &pixel) const {
         if (!isValid())
             return {};
         return QPointF(region.x() + (pixel.x() + 0.5) * region.width() / image.width(),
                        region.y() + (pixel.y() + 0.5) * region.height() / image.height());
+    }
+    // An area of the picture, from edge to edge.
+    QRectF toDesktop(const QRectF &pixels) const {
+        if (!isValid())
+            return {};
+        const qreal sx = qreal(region.width()) / image.width(), sy = qreal(region.height()) / image.height();
+        return {region.x() + pixels.x() * sx, region.y() + pixels.y() * sy, pixels.width() * sx, pixels.height() * sy};
     }
     QRect toPicture(const QRect &desktop) const {
         if (!isValid())
@@ -119,11 +160,25 @@ struct Observation {
                 return &candidate;
         return nullptr;
     }
+    const Element *elementOutOfView(int id) const {
+        for (const Element &candidate : beyond)
+            if (candidate.id == id)
+                return &candidate;
+        return nullptr;
+    }
+    // Either of them.
+    const Element *known(int id) const {
+        const Element *here = element(id);
+        return here ? here : elementOutOfView(id);
+    }
 };
 
 // One thing to do, as the model or an instant command asked for it.
 struct Action {
-    enum Type { Invalid, Click, DoubleClick, RightClick, MiddleClick, Hover, Drag, Scroll, Type_, Key, Open, Focus, CloseWindow, MoveWindow, Shortcut, Wait };
+    enum Type { Invalid, Click, DoubleClick, RightClick, MiddleClick, Hover, Drag, Scroll, Type_, Key, Open, Focus, CloseWindow, MoveWindow, Shortcut, Wait,
+                // What a form is filled in with: the keyboard to a field, a choice from a
+                // dropdown by its name, and reading back what all the fields hold.
+                Enter, Choose, Verify };
 
     Type type = Invalid;
     int element = 0; // Preferred over a position when there is one.
@@ -131,6 +186,7 @@ struct Action {
     bool hasPosition = false;
     QPointF end; // Where a drag lets go.
     QString target; // The model's own words for what is there: "Send button".
+    int field = 0; // The control that a text is for, also when a click before it has already gone there.
     QString text; // What to type, the app, file or address to open, or where a window goes.
     QStringList keys; // As Input::parseCombination() gives them, or those of a Binds::Bind.
     int amount = 0; // Wheel notches down (or right when horizontal), or milliseconds to wait.
@@ -139,6 +195,17 @@ struct Action {
     // What the model says this does to the world: "", "send", "publish",
     // "delete", "pay", "install", "credentials", "settings", "other".
     QString risk;
+    // Type_: new lines in the middle go in with Shift, which sends nothing.
+    bool softLines = false;
+    // One of the things a step that fills in a form is made of. The model wrote
+    // one step, so it hears of one.
+    bool filling = false;
+    // Verify: what each field has to hold by then, by its number.
+    QList<QPair<int, QString>> expected;
+    QStringList words; // Wait: goes on at the first of these that comes up,
+    QStringList gone; // or when none of these is there any more.
+    // Click: on what the wait before it was for, which has no number yet.
+    bool awaited = false;
 
     bool usesPointer() const {
         return type == Click || type == DoubleClick || type == RightClick || type == MiddleClick || type == Hover

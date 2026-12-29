@@ -6,6 +6,7 @@
 #include <QImageWriter>
 #include <QPainter>
 #include <QSet>
+#include <QtEndian>
 
 #include <algorithm>
 #include <cstring>
@@ -20,21 +21,55 @@ namespace {
 
 constexpr int tile = 32;
 
-// How many squares of the screen look different, leaving out the ones in ignore.
-// Comparing every other line in full takes a few milliseconds, and sees a
-// checkbox that a scaled-down picture would lose.
-int changedTiles(const QImage &one, const QImage &other, const QList<QRect> &ignore) {
-    if (one.size() != other.size() || one.format() != other.format() || one.depth() != 32)
-        return one.width() * one.height() / (tile * tile) + 1;
+// What is kept of a picture to see later what is different: one number for each square
+// of it. Every other line goes into that in full, which takes a millisecond or two and
+// sees a checkbox that a scaled-down picture would lose. It is a five hundredth of the
+// picture, and shows nobody anything.
+struct Squares {
+    QSize size;
+    QImage::Format format = QImage::Format_Invalid;
+    QList<quint64> sums;
+
+    Squares() = default;
+    explicit Squares(const QImage &picture) : size(picture.size()), format(picture.format()) {
+        if (picture.depth() != 32)
+            return;
+        const int across = (size.width() + tile - 1) / tile;
+        sums.fill(1, qsizetype(across) * ((size.height() + tile - 1) / tile));
+        for (int y = 0; y < size.height(); y += 2) {
+            const uchar *line = picture.constScanLine(y);
+            quint64 *sum = sums.data() + qsizetype(across) * (y / tile);
+            for (int left = 0; left < size.width(); left += tile, ++sum) {
+                const int right = qMin(left + tile, size.width());
+                // Neither step loses anything, so one pixel that is different always shows.
+                const auto add = [sum](quint64 pixels) {
+                    *sum = (*sum ^ pixels) * 0x9E3779B97F4A7C15u;
+                    *sum ^= *sum >> 32;
+                };
+                for (int x = left; x + 1 < right; x += 2)
+                    add(qFromUnaligned<quint64>(line + x * 4));
+                if ((right - left) % 2)
+                    add(qFromUnaligned<quint32>(line + right * 4 - 4));
+            }
+        }
+    }
+};
+
+// How many squares of the screen look different, leaving out the ones in ignore
+// and, when within is given, all outside it.
+int changedTiles(const Squares &one, const Squares &other, const QList<QRect> &ignore, const QRect &within = {}) {
+    if (one.size != other.size || one.format != other.format || one.sums.isEmpty())
+        return one.size.width() * one.size.height() / (tile * tile) + 1;
     int changed = 0;
-    for (int top = 0; top < one.height(); top += tile) {
-        for (int left = 0; left < one.width(); left += tile) {
-            const QRect square = QRect(left, top, tile, tile) & one.rect();
-            const auto touches = [&square](const QRect &box) { return box.intersects(square); };
-            bool same = true;
-            for (int y = square.top(); same && y <= square.bottom(); y += 2)
-                same = memcmp(one.constScanLine(y) + left * 4, other.constScanLine(y) + left * 4, size_t(square.width()) * 4) == 0;
-            if (!same && std::none_of(ignore.cbegin(), ignore.cend(), touches))
+    qsizetype next = 0;
+    for (int top = 0; top < one.size.height(); top += tile) {
+        for (int left = 0; left < one.size.width(); left += tile, ++next) {
+            if (one.sums[next] == other.sums[next])
+                continue;
+            const QRect square = QRect(left, top, tile, tile) & QRect({}, one.size);
+            if (!within.isEmpty() && !within.intersects(square))
+                continue;
+            if (std::none_of(ignore.cbegin(), ignore.cend(), [&square](const QRect &box) { return box.intersects(square); }))
                 ++changed;
         }
     }
@@ -68,6 +103,9 @@ QRect around(const QPoint &point, const QSize &size) {
 }
 
 } // namespace
+
+// The buttons of a dialog are at the bottom of it.
+QRect Eyes::closeTo(const QPoint &point) { return {point - QPoint(dialogSize.width() / 2, dialogSize.height() - 60), dialogSize}; }
 
 qreal Eyes::difference(const QImage &one, const QImage &other) {
     if (one.size() != other.size() || one.isNull())
@@ -155,10 +193,17 @@ struct Eyes::Camera : QObject {
 
     const Hyprland *hyprland;
     Capture capture;
-    // The last picture of each monitor, as it came.
-    QHash<QString, QImage> before;
-    // Whose windows nobody may see, as the last request had it.
+    // Of the last picture of each monitor and window, as it came.
+    QHash<QString, Squares> before;
+    // And where Omargo's own pointer was in it.
+    QHash<QString, QRect> ownBefore;
+    // What may be seen, as the last request had it: whose windows nobody may, and
+    // whether there was more than the window in front.
     QStringList privateApps;
+    QString view;
+    // Set from the other thread when Omargo quits. Whoever still wants a picture then
+    // doesn't get it, however long Hyprland takes over its answers.
+    std::atomic<bool> ending{false};
 
     struct Shot {
         QImage full, image;
@@ -169,15 +214,15 @@ struct Eyes::Camera : QObject {
 
     // Waits for the effect of a step: first for anything to change, and then
     // for it to stop changing, so that a menu that slides open is seen open.
-    void settle(const Monitor &monitor, const QList<QRect> &cover, const std::function<bool()> &hurry) {
-        const QList<QRect> ignore = inPicture(cover, monitor);
+    void settle(const Monitor &monitor, const Request &request, const std::function<bool()> &hurry) {
+        const QList<QRect> ignore = inPicture(notNews(request, monitor), monitor);
         QElapsedTimer clock;
         clock.start();
-        QImage last = capture.monitor(monitor.name);
+        Squares last(capture.monitor(monitor.name));
         bool moved = changedTiles(last, before.value(monitor.name), ignore) > 0;
-        while (!last.isNull() && !hurry()) {
+        while (!last.sums.isEmpty() && !hurry()) {
             QThread::msleep(40);
-            const QImage next = capture.monitor(monitor.name);
+            const Squares next(capture.monitor(monitor.name));
             // A blinking caret or a clock is no reason to wait.
             const int changed = changedTiles(next, last, ignore);
             last = next;
@@ -188,6 +233,11 @@ struct Eyes::Camera : QObject {
         }
     }
 
+    // What Omargo itself draws there, now and in the picture before.
+    QList<QRect> notNews(const Request &request, const Monitor &monitor) const {
+        return request.cover + QList<QRect>{request.own, ownBefore.value(monitor.name), request.steps};
+    }
+
     static QList<QRect> inPicture(const QList<QRect> &boxes, const Monitor &monitor) {
         QList<QRect> found;
         for (const QRect &box : boxes)
@@ -196,8 +246,23 @@ struct Eyes::Camera : QObject {
         return found;
     }
 
-    Shot take(const Request &request, const Monitor &monitor, const Window &window, const QList<Window> &windows, const QRect &region) {
+    // Nothing stays of what is gone, of what nobody may see, and of what was seen when
+    // something else was allowed.
+    void forget(const Request &request, const QList<Monitor> &monitors, const QList<Window> &windows) {
+        if (privateApps != request.privateApps || view != request.view)
+            before.clear();
         privateApps = request.privateApps;
+        view = request.view;
+        QSet<QString> there;
+        for (const Monitor &monitor : monitors)
+            there << monitor.name;
+        for (const Window &window : windows)
+            if (!Gate::isPrivate(window, privateApps))
+                there << window.stableId;
+        before.removeIf([&there](QHash<QString, Squares>::iterator one) { return !there.contains(one.key()); });
+    }
+
+    Shot take(const Request &request, const Monitor &monitor, const Window &window, const QList<Window> &windows, const QRect &region) {
         const bool only = request.view == "window" && window.isValid();
         const QRect whole = only ? window.geometry : monitor.geometry;
         Shot shot;
@@ -227,17 +292,19 @@ struct Eyes::Camera : QObject {
             if (only || (samePlaces(there, privateOnes(now = hyprland->windows(hyprland->monitors(), &known), request.privateApps)) && known && covered))
                 break;
             gone = hidden;
-            if (attempt == 5) {
+            if (attempt == 5 || ending) {
                 shot.full = {};
                 shot.error = covered ? Eyes::tr("A private window kept moving, so Omargo didn't look.")
                                      : Eyes::tr("Hyprland wouldn't leave a private window out of the picture, so Omargo didn't look.");
                 return shot;
             }
         }
-        shot.changed = changedTiles(shot.full, before.value(only ? window.stableId : monitor.name), only ? QList<QRect>() : inPicture(request.cover, monitor)) > 0;
-        if (before.size() > 8)
-            before.clear();
-        before.insert(only ? window.stableId : monitor.name, shot.full);
+        const QRect within = only || !request.within.intersects(monitor.geometry) ? QRect() : pixels(request.within, monitor.geometry, shot.full.size());
+        const Squares squares(shot.full);
+        shot.changed = changedTiles(squares, before.value(only ? window.stableId : monitor.name), only ? QList<QRect>() : inPicture(notNews(request, monitor), monitor), within) > 0;
+        before.insert(only ? window.stableId : monitor.name, squares);
+        if (!only)
+            ownBefore.insert(monitor.name, request.own);
         shot.full = shot.full.convertToFormat(QImage::Format_RGB32);
         if (!only) {
             uncover(&shot.full, whole, request.cover, now);
@@ -263,9 +330,10 @@ struct Eyes::Camera : QObject {
             return;
         uncover(&now, monitor.geometry, cover, windows);
         mask(&now, monitor.geometry, seen.windows, privateApps);
-        inspection->crop = now.copy(pixels(around(point, cropSize), monitor.geometry, now.size()));
-        // The buttons of a dialog are at the bottom of it.
-        QRect dialog = QRect(point - QPoint(dialogSize.width() / 2, dialogSize.height() - 60), dialogSize) & monitor.geometry;
+        const QRect near = pixels(around(point, cropSize), monitor.geometry, now.size());
+        inspection->crop = now.copy(near);
+        inspection->at = pixels({point, QSize(1, 1)}, monitor.geometry, now.size()).center() - near.topLeft();
+        QRect dialog = closeTo(point) & monitor.geometry;
         if (!window.isEmpty())
             dialog &= window;
         inspection->dialog = now.copy(pixels(dialog, monitor.geometry, now.size()));
@@ -280,10 +348,18 @@ struct Eyes::Camera : QObject {
         // look different, so the best of the places around it counts.
         const QRect old = pixels(patch, seen.region, seen.full.size()), current = pixels(patch, monitor.geometry, now.size());
         const QSize size = old.size().boundedTo(current.size()) - QSize(2, 2);
-        const QImage then = seen.full.copy({old.topLeft() + QPoint(1, 1), size});
+        QImage then = seen.full.copy({old.topLeft() + QPoint(1, 1), size});
         // Generous: a button that lights up under the pointer is the same button.
+        qreal most = 26;
+        // Nor does it look different for having had Omargo's arrow over it then. That
+        // part says nothing, and the rest has to be as alike as ever.
+        if (const QRect arrow = pixels(seen.arrow, seen.region, seen.full.size()).translated(-old.topLeft() - QPoint(1, 1)) & then.rect(); !arrow.isEmpty()) {
+            QPainter(&then).fillRect(arrow, Qt::black);
+            QPainter(&now).fillRect(pixels(seen.arrow, monitor.geometry, now.size()), Qt::black);
+            most *= 1 - qreal(arrow.width()) * arrow.height() / (qreal(size.width()) * size.height());
+        }
         for (int shift = 0; shift < 9 && !inspection->same; ++shift)
-            inspection->same = difference(then, now.copy({current.topLeft() + QPoint(shift % 3, shift / 3), size})) < 26;
+            inspection->same = difference(then, now.copy({current.topLeft() + QPoint(shift % 3, shift / 3), size})) < most;
     }
 
     // Where the panel is, what is behind it is painted over it: a plain colour
@@ -325,6 +401,7 @@ struct Eyes::Camera : QObject {
 
 struct Eyes::Tree : QObject {
     Accessibility accessibility;
+    QString silent; // The window that said nothing, however long it got.
 };
 
 Eyes::Eyes(Hyprland *hyprland, QObject *parent) : QObject(parent), m_hyprland(hyprland), m_camera(new Camera(hyprland)), m_tree(new Tree) {
@@ -343,11 +420,31 @@ Eyes::Eyes(Hyprland *hyprland, QObject *parent) : QObject(parent), m_hyprland(hy
 
 Eyes::~Eyes() {
     cancel();
+    m_camera->ending = true;
+    m_camera->capture.stop();
     for (QThread *thread : {&m_cameraThread, &m_treeThread}) {
         thread->quit();
         thread->wait();
     }
 }
+
+namespace {
+
+Window inFront(const QList<Window> &windows) {
+    const auto front = std::find_if(windows.cbegin(), windows.cend(), [](const Window &window) { return window.onScreen; });
+    return front == windows.cend() ? Window() : *front;
+}
+
+// The one that was asked for, or else the one with the window in front.
+Monitor chosenOf(const QList<Monitor> &monitors, const QString &name, const Window &front) {
+    Monitor chosen;
+    for (const Monitor &monitor : monitors)
+        if (name.isEmpty() ? (front.isValid() ? monitor.id == front.monitor : monitor.focused) : monitor.name == name)
+            chosen = monitor;
+    return chosen;
+}
+
+} // namespace
 
 void Eyes::look(const Request &request, std::function<void(const Observation &, const QString &)> done) {
     const int generation = ++m_generation;
@@ -356,15 +453,14 @@ void Eyes::look(const Request &request, std::function<void(const Observation &, 
         return;
     }
     const QList<Monitor> monitors = m_hyprland->monitors();
-    const auto watched = std::find_if(monitors.cbegin(), monitors.cend(), [&](const Monitor &monitor) {
-        return request.monitor.isEmpty() ? monitor.focused : monitor.name == request.monitor;
-    });
-    if (watched == monitors.cend()) {
+    // The same one that the picture is going to be of.
+    const Monitor watched = chosenOf(monitors, request.monitor, request.monitor.isEmpty() ? inFront(m_hyprland->windows(monitors)) : Window());
+    if (watched.name.isEmpty()) {
         lookNow(request, std::move(done));
         return;
     }
-    QMetaObject::invokeMethod(m_camera, [this, request, generation, monitor = *watched, done = std::move(done)] {
-        m_camera->settle(monitor, request.cover, [this, generation] { return m_generation != generation; });
+    QMetaObject::invokeMethod(m_camera, [this, request, generation, monitor = watched, done = std::move(done)] {
+        m_camera->settle(monitor, request, [this, generation] { return m_generation != generation; });
         // The step may have opened a window, so which ones there are is asked
         // only now.
         QMetaObject::invokeMethod(this, [this, request, done] { lookNow(request, done); });
@@ -376,22 +472,13 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
     seen->monitors = m_hyprland->monitors();
     bool known = false;
     seen->windows = m_hyprland->windows(seen->monitors, &known);
+    seen->overlay = m_hyprland->overlay();
+    seen->arrow = request.arrow;
     seen->taken = QDateTime::currentDateTimeUtc();
+    m_privateApps = request.privateApps;
 
-    Monitor monitor;
-    for (const Window &window : std::as_const(seen->windows)) {
-        if (window.onScreen) {
-            seen->window = window;
-            break;
-        }
-    }
-    for (const Monitor &candidate : std::as_const(seen->monitors)) {
-        const bool wanted = request.monitor.isEmpty()
-            ? (seen->window.isValid() ? candidate.id == seen->window.monitor : candidate.focused)
-            : candidate.name == request.monitor;
-        if (wanted)
-            monitor = candidate;
-    }
+    seen->window = inFront(seen->windows);
+    const Monitor monitor = chosenOf(seen->monitors, request.monitor, seen->window);
     // Another monitor than the one with the window in front: what is in front there.
     if (seen->window.isValid() && seen->window.monitor != monitor.id) {
         seen->window = {};
@@ -437,6 +524,7 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
 
     QMetaObject::invokeMethod(m_camera, [this, request, monitor, seen, halves, finish, window = seen->window, windows = seen->windows,
                                          region = seen->region] {
+        m_camera->forget(request, seen->monitors, windows);
         const Camera::Shot shot = m_camera->take(request, monitor, window, windows, region);
         QMetaObject::invokeMethod(this, [shot, request, seen, halves, finish] {
             seen->full = shot.full;
@@ -452,11 +540,21 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
         finish();
         return;
     }
-    QMetaObject::invokeMethod(m_tree, [this, seen, finish, window = seen->window] {
-        const Accessibility::Result result = m_tree->accessibility.read(window);
+    QMetaObject::invokeMethod(m_tree, [this, seen, finish, window = seen->window, further = request.further] {
+        Accessibility::Result result = m_tree->accessibility.read(window, 250, 160, further);
+        // An app that has just started is slow the first time, and waiting for its
+        // list is quicker than doing without. One that stays silent has had its chance.
+        if (result.elements.isEmpty() && !result.note.isEmpty() && !result.broken && m_tree->silent != window.address) {
+            result = m_tree->accessibility.read(window, 1000, 160, further);
+            m_tree->silent = result.elements.isEmpty() ? window.address : QString();
+        }
         QMetaObject::invokeMethod(this, [seen, finish, result] {
             seen->elements = result.elements;
+            seen->beyond = result.beyond;
+            seen->moreBeyond = result.moreBeyond;
             seen->complete = result.complete;
+            seen->tooSlow = result.slow;
+            seen->tooMany = result.many;
             seen->accessibilityBroken = result.broken;
             finish();
         });
@@ -482,26 +580,63 @@ void Eyes::inspect(const Observation &seen, const QPoint &point, const Element &
             inspection->same = false;
         QMetaObject::invokeMethod(this, finish);
     });
-    if (!window.isValid()) {
+    // A menu of the desktop lies over those of the apps.
+    const Window front = !element.isValid() && seen.overlay.isEmpty() && !Gate::isPrivate(seen.window, m_privateApps) ? seen.window : Window();
+    if (!window.isValid() && !front.isValid()) {
         finish();
         return;
     }
-    QMetaObject::invokeMethod(m_tree, [this, point, element, window, inspection, finish] {
-        const Element found = element.isValid() ? m_tree->accessibility.refresh(element, window) : m_tree->accessibility.at(point, window);
-        QMetaObject::invokeMethod(this, [inspection, found, finish] {
+    QMetaObject::invokeMethod(m_tree, [this, point, element, window, front, inspection, finish] {
+        if (front.isValid())
+            inspection->menu = m_tree->accessibility.menuAt(point, front);
+        const Element found = element.isValid() ? m_tree->accessibility.refresh(element, window)
+            : window.isValid()                  ? m_tree->accessibility.at(point, window)
+                                                : Element();
+        const std::optional<QString> over = element.isValid() && found.isValid() ? m_tree->accessibility.over(found, window) : std::nullopt;
+        QMetaObject::invokeMethod(this, [inspection, found, over, finish] {
             inspection->element = found;
+            inspection->over = over;
             finish();
         });
     });
 }
 
-void Eyes::focused(const Window &window, std::function<void(const Element &)> done) {
-    QMetaObject::invokeMethod(m_tree, [this, window, done = std::move(done)] {
+void Eyes::focused(const Window &window, std::function<void(const Element &, bool)> done, bool patient) {
+    QMetaObject::invokeMethod(m_tree, [this, window, patient, done = std::move(done)] {
         Element found;
         // The one with the keyboard comes first, so one is enough.
-        for (const Element &element : m_tree->accessibility.read(window, 250, 1).elements)
+        const Accessibility::Result now = m_tree->accessibility.read(window, patient ? 1000 : 250, 1);
+        for (const Element &element : now.elements)
             if (element.focused)
                 found = element;
-        QMetaObject::invokeMethod(this, [found, done] { done(found); });
+        QMetaObject::invokeMethod(this, [found, slow = now.slow, done] { done(found, slow); });
+    });
+}
+
+void Eyes::bring(const Element &element, const Window &window, std::function<void(const Element &)> done) {
+    QMetaObject::invokeMethod(m_tree, [this, element, window, done = std::move(done)] {
+        const Element now = m_tree->accessibility.bring(element, window);
+        QMetaObject::invokeMethod(this, [now, done] { done(now); });
+    });
+}
+
+void Eyes::enter(const Element &element, const Window &window, std::function<void(const Element &)> done) {
+    QMetaObject::invokeMethod(m_tree, [this, element, window, done = std::move(done)] {
+        const Element now = m_tree->accessibility.enter(element, window);
+        QMetaObject::invokeMethod(this, [now, done] { done(now); });
+    });
+}
+
+void Eyes::again(const QList<Element> &elements, const Window &window, std::function<void(const QList<Element> &)> done) {
+    QMetaObject::invokeMethod(m_tree, [this, elements, window, done = std::move(done)] {
+        const QList<Element> now = m_tree->accessibility.again(elements, window);
+        QMetaObject::invokeMethod(this, [now, done] { done(now); });
+    });
+}
+
+void Eyes::names(const Window &window, std::function<void(const QList<Element> &, bool)> done) {
+    QMetaObject::invokeMethod(m_tree, [this, window, done = std::move(done)] {
+        const Accessibility::Result found = m_tree->accessibility.names(window);
+        QMetaObject::invokeMethod(this, [found, done] { done(found.elements, found.complete); });
     });
 }

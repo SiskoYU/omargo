@@ -8,16 +8,23 @@ T.Button {
 
     property string look: "plain"
     property string sign
-    readonly property color ink: look === "main" ? theme.accentForeground : look === "quiet" && !hovered ? Look.quiet : Look.text
+    // Only its sign, where there is no room for the words too. A screen reader still says them.
+    property bool wordless: false
+    // How wide it is with its words, whether they show or not.
+    readonly property real spelledOut: Math.ceil(words.implicitWidth + (sign !== "" ? 22 : 0)) + 28
+    // How wide its words may get. Some have a name in them that somebody else made up.
+    property real widest: Infinity
+    property color ink: look === "main" ? theme.accentForeground : look === "quiet" && !hovered ? Look.quiet : Look.text
 
-    implicitWidth: Math.ceil(contentItem.implicitWidth) + leftPadding + rightPadding
+    implicitWidth: wordless ? implicitHeight : Math.ceil(contentItem.implicitWidth) + leftPadding + rightPadding
     implicitHeight: Math.max(32, contentItem.implicitHeight + 12)
-    leftPadding: look === "quiet" ? 8 : 14
+    leftPadding: wordless ? (implicitHeight - 14) / 2 : look === "quiet" ? 8 : 14
     rightPadding: leftPadding
     hoverEnabled: true
     opacity: enabled ? 1 : 0.5
     font.pixelSize: Look.body
     font.weight: Font.Medium
+    Accessible.name: text
 
     // Qt presses a button on Space only.
     Keys.onPressed: event => {
@@ -51,7 +58,11 @@ T.Button {
             color: button.ink
         }
         Text {
+            id: words
             anchors.verticalCenter: parent.verticalCenter
+            visible: !button.wordless
+            width: implicitWidth > button.widest ? button.widest : undefined
+            elide: Text.ElideRight
             text: button.text
             font: button.font
             color: button.ink

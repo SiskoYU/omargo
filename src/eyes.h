@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <functional>
+#include <optional>
 
 #include "types.h"
 
@@ -30,20 +31,39 @@ public:
         // Omargo's own panel: what is behind it is shown instead.
         QList<QRect> cover;
         QStringList privateApps;
+        // Where Omargo's own pointer is drawn. That it is there now, or was at the
+        // time before, is no change.
+        QRect own;
+        // Omargo's own window with the steps. It changes with each of them, which
+        // says nothing about the app.
+        QRect steps;
+        // Of own, the arrow alone, without what a press draws around it.
+        QRect arrow;
+        // Only a change in here counts; empty is anywhere.
+        QRect within;
         // After a step: wait until the screen has stopped changing.
         bool settle = false;
+        // At most so much of what a web page has out of view as well, in words.
+        int further = 0;
     };
     // A close look at one spot, right before pressing there.
     struct Inspection {
-        // The surroundings, at full size, for reading what is on the button.
-        // Null when no picture could be taken.
+        // The surroundings, at full size, for reading what is on the button, and
+        // where in them the place itself is. Null when no picture could be taken.
         QImage crop;
+        QPoint at;
         // The same for a whole dialog around it, for what an "OK" is about. It
         // knows how sharp it is, by its device pixel ratio.
         QImage dialog;
         // Still looks like it did in the observation.
         bool same = true;
         Element element;
+        // What a click there would land on instead of the element, by its name.
+        std::optional<QString> over;
+        // Of a point that is no element's: what an open menu of the app in front
+        // has there, which can hang over other windows. Invalid when it can't be
+        // told what that is.
+        std::optional<Element> menu;
     };
 
     explicit Eyes(Hyprland *hyprland, QObject *parent = nullptr);
@@ -55,10 +75,22 @@ public:
     // element is the one that is meant, when the model named one.
     virtual void inspect(const Observation &seen, const QPoint &point, const Element &element, const Window &window,
                          const QList<QRect> &cover, std::function<void(const Inspection &)> done);
-    // What has the keyboard in window right now, when the tree says.
-    virtual void focused(const Window &window, std::function<void(const Element &)> done);
+    // What has the keyboard in window right now, when the tree says. Slow: the
+    // app hadn't answered by then, which isn't that it has nothing to say. With
+    // patience it gets a second for it.
+    virtual void focused(const Window &window, std::function<void(const Element &, bool slow)> done, bool patient = false);
+    // These three ask the app itself, and get an invalid element when that didn't
+    // go: to scroll to an element, to give it the keyboard, and what elements
+    // hold now, in the order they were asked for.
+    virtual void bring(const Element &element, const Window &window, std::function<void(const Element &)> done);
+    virtual void enter(const Element &element, const Window &window, std::function<void(const Element &)> done);
+    virtual void again(const QList<Element> &elements, const Window &window, std::function<void(const QList<Element> &)> done);
+    // What there is in window right now, by name alone and without a picture.
+    virtual void names(const Window &window, std::function<void(const QList<Element> &, bool complete)> done);
     void cancel() { ++m_generation; }
 
+    // All that a close look at a point takes in.
+    static QRect closeTo(const QPoint &point);
     // How different two pictures of the same size look, 0 to 255, at a glance.
     static qreal difference(const QImage &one, const QImage &other);
     // Blacks out the windows nobody may see, in a picture of region.
@@ -74,4 +106,6 @@ private:
     Camera *m_camera = nullptr;
     Tree *m_tree = nullptr;
     std::atomic<int> m_generation{0};
+    // As the last request had them.
+    QStringList m_privateApps;
 };

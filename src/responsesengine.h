@@ -27,6 +27,7 @@ public:
     ResponsesEngine(const Options &options, Token token, QObject *parent = nullptr, Refused refused = {});
 
     void reset() override;
+    bool goOnWith(const Choice &next) override;
 
 protected:
     QString service() const override { return m_options.plan ? "ChatGPT" : "OpenAI"; }

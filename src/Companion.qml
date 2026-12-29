@@ -1,19 +1,22 @@
 import QtQuick
 import QtQuick.Shapes
 
-// Omargo's own pointer. The colour is the accent, and the edge around it is
-// whichever of black and white the accent stands out from, so that it is seen
-// on any window.
+// Omargo's own pointer, in the place of the ordinary one while it is at work. It
+// is at its x and y with the very end of its tip, whatever its size. The colour is
+// the accent, and the edge around it is whichever of black and white the accent
+// stands out from, so that it is seen on any window.
 Item {
     id: companion
 
+    // As big as an ordinary pointer until then.
+    property bool grown: false
     property bool pressed: false
 
-    width: 26
-    height: 26
+    width: 36
+    height: 37
     transformOrigin: Item.TopLeft
-    scale: pressed ? 0.8 : 1
-    Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+    scale: !grown ? 0.5 : pressed ? 0.8 : 1
+    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
 
     Shape {
         anchors.fill: parent
@@ -21,17 +24,17 @@ Item {
 
         ShapePath {
             strokeColor: Qt.alpha(theme.accentForeground, 0.55)
-            strokeWidth: 5
+            strokeWidth: 8
             fillColor: "transparent"
             joinStyle: ShapePath.RoundJoin
-            PathSvg { path: "M3 3 L23 11.5 L13.6 14.6 L9.8 23.5 Z" }
+            PathSvg { path: "M1 1 L33 14.6 L18 19.6 L11.9 33.8 Z" }
         }
         ShapePath {
             strokeColor: theme.accent
-            strokeWidth: 2
+            strokeWidth: 3
             fillColor: theme.accent
             joinStyle: ShapePath.RoundJoin
-            PathSvg { path: "M3 3 L23 11.5 L13.6 14.6 L9.8 23.5 Z" }
+            PathSvg { path: "M1 1 L33 14.6 L18 19.6 L11.9 33.8 Z" }
         }
     }
 }

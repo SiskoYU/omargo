@@ -7,11 +7,14 @@ QtObject {
 
     readonly property Panel panel: Panel {
         onSettingsWanted: main.openSettings()
+        onSidebarWanted: main.openSidebar(false)
     }
+
+    readonly property UnseenMark unseenMark: UnseenMark {}
 
     readonly property Instantiator overlays: Instantiator {
         model: Application.screens
-        Overlay {}
+        Overlay { taken: main.panel.shownOn === modelData.name ? main.panel.taken : 0 }
     }
 
     // Made when it is asked for, and gone again once it is closed.
@@ -26,6 +29,51 @@ QtObject {
         function onClosing() { Qt.callLater(() => main.settingsLoader.active = main.settingsWindow?.visible ?? false); }
     }
 
+    // The same goes for the window with the steps of a task.
+    readonly property Loader sidebarLoader: Loader {
+        active: false
+        source: "TaskSidebar.qml"
+    }
+    readonly property var sidebar: sidebarLoader.item
+    readonly property Connections sidebarSays: Connections {
+        target: main.sidebar
+        function onClosing() { Qt.callLater(() => main.sidebarLoader.active = main.sidebar?.visible ?? false); }
+        function onReviewWanted() {
+            assistant.show();
+            // Also when the keyboard was there all along, on the other button.
+            main.panel.focusRight();
+        }
+    }
+    readonly property Connections sidebarSwitch: Connections {
+        target: settings
+        function onChanged() {
+            if (!settings.sidebar)
+                main.sidebar?.close();
+        }
+    }
+    readonly property Connections previews: Connections {
+        target: main.settingsWindow
+        ignoreUnknownSignals: true
+        function onPreviewWanted() { main.openSidebar(true); }
+        function onWelcomeWanted() { main.openWelcome(); }
+    }
+
+    // And for the introduction.
+    readonly property Loader welcomeLoader: Loader {
+        active: false
+        source: "Welcome.qml"
+    }
+    readonly property var welcome: welcomeLoader.item
+    readonly property Connections welcomeSays: Connections {
+        target: main.welcome
+        function onClosing() { Qt.callLater(() => main.welcomeLoader.active = main.welcome?.visible ?? false); }
+        function onSettingsWanted() {
+            main.openSettings();
+            // Open already it may be at another page than the one with the AIs.
+            main.settingsWindow.section = 0;
+        }
+    }
+
     readonly property Connections requests: Connections {
         target: assistant
         function onSettingsRequested() { main.openSettings(); }
@@ -35,7 +83,21 @@ QtObject {
         // Voices and the icon can come and go outside of Omargo.
         speaker.lookAgain();
         barIcon.refresh();
+        browsers.refresh();
         settingsLoader.active = true;
         settingsWindow.come();
+    }
+
+    function openWelcome() {
+        welcomeLoader.active = true;
+        welcome.come();
+    }
+
+    // With made-up steps for a look at it, or with those of the task.
+    function openSidebar(sample: bool) {
+        if (!settings.sidebar)
+            return;
+        sidebarLoader.active = true;
+        sidebar.come(sample);
     }
 }

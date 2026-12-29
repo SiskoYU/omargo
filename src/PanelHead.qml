@@ -51,7 +51,8 @@ RowLayout {
             Layout.fillWidth: true
             visible: text !== ""
             text: head.line
-            maximumLineCount: 1
+            // Why it waits is to be read to the end.
+            maximumLineCount: head.paused ? 3 : 1
             font.weight: Font.Medium
         }
     }
@@ -76,7 +77,7 @@ RowLayout {
         objectName: "resume"
         visible: head.paused
         look: "main"
-        text: qsTr("Continue")
+        text: qsTr("Go on")
         onClicked: head.resumed()
     }
     PushButton {

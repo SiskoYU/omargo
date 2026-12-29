@@ -7,13 +7,15 @@
 
 #include <algorithm>
 
+#include "debuglog.h"
 #include "gate.h"
 #include "input.h"
+#include "ownsettings.h"
 
 namespace {
 
 enum Wish {
-    Stop, Hide, OpenSettings, Clear,
+    Stop, Hide, OpenSettings, Clear, BarAway, BarBack,
     CloseIt, FullScreen, LeaveFullScreen, NextWorkspace, PreviousWorkspace,
     Louder, Quieter, Mute, Play, Pause, NextTrack, PreviousTrack, Brighter, Dimmer, Screenshot, Lock,
     ScrollDown, ScrollUp, ScrollDownFar, ScrollUpFar, ToTop, ToBottom, Copy, Paste, Cut, Undo, Redo, Save, SelectAll
@@ -34,6 +36,12 @@ const Phrases phrases[] = {
                    "instellingen|instellingen openen|instellingen van omargo|open instellingen van omargo|omargo instellingen"},
     {Clear, "clear|clear chat|clear conversation|new chat|new conversation|start new conversation|start over|wis|wissen|wis gesprek|gesprek "
             "wissen|leeg|leegmaken|nieuw gesprek|begin nieuw gesprek|opnieuw beginnen|begin opnieuw"},
+    // The command bar, for now. For good it is a setting: see switches.
+    {BarAway, "hide bar|hide command bar|bar away|away bar|command bar away|away command bar|close command bar|verberg balk|verberg commandobalk|balk verbergen|commandobalk "
+              "verbergen|balk weg|commandobalk weg|haal balk weg|haal commandobalk weg|balk wegdoen|sluit commandobalk"},
+    {BarBack, "show bar|show command bar|show bar again|show command bar again|bring back bar|bring back command bar|bring bar back|bring command bar "
+              "back|bar back|back bar|command bar back|back command bar|laat balk zien|laat commandobalk zien|laat balk weer zien|laat commandobalk weer zien|toon balk|toon "
+              "commandobalk|toon balk weer|balk terug|commandobalk terug|haal balk terug|haal commandobalk terug"},
 
     {CloseIt, "close window|close current window|close active window|sluit venster|venster sluiten|sluit huidige venster|sluit actieve venster"},
     {FullScreen, "fullscreen|full screen|window fullscreen|window full screen|go fullscreen|go full screen|enter fullscreen|enter full "
@@ -82,7 +90,7 @@ const Phrases phrases[] = {
     {Copy, "copy|copy that|kopieer|kopiëren|kopieren|kopieer dat"},
     {Paste, "paste|plak|plakken"},
     {Cut, "cut|knip|knippen"},
-    {Undo, "undo|undo that|ongedaan|maak ongedaan|dat ongedaan|ongedaan maken"},
+    {Undo, "undo|undo that|undo it|ongedaan|maak ongedaan|dat ongedaan|ongedaan maken"},
     {Redo, "redo|opnieuw uitvoeren"},
     {Save, "save|save file|save document|sla op|opslaan|bewaar|bestand opslaan|sla bestand op|document opslaan|sla document op"},
     {SelectAll, "select all|select everything|selecteer alles|alles selecteren"},
@@ -147,6 +155,66 @@ QString withoutFillers(const QString &request) {
         if (!fillers.contains(word))
             words << word;
     return words.join(' ');
+}
+
+// What of Omargo's own can be turned on and off, by the names OwnSettings has for
+// it and what people call it.
+struct Switch {
+    const char *setting;
+    const char *called;
+    const char *on, *off; // What says it without that name.
+};
+
+const Switch switches[] = {
+    {"answer_aloud", "voice mode|voicemode|voice modus|spraakmodus|voice|stem|talking back|answering aloud|terugpraten|hardop antwoorden",
+     "start voice mode|talk back|talk back to me|start talking back|start talking back to me|answer aloud|answer out loud|praat|praat terug|praat tegen me|begin terug te praten|antwoord hardop|je mag "
+     "terugpraten",
+     "stop voice mode|stop talking back|stop talking back to me|don't talk back|do not talk back|don't talk back to me|no more talking back|stop answering aloud|stop answering out loud|don't answer "
+     "aloud|don't answer out loud|praat niet|praat niet terug|praat niet tegen me|niet terugpraten|stop met terugpraten|antwoord niet hardop|niet hardop antwoorden|je hoeft niet terug te praten"},
+    {"fast_mode", "fast mode|fastmode|snelle modus|snelle stand", "use fast mode|switch to fast mode|go to fast mode|gebruik fast mode|gebruik snelle modus|schakel over naar fast mode|ga naar fast mode",
+     "stop fast mode|stop using fast mode|leave fast mode|gebruik geen fast mode"},
+    {"presentation", "command bar|commandbar|commandobalk", "use command bar|command bar back on|gebruik commandobalk", "stop using command bar|gebruik geen commandobalk"},
+    // Not "debugging", which is also what somebody does in the app in front of them.
+    {"debug_log", "debug log|debuglog|debug logging|debug logboek", "", ""},
+};
+
+const QHash<QString, Instant::Command> &ownSwitches() {
+    static const QHash<QString, Instant::Command> all = [] {
+        QHash<QString, Instant::Command> found;
+        // Neither on nor off.
+        for (const char *said : {"use small panel", "use only small panel", "switch to small panel", "go back to small panel", "gebruik kleine paneel", "gebruik klein paneel",
+                                 "gebruik alleen kleine paneel", "schakel over naar kleine paneel", "ga terug naar kleine paneel"})
+            found.insert(said, {{}, {}, "setting", {}, false, "presentation", "compact"});
+        for (const Switch &one : switches) {
+            const auto add = [&](const QString &said, const char *value) {
+                if (!said.isEmpty())
+                    found.insert(said, {{}, {}, "setting", {}, false, one.setting, value});
+            };
+            QStringList names = QString::fromUtf8(one.called).split('|');
+            for (const QString &name : QStringList(names))
+                names << "your " + name << "je " + name << "jouw " + name;
+            for (const QString &name : std::as_const(names)) {
+                for (const char *way : {"%1 on", "on %1", "%1 aan", "enable %1", "activate %1", "switch %1 on", "switch on %1", "schakel %1 in", "%1 inschakelen", "%1 aanzetten", "activeer %1"})
+                    add(QString::fromUtf8(way).arg(name), "on");
+                for (const char *way : {"%1 off", "off %1", "%1 uit", "disable %1", "deactivate %1", "switch %1 off", "switch off %1", "schakel %1 uit", "%1 uitschakelen", "%1 uitzetten", "deactiveer %1"})
+                    add(QString::fromUtf8(way).arg(name), "off");
+            }
+            for (const QString &said : QString::fromUtf8(one.on).split('|'))
+                add(said, "on");
+            for (const QString &said : QString::fromUtf8(one.off).split('|'))
+                add(said, "off");
+        }
+        return found;
+    }();
+    return all;
+}
+
+// "Praat maar weer terug" and "don't talk back any more", without what makes no
+// difference. That it is one more time does: a bare "praat" is no request.
+QString withoutAgain(const QString &plain) {
+    static const QRegularExpression again("(^| )(again|weer|maar|meer|any ?more)(?= |$)");
+    const QString rest = QString(plain).replace(QChar(0x2019), '\'').remove(again).trimmed();
+    return rest == "praat" && rest == plain ? QString() : rest;
 }
 
 int workspaceNumber(const QString &word) {
@@ -224,6 +292,19 @@ Action scrolled(const Window &window, int notches) {
     return action;
 }
 
+// What is said without its capitals and signs.
+QString wordsOf(const QString &said) {
+    static const QRegularExpression around("[^\\p{L}\\p{N}']+", QRegularExpression::UseUnicodePropertiesOption);
+    return said.toLower().replace(QChar(0x2019), '\'').replace(around, " ").trimmed();
+}
+
+// Its name in front, and what a small speech model makes of that.
+const QRegularExpression &calling() {
+    static const QRegularExpression name("^\\W*((hey|hé|hi|hallo|hello|ok|oké|okay|ja|yes|nou)\\W+)?(omargo|omar ?go|o,? ?margo|amargo|omarga|omargot)\\b",
+                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    return name;
+}
+
 bool isSame(const QString &a, const QString &b) { return a.compare(b, Qt::CaseInsensitive) == 0; }
 
 // The window of this app that was used last.
@@ -271,6 +352,50 @@ Asked askedFor(const QString &said) {
     return {opens.captured(1) + opens.captured(2), false};
 }
 
+// An app or a window goes by this name, or the user has made it mean something.
+bool isTaken(const QString &name, Apps &apps, const QList<Window> &windows, const Learned *learned) {
+    if ((learned && !learned->find(name).isEmpty()) || apps.find(name).isValid())
+        return true;
+    // Of a page or a file in it too: "(2) Astra - Chromium", "● astra.txt - Notes".
+    static const QRegularExpression between("\\s+[-–—|·]\\s+", QRegularExpression::UseUnicodePropertiesOption),
+        around("^(?:\\(\\d+\\)|\\W)+|\\.\\w{1,5}$", QRegularExpression::UseUnicodePropertiesOption);
+    return std::any_of(windows.begin(), windows.end(), [&](const Window &window) {
+        const QStringList titles = window.title.simplified().split(between);
+        return isSame(window.appClass, name) || isSame(window.appClass.section('.', -1), name)
+            || std::any_of(titles.begin(), titles.end(), [&](const QString &title) { return isSame(title, name) || isSame(QString(title).remove(around), name); });
+    });
+}
+
+// "Switch to Sol", "gebruik het Terra-model": the model of the AI in use that is
+// meant, when there is no doubt about it. It says "model", or nothing else on this
+// PC is called that.
+QString modelIn(const QString &said, Apps &apps, const QList<Window> &windows, const Learned *learned, const QVariantList &models) {
+    static const QRegularExpression form("^(?:(?:switch|change)(?: over| back)* to|go back to|use|start using|(?:switch|change|set) (?:the |your )?model to"
+                                         "|(?:schakel|wissel)(?: weer)?(?: over| terug)?(?: weer)? naar|ga(?: weer)? terug naar|stap(?: weer)? over (?:op|naar)|gebruik(?: weer)?"
+                                         "|(?:verander|wissel|zet|wijzig) (?:het |je )?model (?:naar|in|op)) (.+?)(?: again| instead| from now on| weer| vanaf nu)?$",
+                                         QRegularExpression::CaseInsensitiveOption),
+        article("^(?:the|your|de|het|je) ", QRegularExpression::CaseInsensitiveOption), kind("(?:^|[ -])model\\b", QRegularExpression::CaseInsensitiveOption),
+        // In the name of some model as well, but "switch to preview" is about a tab.
+        ordinary("^(?:auto|preview|chat|search|code|coder|research|live|image|vision|audio|video|text|fast|free|latest)$", QRegularExpression::CaseInsensitiveOption);
+    const QString name = form.match(said).captured(1).remove(article);
+    if (name.isEmpty() || (!kind.match(said).hasMatch() && (ordinary.match(name).hasMatch() || isTaken(name, apps, windows, learned))))
+        return {};
+    const QVariantList meant = OwnSettings::modelsCalled(name, models);
+    return meant.size() == 1 ? meant.first().toMap().value("id").toString() : QString();
+}
+
+// "Log that", "zet dat in het log": a mark where something went wrong. Also right
+// behind saying so: "That's not right. Can you log that?"
+bool isForTheLog(const QString &request) {
+    static const QRegularExpression form("^(?:log (?:that|this|it|dat|dit|het)"
+                                         "|(?:(?:log|note|write|put|mark|zet|schrijf|noteer) (?:that|this|it|dat|dit|het)(?: (?:down|op|even|maar))*|make a note(?: of (?:that|this|it))?|put a mark"
+                                         "|zet een (?:markering|merkteken)) in(?:to)? (?:the |your |de |het |je )?(?:debug ?)?log(?:boek)?)$",
+                                         QRegularExpression::CaseInsensitiveOption),
+        after("^(.+)(?:[.,;:!?…]+|\\s(?:and|so|en|dus))\\s+(.+)$");
+    const auto two = after.match(request.simplified());
+    return form.match(plainRequest(request)).hasMatch() || (form.match(plainRequest(two.captured(2))).hasMatch() && !DebugLog::complaint(two.captured(1)).isEmpty());
+}
+
 } // namespace
 
 QString Instant::named(const QString &request) { return askedFor(plainRequest(request)).name; }
@@ -316,7 +441,9 @@ Instant::Command Instant::ahead(const QString &request, Apps &apps, const QList<
     return command;
 }
 
-Instant::Command Instant::match(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned, const Binds *binds) {
+Instant::Command Instant::match(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned, const Binds *binds, const QVariantList &models, bool hasBar) {
+    if (isForTheLog(request))
+        return {{}, {}, "setting", {}, false, "mark", request.simplified()};
     QString said = plainRequest(request);
     if (said.isEmpty())
         return {};
@@ -347,7 +474,9 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
                                     "play", "resume", "speel af", "afspelen"};
     if ((bare.contains(plain) && pointing.match(said).hasMatch()) || (plain == "copy" && making.match(said).hasMatch()))
         return {};
-    if (const auto found = wishes().constFind(plain); found != wishes().constEnd()) {
+    // "Show this bar" is about one in an app, and without a command bar they all are.
+    const auto isForTheBar = [](Wish wish) { return wish == BarAway || wish == BarBack; };
+    if (const auto found = wishes().constFind(plain); found != wishes().constEnd() && (!isForTheBar(*found) || (hasBar && !pointing.match(said).hasMatch()))) {
         const bool terminal = Gate::isTerminal(window);
         // Keys for a window need one to go to.
         const auto keys = [&](const char *combination, const QString &say) {
@@ -368,6 +497,8 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
         case Hide: return {{}, {}, "hide"};
         case OpenSettings: return {{}, {}, "settings"};
         case Clear: return {{}, {}, "clear"};
+        case BarAway: return {{}, {}, "bar", {}, false, {}, "away"};
+        case BarBack: return {{}, {}, "bar", {}, false, {}, "back"};
         case CloseIt: {
             if (!window.isValid())
                 return {};
@@ -399,12 +530,22 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
         case Copy: return edit("ctrl+c", "ctrl+shift+c", tr("Copy"));
         case Paste: return edit("ctrl+v", "ctrl+shift+v", tr("Paste"));
         case Cut: return edit("ctrl+x", "", tr("Cut"));
-        case Undo: return edit("ctrl+z", "", tr("Undo"));
+        case Undo: {
+            static const QRegularExpression back("\\b(that|this|it|dat|dit|deze|het)\\b", QRegularExpression::CaseInsensitiveOption);
+            Command undo = edit("ctrl+z", "", tr("Undo"));
+            undo.pointsBack = back.match(said).hasMatch();
+            return undo;
+        }
         case Redo: return edit("ctrl+shift+z", "", tr("Redo"));
         case Save: return edit("ctrl+s", "", tr("Save"));
         case SelectAll: return edit("ctrl+a", "", tr("Select all"));
         }
     }
+
+    if (const auto own = ownSwitches().constFind(withoutAgain(plain)); own != ownSwitches().constEnd())
+        return *own;
+    if (const QString model = modelIn(said, apps, windows, learned, models); !model.isEmpty())
+        return {{}, {}, "setting", {}, false, "model", model};
 
     const auto shortcut = [&](const QString &what) {
         const Binds::Bind *bind = binds ? binds->find(what) : nullptr;
@@ -460,9 +601,9 @@ Instant::Word Instant::word(const QString &said) {
                     "very much|thanks a lot|cheers|hello|hi|hey|dus|nou|tja|zo|top|prima|goed|mooi|fijn|precies|bedankt|dank je|dank u|dankjewel|dank je wel|dank u "
                     "wel|hallo|hoi|gut|danke|danke schön|toll|merci|super merci|bien|gracias|vale|bueno|omargo|hey omargo|hallo omargo");
         add(Word::Yes, "yes|yeah|yep|yup|sure|yes please|yes do it|do it|go ahead|yes go ahead|ja|jawel|ja hoor|ja graag|ja doe maar|doe maar|ja doe dat|doe dat maar|zeker|ja "
-                 "is goed|is goed|prima doe maar|ja bitte|mach das|ja mach das|oui|oui vas y|sí|si|sí hazlo");
+                 "is goed|is goed|dat is goed|akkoord|prima doe maar|ja bitte|mach das|ja mach das|oui|oui vas y|sí|si|sí hazlo");
         add(Word::No, "no|nope|no thanks|no thank you|don't|don't do it|do not|no don't|better not|nee|nee dank je|nee bedankt|niet doen|nee niet doen|doe maar niet|nee doe maar "
-                "niet|liever niet|laat maar|nein|nein danke|lass das|non|non merci|no gracias");
+                "niet|liever niet|laat maar|hoeft niet|dat hoeft niet|nee dat hoeft niet|drop it|just drop it|nein|nein danke|lass das|non|non merci|no gracias");
         add(Word::Stop, "stop|stop it|stop that|stop now|cancel|cancel that|cancel it|abort|never mind|nevermind|forget it|stoppen|stop maar|stop ermee|stop daarmee|stop met dat|hou "
                   "op|houd op|hou maar op|ophouden|annuleer|annuleren|annuleer dat|halt|stopp|hör auf|abbrechen|arrête|arrête toi|para|detente|basta");
         add(Word::Deaf, "stop listening|don't listen|do not listen|quit listening|stop listening to me|microphone off|turn off the microphone|turn the microphone off|mute yourself|go to "
@@ -470,28 +611,251 @@ Instant::Word Instant::word(const QString &said) {
                   "uit|doe de microfoon uit|ga maar slapen|ga slapen|hör auf zuzuhören|mikrofon aus|arrête d'écouter|deja de escuchar");
         add(Word::Wait, "wait|wait a moment|wait a minute|wait a second|hold on|hang on|one moment|just a moment|pause|wacht|wacht even|wacht eens|wacht eens even|even wachten|momentje|een "
                   "momentje|ogenblikje|pauze|pauzeer|warte|warte mal|moment|einen moment|attends|un moment|espera|un momento");
+        add(Word::Quiet, "quiet|be quiet|hush|shush|enough|that's enough|that is enough|stop talking|stop reading|stil|wees stil|wees eens stil|wees even stil|stil maar|still|be still|wees still|wees even still|hou je mond|hou even je mond|hou op met praten|stop met praten|stop met "
+                   "voorlezen|genoeg|dat is "
+                   "genoeg|zo is het genoeg|zwijg|sei still|ruhe|genug|silence|tais toi|assez|silencio|suficiente");
         add(Word::GoOn, "continue|go on|carry on|keep going|resume|proceed|ga door|ga maar door|ga verder|ga maar verder|verder|doorgaan|weiter|mach weiter|continúa|sigue");
         return all;
     }();
-    static const QRegularExpression around("[^\\p{L}\\p{N}']+", QRegularExpression::UseUnicodePropertiesOption),
-        please("^((ok|oke|oké|okay|nou|hey|hé|omargo) )+(?=\\S)|( (please|now|then|maar|even|graag|alsjeblieft|alstublieft|bitte|omargo|dan|nu))+$");
-    QString plain = said.toLower().replace(QChar(0x2019), '\'').replace(around, " ").trimmed();
+    static const QRegularExpression please("^((ok|oke|oké|okay|nou|hey|hé|omargo) )+(?=\\S)|( (please|now|then|maar|even|eens|nou|hoor|graag|alsjeblieft|alstublieft|bitte|omargo|dan|nu))+$"),
+        repeated("^(.+?)( \\1)+$"), refused("^((no|nope|nee) )+(?=\\S)"), hesitant("(^| )(nou|hey|hé) (?!omargo)| (maar|even|eens|nou)( |$)");
+    QString plain = wordsOf(said);
     if (const auto found = all.constFind(plain); found != all.constEnd())
         return *found;
-    return all.value(plain.remove(please).trimmed(), Word::None);
+    // "Ja maar" is the beginning of something else, and "nou ja" is a sigh.
+    const bool unsure = hesitant.match(plain).hasMatch();
+    plain = plain.remove(please).trimmed().replace(repeated, "\\1");
+    if (const Word word = all.value(plain, Word::None); word != Word::None)
+        return word == Word::Yes && unsure ? Word::None : word;
+    // "Nee, stop" is a stop.
+    const Word word = refused.match(plain).hasMatch() ? all.value(plain.remove(refused).replace(repeated, "\\1"), Word::None) : Word::None;
+    return word == Word::Stop || word == Word::Wait || word == Word::No || word == Word::Deaf ? word : Word::None;
 }
 
-bool Instant::isAddressed(const QString &said) {
-    // And what a small speech model makes of the name.
-    static const QRegularExpression name("^\\W*((hey|hé|hi|hallo|hello|ok|oké|okay|ja|yes|nou)\\W+)?(omargo|omar ?go|o,? ?margo|amargo|omarga|omargot)\\b",
-                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
-    return name.match(said).hasMatch();
+bool Instant::beginsWithYes(const QString &said) {
+    static const QRegularExpression yes("^((ok|oke|oké|okay|nou|hey|hé|omargo|oh|well) )*(yes|yeah|yep|yup|sure|ja|jawel|jazeker|zeker|akkoord|go ahead|do it|doe maar)( |$)");
+    return yes.match(wordsOf(said)).hasMatch();
 }
+
+namespace {
+// What may be said for the thing a question asks about.
+struct Deed {
+    const char *asked;  // A word of it in the question.
+    const char *always; // What names it by itself: "send", "verstuur maar".
+    const char *withIt; // Also said about something else, so only with "it" behind it: "post it".
+    const char *after;  // Only behind a yes: "yes, press Enter".
+    const char *with;   // The little word that belongs to it at the end.
+};
+constexpr Deed deeds[] = {
+    {"send", "send|verstuur|versturen|verzend|verzenden|sturen|stuur maar", "stuur", "", "off|op"},
+    {"publish|post|share", "publish|publiceer|publiceren", "post|share|deel|plaats", "delen|plaatsen", ""},
+    {"delete|trash|clear|throw", "delete|remove|verwijder|verwijderen|wissen|weggooien", "clear|trash|discard|wis", "", ""},
+    {"uninstall", "uninstall|verwijder|verwijderen", "", "", ""},
+    {"install", "install|installeer|installeren", "", "", ""},
+    {"download", "downloaden", "download", "", ""},
+    {"run|start|command|terminal", "run|execute|uitvoeren", "start", "starten", ""},
+    {"close", "close|sluit|sluiten", "", "", "af"},
+    {"change", "wijzig|wijzigen|verander|veranderen|aanpassen", "", "change", ""},
+    {"open", "open|openen", "", "", ""},
+    {"agree|accept", "accept|agree|accepteer|accepteren", "", "", ""},
+    {"choose", "", "", "choose|pick|kies", ""},
+    {"click", "", "", "click|klik", "on|op|aan"},
+    {"press", "", "", "press( enter)?|druk(( maar)? op enter)?", "in"},
+    {"type", "typen", "", "type|typ", "in"},
+    {"write", "", "", "write|schrijf|schrijven", ""},
+    {"save", "save|bewaar|bewaren|opslaan", "", "", ""},
+    {"paste", "paste|plak|plakken", "", "", ""},
+    {"drop", "", "", "drop", ""},
+    {"move", "", "move|verplaats", "verplaatsen", ""},
+    {"add", "toevoegen", "", "add", ""},
+    {"restart|turn off", "", "", "restart|shut down|herstart|herstarten|afsluiten|uitzetten", ""},
+    {"sign in|log in", "sign( me)? in|log( me)? in|login|inloggen|aanmelden", "", "", ""},
+    {"sign out|log out", "sign( me)? out|log( me)? out|logout|uitloggen|afmelden", "", "", ""},
+};
+// The ones that come in two halves, with what it is about in between.
+constexpr struct {
+    const char *asked, *first, *last;
+} halves[] = {
+    {"delete|trash|clear|throw", "gooi", "weg"}, {"delete|trash|clear|throw", "throw", "away"}, {"run|start|command|terminal", "voer", "uit"}, {"change", "pas", "aan"},
+    {"save", "sla", "op"},                       {"restart|turn off", "zet", "uit"},            {"restart|turn off", "turn", "off"},             {"restart|turn off", "sluit", "af"},
+    {"sign in|log in", "log", "in"},             {"sign in|log in", "meld", "aan"},             {"sign out|log out", "log", "uit"},              {"sign out|log out", "meld", "af"},
+    {"add", "voeg", "toe"},
+};
+}
+
+bool Instant::agrees(const QString &said, const QString &question, const QStringList &buttons) {
+    // A question mark makes it a question, and "yes, but" isn't a yes, nor is one
+    // that breaks off after that word.
+    static const QRegularExpression doubtful("\\?|[,;:.…-]\\s*(maar|but)\\b|\\b(maar|but)\\s*(…|\\.\\.|[,-]\\s*$)", QRegularExpression::CaseInsensitiveOption);
+    if (doubtful.match(said).hasMatch())
+        return false;
+    // Neither is a no, a "stop", or the "okay" that people say to each other, also when a
+    // button is called that.
+    if (const Word all = word(said); all != Word::None)
+        return all == Word::Yes || all == Word::GoOn;
+    static const QString it("it|that|this|them|these|him|het|dat|dit|hem|'m|ze|die|deze|everything|all|alles|allemaal"), which("(the|this|that|my|your|de|het|dit|dat|deze|die|mijn|je) "),
+        little("(maar|even|nu|now|gewoon|gerust|please|just|er|hoor|graag)");
+    QStringList behindYes, alone;
+    // Of these the ones count that the question is about: "yes, delete it" is no
+    // answer to whether a mail may go.
+    const auto asks = [&question](const char *words) {
+        return QRegularExpression(QString("\\b(%1)\\b").arg(words), QRegularExpression::CaseInsensitiveOption).match(question).hasMatch();
+    };
+    // By its name as well: behind a yes any of these, and alone only what the question
+    // speaks of, for "delete the folder" may be about another thing than what was asked.
+    QStringList things, meantThings;
+    for (const char *thing : {"e ?mail|mail|mailtje|message|bericht|berichtje|reply|antwoord", "file|files|bestand|bestanden", "folder|map", "window|windows|venster|vensters", "command|commando", "post",
+                              "setting|instelling", "text|tekst", "link", "address|adres", "program|programma|app", "changes|wijzigingen"}) {
+        things << thing;
+        if (asks(thing) || (things.size() == 1 && asks("send")))
+            meantThings << thing;
+    }
+    const QString anyOfIt = QString("(%1|%2(%3))").arg(it, which, things.join('|')), justIt = meantThings.isEmpty() ? '(' + it + ')' : QString("(%1|%2(%3))").arg(it, which, meantThings.join('|'));
+    const auto between = [](const QString &it) { return QString("( (%1|%2))*").arg(it, little); };
+    for (const Deed &deed : deeds) {
+        if (!asks(deed.asked))
+            continue;
+        const QString end = *deed.with ? QString("( (%1))?( %2)*").arg(deed.with, little) : QString();
+        for (const char *words : {deed.always, deed.withIt, deed.after})
+            if (*words)
+                behindYes << '(' + QString(words) + ')' + between(anyOfIt) + end;
+        if (*deed.always)
+            alone << '(' + QString(deed.always) + ')' + between(justIt) + end;
+        if (*deed.withIt)
+            alone << '(' + QString(deed.withIt) + ')' + QString("( %1)*( %2)( %1)*").arg(little, justIt) + end;
+    }
+    for (const auto &deed : halves)
+        if (asks(deed.asked)) {
+            const auto both = [&deed](const QString &it) { return QString(deed.first) + QString("( (me|mij|ons|%1|%2))*").arg(it, little) + ' ' + deed.last + "( " + little + ")*"; };
+            behindYes << both(anyOfIt);
+            alone << both(justIt);
+        }
+    const QString doing = behindYes.isEmpty() ? QString() : "|((and|en) )?(" + behindYes.join('|') + ')';
+    static const QString agreed("yes|yeah|yep|yup|sure|ja|jep|jawel|jazeker|zeker( weten)?|natuurlijk|tuurlijk|uiteraard|of course|absolutely|definitely|akkoord|ik ga akkoord|i agree|dat mag( wel)?|(i )?confirm( it)?|(ik )?bevestig( het)?|go for it"
+                                "|(dat )?is (goed|prima)|that('s| is) fine|go ahead|just do it|do it|doe (het|dat) maar|doe maar|ga je gang");
+    const QRegularExpression yes("^((ok|oke|oké|okay|prima|fine|uh|uhm|um|eh|ehm|((hey|hé) )?omargo) )*(" + agreed + ")( (" + agreed + "|please|now|then|ok|oke|oké|okay|fine|thanks|thank you|bedankt"
+                                 "|dank (je|u)( wel)?|dankjewel|hoor|graag|prima|goed|gerust|nu|dan|alsjeblieft|alstublieft|omargo|i'm sure|ik weet het zeker|for sure|mag( wel)?|klopt|that('s| is) (ok|okay)|go (ahead|on)"
+                                 "|do( it| that| this)?|doe( dat| het| dit| maar)*|ga( je gang|( maar)? (door|verder)| maar)" + doing + "))*$");
+    const QString plain = wordsOf(said);
+    if (yes.match(plain).hasMatch())
+        return true;
+    // Without a yes in front of it. What is left when the words around it are gone has to be
+    // all of that: "delete the other one" and "don't log in" are something else. "And then
+    // send it" says what has to come after something that is still to be done, and "yes but"
+    // is the beginning of something else.
+    static const QString first("(ok|oke|oké|okay|prima|fine|uh|uhm|um|eh|ehm|omargo|hey|hé|yes|yeah|yep|sure|ja|jawel|zeker)");
+    static const QRegularExpression notYet("^(" + first + " )*(and|then|en|dan|maar|but|after|daarna|eerst|first)\\b"),
+        polite("^((" + first + "|please|just|now|nu|even|gewoon|graag|you can|you may|je mag( (het|hem|ze|dat|dit|die|deze))?|go ahead and) )+"),
+        pressing("^((click|press|tap|hit|push|klik|druk|tik|on|op|the button|de knop|maar|even) )+"),
+        after("( (please|now|nu|maar|even|graag|hoor|gerust|thanks|thank you|bedankt|dankjewel|alsjeblieft|alstublieft|omargo))+$"), button("( (button|knop))$");
+    if (notYet.match(plain).hasMatch())
+        return false;
+    const QString asked = QString(plain).remove(polite), meant = QString(asked).remove(pressing);
+    if (const QRegularExpression deed("^(" + alone.join('|') + ")$"); !alone.isEmpty() && (deed.match(meant).hasMatch() || deed.match(QString(meant).remove(after)).hasMatch()))
+        return true;
+    // The whole name of the button, also without the "now" in front of it: half of
+    // "Check in" or "Not now" is something else.
+    static const QRegularExpression now("^(nu|now) ");
+    return std::any_of(buttons.begin(), buttons.end(), [&](const QString &one) {
+        const QString name = wordsOf(one), short_ = QString(name).remove(now);
+        if (name.isEmpty())
+            return false;
+        for (const QString &way : {plain, asked, meant})
+            for (const QString &told : {way, QString(way).remove(after), QString(way).remove(after).remove(button), QString(way).remove(button)})
+                if (told == name || told == short_)
+                    return true;
+        return false;
+    });
+}
+
+QString Instant::signInPlace(const QString &said) {
+    static const QString place("((?: [\\p{L}\\p{N}.'’-]+){1,5})"), until("(?=\\s*(?:$|[,;:!?\\n]|\\.(?:\\s|$)| (?:and|then|en|dan|so|zodat|want|because|using|met|with|und|et|y)\\b))"),
+        doing("(?:(?:sign|log)(?:ged)?(?: (?:me|us))?[ -]?in|log(?:ged)?(?: me)? on|inloggen|in te loggen|aanmelden|aan te melden|einloggen|anmelden)");
+    static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    static const QRegularExpression after("\\b" + doing + "(?: (?:please|now|nu|even|maar))*(?: (?:to|at|on|into|onto|bij|op|in|voor|for|bei))" + QString(place).replace("}", "}?") + until, loose),
+        between("\\b(?:log|meld|logge?|melde?)(?: (?:me|mij|ons|even|maar|nu|mich|uns|bitte))* (?:bij|op|voor|in|bei)" + QString(place).replace("}", "}?") + "(?: (?:maar|even|nu))? (?:in|aan|ein|an)\\b", loose),
+        before("\\b(?:bij|op|at|bei)" + QString(place).replace("}", "}?") + " " + doing + "\\b", loose);
+    QStringList places;
+    for (const QRegularExpression &way : {after, between, before})
+        for (auto it = way.globalMatch(said); it.hasNext();)
+            places << it.next().captured(1).trimmed();
+    return places.join(' ');
+}
+
+bool Instant::isAddressed(const QString &said) { return calling().match(said).hasMatch(); }
 
 bool Instant::beginsWithNo(const QString &said) {
-    static const QRegularExpression no("^\\W*(no|nope|don't|do not|nee|niet|nein|non|stop|wait|wacht|warte)\\b",
+    static const QRegularExpression no("^\\W*((oh|ah|hey|hé|nou|ok|oké|okay)\\W+)?(no|nope|don't|do not|not (that|this|the|those|there)|nee|niet|nein|non|stop|wait|wacht|warte)\\b",
                                        QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
-    return no.match(QString(said).replace(QChar(0x2019), '\'')).hasMatch();
+    return no.match(QString(said).remove(calling()).replace(QChar(0x2019), '\'')).hasMatch();
+}
+
+Instant::SignIn Instant::signIn(const QString &said) {
+    static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    // A full stop in "example.com" ends nothing.
+    static const QRegularExpression pause("[!?…;,:\\n]+|\\.(?=\\s|$)|\\s[-–—]+\\s"), next("\\b(and|then|en|daarna|und|et|puis|y|luego|e|poi)\\b", loose),
+        forgets("\\b(don't forget( to)?|do not forget( to)?|remember to|vergeet niet( om)?( te)?|niet vergeten|vergiss nicht)\\b", loose),
+        // "Log me in", "log bij de webshop in", "melde dich an". "Log the hours in the sheet"
+        // is about something else.
+        signs("\\b((sign|log)( (me|us|yourself|please|just|back|right|now|on))* in(to)?|log(in| on)( to)?|inloggen|in te loggen|ingelogd worden|aanmelden|aan te melden"
+              "|log( (me|mij|ons|jezelf|eens|even|maar|nu|dan|gewoon|alsjeblieft|hier|daar|er|voor|toch|weer|zelf|niet|nooit))*( (bij|op|voor)( [\\w.'-]+){1,4})? in"
+              "|meld( (me|mij|ons|je|jezelf|eens|even|maar|nu|dan|gewoon|alsjeblieft|hier|daar|er|toch|weer|niet|nooit))*( (bij|op|voor)( [\\w.'-]+){1,4})? aan"
+              "|einloggen|anmelden|logge?( (mich|uns|dich|bitte|mal|jetzt|nicht))*( bei( [\\w.'-]+){1,4})? ein|melde?( (mich|uns|dich|bitte|mal|jetzt|nicht))*( bei( [\\w.'-]+){1,4})? an"
+              "|connecte([- ](toi|moi|nous))?|se connecter|me connecter|iniciar? sesión|entrar en mi cuenta|accedi|fare l'accesso|entra na minha conta)\\b", loose),
+        no("\\b(no|not|never|cannot|without|\\w+n't|dont|nee|niet|nooit|geen|zonder|hoeft|nein|nicht|nie|ohne|keine?|ne|pas|jamais|sans|nunca|sin|non|mai|senza|não|nem|sem)\\b", loose),
+        // They do it themselves.
+        self("\\b(let me|allow me|laat (me|mij)|lass mich)\\b|\\b(i|we)('ll| will| can|'m| am| are|'re| have| had| already| always)\\b|\\b(myself|ourselves|zelf|selbst)\\b|\\bik (ga|kan|zal|heb|ben|log|meld)\\b|\\bich (werde|kann|bin|logge|melde)\\b", loose),
+        // A question, a condition, or what somebody else says.
+        about("\\b(how|where|why|when|what|which|who|whether|if|before|after|until|unless|once|while|did|do i|do we|does|have you|should i|should we|must i|can i|may i|is|are|was|were"
+              "|asks?|asked|wants|wanted|tells?|told|says?|said|keeps?|hoe|waar|waarom|wanneer|wat|welke|wie|of|als|voordat|voor ik|nadat|zodra|totdat|tenzij|terwijl|heb je|moet ik|moeten we|mag ik|kan ik"
+              "|vraagt|vroeg|wil dat|zegt|zei|blijft|wie|wo|warum|wann|was|ob|wenn|bevor|nachdem|sobald|muss ich|soll ich|kann ich|comment|où|pourquoi|quand|si|cómo|dónde|cuando|come|dove|perché)\\b", loose),
+        later("\\b(when|once|after|before|until|later|tomorrow|tonight|every time|always|never mind|wanneer|zodra|nadat|voordat|straks|later|morgen|vanavond|altijd|steeds|elke keer|iedere keer|wenn|sobald|später|immer)\\b", loose),
+        // Something to write down, to find or to tell.
+        other("\\b(remind|note|reminder|write|type|search|find|look up|say|mail|email|tell|explain|show|read|reply|add|herinner|noteer|notitie|schrijf|typ|zoek|zeg|vertel|leg|lees|antwoord|schreib|such|sag|erklär)\\b", loose),
+        presses("\\b(press|click|hit|tap|push|klik|druk|tik|klick|drück)\\w*\\b", loose),
+        // "The login page", and "the login button" when nobody says to press it.
+        thing("^[- ]?(page|screen|form|window|button|link|field|details|data|name|code|problem|error|pagina|scherm|formulier|venster|knop|veld|gegevens|naam|probleem|seite|fenster|feld|knopf"
+              "|fail|works?\\b|went|is|was|doesn't|didn't|isn't|ging|gaat|lukt|werkt|mislukt|klappt|geht)\\w*", loose),
+        one("\\b(my|the|your|his|her|our|a|an|this|that|mijn|de|het|een|jouw|ons|deze|dit|dat|mein|der|die|das)\\s*$", loose),
+        button("\\b(inlogknop|aanmeldknop|login ?knop|anmeldeknopf)\\b", loose);
+    SignIn wish = SignIn::Unsaid;
+    for (const QString &sentence : QString(said).replace(QChar(0x2019), '\'').remove(calling()).split(pause, Qt::SkipEmptyParts)) {
+        const QString all = QString(sentence).remove(forgets).simplified();
+        qsizetype start = 0;
+        for (const QString &part : all.split(next)) {
+            const QString before = all.left(start);
+            start = all.indexOf(part, start) + part.size();
+            const bool pressed = presses.match(part).hasMatch();
+            auto found = signs.match(part);
+            if (!found.hasMatch() && pressed)
+                found = button.match(part);
+            if (!found.hasMatch())
+                continue;
+            const QString front = part.left(found.capturedStart()), rest = part.mid(found.capturedEnd());
+            const bool onlyNamed = !pressed && (thing.match(rest).hasMatch() || one.match(front).hasMatch() || rest.startsWith('.') || front.endsWith('.'));
+            // "Don't go there and sign in" says no to both of them.
+            if (!onlyNamed && (no.match(before + part).hasMatch() || self.match(part).hasMatch()))
+                wish = SignIn::Denied;
+            else if (!onlyNamed && !about.match(before + ' ' + front).hasMatch() && !later.match(rest).hasMatch() && !other.match(front).hasMatch())
+                wish = SignIn::Asked;
+        }
+    }
+    return wish;
+}
+
+bool Instant::wantsToKnow(const QString &said) {
+    // A full stop in "github.com" or "3.5" ends nothing.
+    static const QRegularExpression question("(?:[^.!?？…]|\\.(?!\\s|$))++[?？]", QRegularExpression::UseUnicodePropertiesOption),
+        request("^\\W*(?:(?:omargo|hey|hé|okay|ok|oké|well|yeah|yes|and|so|now|then|also|maybe|please|nou|ja|en|dus|dan|ook|und|et|y)\\b\\W*)*"
+                "(?:(?:can|can't|could|couldn't|will|won't|would|shall) (?:you|we)|would it be possible|(?:kun|kan|kunt|wil|wilt|zou|zullen) (?:je|jij|u|we)|(?:kannst|könntest|würdest|willst) du"
+                "|(?:peux|pourrais|veux)[- ]tu|tu (?:peux|pourrais)|(?:puedes|podrías))\\b"
+                "(?!(?: (?:please|maybe|also|just|even|eens|misschien|ook|nog|me|mij|ons|dat|dit|het|mir))* (?:tell|explain|hear|see|(?:check|find out) (?:if|whether|what|when|where|how)"
+                "|vertellen|uitleggen|zeggen|zien|horen|(?:kijken|checken|nakijken) (?:of|wat|wanneer|waar|hoe)|sagen))",
+                QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    for (auto questions = question.globalMatch(said); questions.hasNext();)
+        if (!request.match(questions.next().captured()).hasMatch())
+            return true;
+    return false;
 }
 
 bool Instant::isUnfinished(const QString &said) {

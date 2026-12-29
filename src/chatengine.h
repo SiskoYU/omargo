@@ -1,6 +1,7 @@
 #pragma once
 
 #include "httpengine.h"
+#include "localprofile.h"
 
 // The Chat Completions API, which nearly every local server and many hosted
 // ones speak: llama.cpp, LM Studio, OpenRouter, Mistral, Gemini. Ollama speaks
@@ -16,8 +17,21 @@ public:
         QString key;
         QString provider; // As in Providers: ollama, llamacpp, lmstudio, openrouter, mistral, gemini, custom.
         bool local = false;
+        // For a server of the user's own: how the model is asked to work, and whether
+        // it may press at a place in the picture then. All but the short list and the
+        // units of a place is for Ollama alone, and asking for a direct answer for a
+        // model that says it can do without its thoughts.
+        LocalProfile profile = {};
+        bool points = true;
+        // Asked before every request whether that may go to this model, and answered
+        // with why not, or nothing.
+        std::function<void(const QString &model, std::function<void(const QString &problem)> done)> check = {};
     };
     explicit ChatEngine(const Options &options, QObject *parent = nullptr);
+
+    Manner manner() const override;
+    void setPointing(bool may) override { m_options.points = may; }
+    bool goOnWith(const Choice &next) override;
 
 protected:
     QString service() const override;
@@ -26,7 +40,9 @@ protected:
     // Looking at a picture is most of the wait on a PC's own hardware.
     int mostPictures() const override { return m_options.local ? 1 : HttpEngine::mostPictures(); }
     int keptPictures() const override { return m_options.local ? 1 : HttpEngine::keptPictures(); }
-    void authorize(std::function<void(const QString &, const QString &)> done) override { done(m_options.key, {}); }
+    QString tooLong() const override;
+    int room() const override { return m_native ? m_options.profile.context : 0; }
+    void authorize(std::function<void(const QString &, const QString &)> done) override;
     // A server of the user's own says so itself when it wants one.
     bool needsKey() const override { return QStringList{"openrouter", "mistral", "gemini"}.contains(m_options.provider); }
     QUrl endpoint() const override;
@@ -49,6 +65,9 @@ private:
         bool whole = false;
     };
 
+    // What every request to Ollama has in common. Were it to differ in one of
+    // them, the model would be loaded all over again.
+    QJsonObject native(const QJsonArray &messages) const;
     QString thoughtsField() const { return m_native ? "thinking" : "reasoning_content"; }
     QJsonArray messages() const;
     QJsonObject userMessage(const QString &text, const QList<Picture> &pictures) const;
@@ -60,6 +79,7 @@ private:
     QString withoutThoughts(const QString &text);
     bool mayBeCall(const QString &text) const;
     QList<Call> callsIn(const QString &text) const;
+    bool wantsToSeeOne() const;
     QString freshId(const QString &id);
     void wrapUp();
 

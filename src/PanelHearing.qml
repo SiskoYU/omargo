@@ -6,29 +6,32 @@ import QtQuick.Layouts
 RowLayout {
     id: hearing
 
+    property string line
     signal stopped()
+
+    // It hears everything, but goes by little of it or nothing.
+    readonly property bool aloof: voice.obstacle !== "" || assistant.nameFirst
 
     spacing: 12
 
     Icon {
         name: "microphone"
         size: 18
-        color: voice.obstacle === "" ? theme.accent : Look.quiet
+        color: hearing.aloof ? Look.quiet : theme.accent
     }
     Words {
         objectName: "listens"
         Layout.fillWidth: true
         visible: !wave.visible
-        text: voice.obstacle === "taken" ? qsTr("Another app uses the microphone")
-            : voice.obstacle === "muted" ? qsTr("I hear nothing. Is your microphone on?") : qsTr("Listening. Just say it.")
+        text: hearing.line
         maximumLineCount: 1
-        color: voice.obstacle === "" ? Look.text : Look.quiet
+        color: hearing.aloof ? Look.quiet : Look.text
     }
     VoiceWave {
         id: wave
         Layout.fillWidth: true
         visible: live
-        live: hearing.visible && voice.speaking
+        live: hearing.visible && voice.speaking && !assistant.nameFirst
     }
     IconButton {
         objectName: "deaf"

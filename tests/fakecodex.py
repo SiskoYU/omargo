@@ -2,7 +2,7 @@
 # Stands in for Codex in codexengine_tests: speaks its protocol, keeps what it
 # was sent in "log", and does what the first word of a request says. A file
 # "mode" beside it makes it a Codex with something wrong.
-import ctypes, json, os, signal, sys, time
+import ctypes, json, os, signal, sys, threading, time
 
 here = os.path.dirname(os.path.abspath(__file__))
 mode = open(here + "/mode").read() if os.path.exists(here + "/mode") else ""
@@ -42,8 +42,18 @@ def trouble(info, message="", details=None):
 def call(id, tool="act", **arguments):
     ask(id, "item/tool/call", callId="call-%d" % id, tool=tool, arguments=arguments)
 
-threads = turns = 0
-thread = turn = ""
+# What a turn that was cut off still had to say, when the next one has begun.
+def leftovers(old):
+    global turn, running
+    now, turn = turn, old
+    say("Leftover.")
+    call(90)
+    event("error", error=retry, willRetry=True)
+    end("interrupted")
+    turn, running = now, True
+
+threads = turns = asked = 0
+thread = turn = left = ""
 running = False
 script = []
 errors = {
@@ -81,6 +91,8 @@ def begin(words):
         event("item/started", item={"type": "commandExecution", "id": "c", "command": "ls"})
     elif word == "crash":
         os._exit(1)
+    elif word == "freeze":
+        os.kill(os.getpid(), signal.SIGSTOP)
     elif word == "offline":
         event("error", error=retry, willRetry=True)
         time.sleep(6.2)
@@ -118,8 +130,15 @@ for line in sys.stdin:
         send({"id": id, "result": {"config": config}})
     elif method == "account/read":
         accounts = {"signedout": None, "key": {"type": "apiKey"}}
-        account = accounts.get(mode, {"type": "chatgpt", "planType": "plus"})
-        send({"id": id, "result": {"account": account, "requiresOpenaiAuth": True}})
+        account = accounts.get(mode.split(" ")[0], {"type": "chatgpt", "planType": "plus"})
+        answer = {"id": id, "result": {"account": account, "requiresOpenaiAuth": True}}
+        asked += 1
+        if mode == "unknown" or (mode == "unknown once" and asked == 1):
+            answer = {"id": id, "error": {"code": -32603, "message": "no account"}}
+        if mode.endswith("late"):
+            threading.Timer(0.5, send, [answer]).start()
+        elif mode != "mute":
+            send(answer)
     elif method == "model/list":
         def model(number, hidden, takes, note):
             return {"id": "id-%d" % number, "model": "fake-%d" % number, "displayName": "Fake %d" % number,
@@ -127,6 +146,8 @@ for line in sys.stdin:
                     "serviceTiers": [{"id": "priority", "name": "Fast"}] if number == 1 else []}
         send({"id": id, "result": {"data": [model(1, False, ["text", "image", "audio"], "Quick."), model(2, False, ["text"], ""),
                                             model(3, True, ["text"], "")]}})
+    elif method == "thread/loaded/list":
+        send({"id": id, "result": {"data": [thread]}})
     elif method == "thread/start":
         threads += 1
         thread = "thread-%d" % threads
@@ -143,6 +164,9 @@ for line in sys.stdin:
             event("turn/started", turn={"id": turn})
         send({"id": id, "result": {"turn": {"id": turn}}})
         event("turn/started", turn={"id": turn})
+        if left:
+            leftovers(left)
+            left = ""
         if not words.startswith("late"):
             begin(words)
     elif method == "turn/steer":
@@ -152,8 +176,20 @@ for line in sys.stdin:
             send({"id": id, "error": {"code": -32600, "message": "no active turn to steer"}})
         else:
             send({"id": id, "result": {"turnId": turn}})
+            if words == "deaf":
+                call(1)
+            event("item/started", item={"type": "userMessage", "id": "u", "content": params["input"]})
+            if words == "deaf":
+                call(2)
+                continue
             say("Noted.")
             end()
+    elif method == "turn/interrupt" and mode == "not yet":
+        mode = ""
+        send({"id": id, "error": {"code": -32600, "message": "no active turn to interrupt"}})
+    elif method == "turn/interrupt" and mode == "behind":
+        script, running, left = [], False, turn
+        send({"id": id, "error": {"code": -32600, "message": "no active turn to interrupt"}})
     elif method == "turn/interrupt" and words != "deaf":
         script = []
         send({"id": id, "result": {}})
@@ -162,7 +198,7 @@ for line in sys.stdin:
         end("interrupted")
     elif method == "thread/unsubscribe":
         send({"id": id, "result": {"status": "unsubscribed"}})
-    elif method is None and script:
+    elif method is None and script and id != 90:
         script.pop(0)()
 if mode == "stubborn":
     time.sleep(20)

@@ -20,6 +20,7 @@ public:
 
     // False when the compositor offers no way to do this; error() says why.
     virtual bool ready() = 0;
+    // Also when something since then didn't get through, or nobody knows whether it did.
     virtual QString error() const { return {}; }
     // Whether it has been ready before and still is. If not, ready() makes a
     // new pointer and new keyboards.
@@ -37,7 +38,11 @@ public:
     // Asks before each character whether to go on, and says false when not.
     using Going = std::function<bool(uint character)>;
     virtual bool type(const QString &text, const Going &going) = 0;
-    // Lets go of anything still held, so a stop never leaves a stuck button.
+    // A key that no keyboard has and nothing answers to. Hyprland looks at each one
+    // whether the pointer is to be seen, and by itself only twice a second.
+    virtual void stir() = 0;
+    // Lets go of anything still held, so a stop never leaves a stuck button. What was held
+    // when the connection broke, ready() lets go of.
     virtual void releaseAll() = 0;
 
     // "Ctrl+Shift+T" as {"ctrl", "shift", "t"}, or empty when it isn't one

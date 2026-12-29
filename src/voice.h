@@ -21,7 +21,8 @@ class Voice : public QObject {
     // How loud it is, 0 to 1, for showing that it hears something.
     Q_PROPERTY(qreal level READ level NOTIFY levelChanged)
     // Why it hears nothing although it listens: "taken" while another app
-    // records, "muted" when the microphone gives no sound at all, or empty.
+    // records, "muted" when the microphone gives no sound at all, "gone" when
+    // there is none to open and it keeps trying, or empty.
     Q_PROPERTY(QString obstacle READ obstacle NOTIFY obstacleChanged)
 
 public:
@@ -36,6 +37,8 @@ public:
         // Nothing else could be heard on this PC in the meantime, so it was
         // somebody in the room and not a video.
         bool alone = true;
+        // The AI wasn't to get the sound when this was said, and so it never does.
+        bool staysHere = false;
     };
     // The chance, 0 to 1, that these 10 ms are speech; samples as Microphone has them.
     using Detector = std::function<float(const qint16 *samples)>;
@@ -50,6 +53,16 @@ public:
     // What is spoken, as a code such as "nl". Knowing it beats guessing it from
     // a few words; empty leaves it to the user's own Voxtype settings.
     void setLanguage(const QString &code);
+    // What was spoken last, as far as anybody can tell. A few words are too short
+    // to hear the language of: "ja, doe maar" was written down as "yeah, do more".
+    // Only counts when Voxtype guesses from every language, or from a few with this
+    // one among them. Of those few English needs no telling.
+    void expectLanguage(const QString &code);
+    QString expectedLanguage() const;
+    // Names they may well say now, such as that of an open app: Voxtype's small
+    // models write those down as ordinary words. A few, for with many of them it
+    // makes words out of noise.
+    void setNames(const std::function<QStringList()> &names);
     // To choose from: {id, name, note}, the note being what its speakers call it.
     Q_INVOKABLE static QVariantList languages();
     // The AI takes the sound, so it also goes without Voxtype.
@@ -60,6 +73,11 @@ public:
     // How long a silence, in milliseconds, means that the user is done, going by
     // what they said until then.
     void setPatience(const std::function<int(const QString &text)> &patience);
+
+    // Asked each time before it opens a microphone again that it had lost.
+    void setMayOpen(const std::function<bool()> &mayOpen);
+    // The sound of the speakers is being taken out of what it hears.
+    bool withoutEcho() const;
 
     bool listening() const { return m_listening; }
     bool speaking() const { return m_speaking; }
@@ -73,6 +91,9 @@ public:
     // Closes the microphone; what was said so far still ends in heard(), or failed().
     void finish();
     void cancel();
+    // What was said until now is for nobody any more. It goes on listening, also to
+    // what is being said at this moment.
+    void forgetSaid();
 
 signals:
     void availableChanged();

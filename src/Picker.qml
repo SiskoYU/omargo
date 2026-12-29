@@ -16,10 +16,14 @@ T.Button {
         return wanted === "" ? choices
              : choices.filter(choice => (choice.name + " " + choice.id).toLowerCase().includes(wanted));
     }
+    // As wide as what is in it, so that it doesn't change with what is picked. The
+    // height is asked for to measure again when the text gets another size.
+    readonly property real widest: metrics.height && Math.max(0, ...choices.map(choice => metrics.advanceWidth(choice.name || choice.id)))
     signal picked(string id)
 
-    implicitWidth: 280
-    implicitHeight: 34
+    implicitWidth: Math.ceil(Math.max(120, Math.min(320, Math.max(widest, metrics.advanceWidth(text)) + 44)))
+    implicitHeight: Room.controlHeight
+    font.pixelSize: Room.controlSize
     leftPadding: 10
     rightPadding: 10
     hoverEnabled: true
@@ -32,6 +36,11 @@ T.Button {
             return;
         event.accepted = true;
         popup.open();
+    }
+
+    FontMetrics {
+        id: metrics
+        font: picker.font
     }
 
     background: Rectangle {
@@ -48,6 +57,8 @@ T.Button {
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
             text: picker.text
+            font: picker.font
+            maximumLineCount: 1
             color: picker.chosen || picker.value !== "" ? Look.text : Look.quiet
         }
         Icon {
@@ -64,7 +75,8 @@ T.Button {
         id: popup
         objectName: "picks"
         y: picker.height + 4
-        width: picker.width
+        x: picker.mirrored ? 0 : picker.width - width
+        width: Math.max(picker.width, Math.min(320, picker.widest + 60), picker.choices.some(choice => choice.note) ? 280 : 0)
         height: Math.min(list.contentHeight + (search.visible ? search.height + 6 : 0) + 2 * padding, 320)
         padding: 6
         margins: 8
@@ -168,6 +180,7 @@ T.Button {
                             id: name
                             width: parent.width
                             text: row.modelData.name || row.modelData.id
+                            font: picker.font
                             color: row.modelData.fits === false ? Look.quiet : Look.text
                         }
                         Words {
@@ -176,7 +189,7 @@ T.Button {
                             visible: text !== ""
                             text: row.modelData.note || ""
                             color: Look.quiet
-                            font.pixelSize: Look.small
+                            font.pixelSize: Room.helpSize - 1
                         }
                     }
                     HoverHandler { onHoveredChanged: if (hovered) list.currentIndex = row.index }

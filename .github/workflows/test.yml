@@ -46,3 +46,13 @@ jobs:
 
       - name: Test
         run: su tester -c 'LANG=en_US.UTF-8 bin/test'
+
+      - name: Build the tools that aren't built by default
+        # They press real keys or need a local model, so nothing runs them here.
+        run: su tester -c 'cmake -S . -B build/tools -DCMAKE_BUILD_TYPE=Release -DOMARGO_BENCHMARK=ON -DOMARGO_LIVE_TOOLS=ON && cmake --build build/tools -j"$(nproc)"'
+
+      - name: Build without ChatGPT's voice
+        # The library for it is optional, so the app has to do without it.
+        run: |
+          pacman -Rdd --noconfirm libdatachannel
+          su tester -c 'cmake -S . -B build/without -DCMAKE_BUILD_TYPE=Release && cmake --build build/without -j"$(nproc)" --target omargo'

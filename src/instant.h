@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QList>
 #include <QString>
+#include <QVariantList>
 
 #include "apps.h"
 #include "binds.h"
@@ -23,17 +24,25 @@ public:
         // Scroll points at the middle of the window in use.
         QList<Action> actions;
         QString say; // What to show: "Opening Firefox"
-        // For Omargo itself: stop, hide, settings, clear. Or what is no key and
-        // no window, but the desktop's own: fullscreen, lock, screenshot.
+        // For Omargo itself: stop, hide, settings, clear, setting, and bar, with away
+        // or back as its value. Or what is no key and no window, but the desktop's
+        // own: fullscreen, lock, screenshot.
         QString own;
         // What the user called the thing that is opened or gone to.
         QString name = QString();
+        // "Undo that" points at something, where a bare "undo" is just the key.
+        bool pointsBack = false;
+        // Which setting of Omargo's own, and what it has to be: see OwnSettings.
+        QString setting = QString(), value = QString();
         bool isValid() const { return !actions.isEmpty() || !own.isEmpty(); }
     };
 
     // Only an exact fit counts. Anything with more to it ("open firefox and
     // search for…") is for the AI, so this answers with an invalid command.
-    static Command match(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr, const Binds *binds = nullptr);
+    // Models: those of the AI in use, as Providers has them, for "switch to Sol".
+    // Without a command bar "hide the bar" is about something else.
+    static Command match(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr, const Binds *binds = nullptr,
+                         const QVariantList &models = {}, bool hasBar = false);
     // What "open firefox and search for boats" begins with, when that is
     // opening something: it can be done while the rest still has to be thought
     // about. A window that is there already is gone to.
@@ -53,13 +62,29 @@ public:
         GoOn,
         Yes,
         No,
+        Quiet, // What it reads out.
         Filler, // "Okay", "thanks": nothing to do anything with.
     };
     static Word word(const QString &said);
+    // A yes to this question, and nothing more: "ga door", or "ja, verstuur maar"
+    // when it asks whether to send. Saying what is to be done is one as well: "send it",
+    // or what the button it is about is called, "nu inloggen". Any other word in it, and
+    // it is no yes.
+    static bool agrees(const QString &said, const QString &question, const QStringList &buttons = {});
+    // Where to, in "log in to my mail": what comes after it, until the sentence goes on.
+    static QString signInPlace(const QString &said);
+    static bool beginsWithYes(const QString &said);
     // Omargo is called by its name first: "Omargo, open the mail".
     static bool isAddressed(const QString &said);
-    // "No, the other one", "nee, doe dat niet".
+    // "No, the other one", "nee, doe dat niet", also behind its name.
     static bool beginsWithNo(const QString &said);
     // The end of it promises more: "open the browser and", "put it in the".
     static bool isUnfinished(const QString &said);
+    // Whether they ask to be signed in somewhere: "log in", "kun je even inloggen?".
+    // Denied when they say not to, or that they do it themselves. Neither is a
+    // question about it, nor a page with that name. The last they say of it counts.
+    enum class SignIn { Unsaid, Asked, Denied };
+    static SignIn signIn(const QString &said);
+    // There is a question in it that takes an answer, and not only "can you open it?"
+    static bool wantsToKnow(const QString &said);
 };

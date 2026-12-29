@@ -14,6 +14,8 @@
 #include "capture.h"
 #include "eyes.h"
 #include "fakes.h"
+#include "hands.h"
+#include "waylandinput.h"
 
 namespace {
 
@@ -24,12 +26,27 @@ namespace {
 class FakeCompositor {
 public:
     // What is on the monitor "A".
-    const QImage screen;
+    // Only to be changed while nobody looks.
+    QImage screen;
     // The height it has from right after a picture on; 0 is no change.
     std::atomic<int> growsTo{0};
     // At this many times of being asked whether it is done, it breaks off the
     // connection with an error, right behind a window that came up.
     std::atomic<int> breaksAt{0};
+    // A small square on it, at this many pixels from the left; below 0 is none.
+    std::atomic<int> spot{-1};
+    // The windows there are, by the name that Hyprland gives them. Each looks like the
+    // monitor. Only to be changed while nobody is connected.
+    QByteArrayList windows;
+    // It still takes everything in, but says nothing any more.
+    std::atomic<bool> silent{false};
+    // It breaks off the connection as soon as a button goes down.
+    std::atomic<bool> breaksAtPress{false};
+    // What came of the buttons of a virtual pointer.
+    QStringList buttons() {
+        const QMutexLocker locker(&m_lock);
+        return m_buttons;
+    }
 
     explicit FakeCompositor(const QImage &screen) : screen(screen) {
         const QByteArray path = QFile::encodeName(m_directory.filePath("wayland"));
@@ -98,7 +115,8 @@ private:
                 return;
             answer(head[0], int(head[1] & 0xffff), arguments);
             // In one go, so that what belongs together is read together.
-            ::send(m_client, m_answer.constData(), size_t(m_answer.size()), MSG_NOSIGNAL);
+            if (!silent)
+                ::send(m_client, m_answer.constData(), size_t(m_answer.size()), MSG_NOSIGNAL);
             m_answer.clear();
         }
     }
@@ -124,14 +142,27 @@ private:
             m_objects[first] = "wl_registry";
             quint32 name = 0;
             for (const char *interface : {"wl_shm", "wl_output", "ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1",
-                                          "ext_foreign_toplevel_image_capture_source_manager_v1", "ext_foreign_toplevel_list_v1"})
+                                          "ext_foreign_toplevel_image_capture_source_manager_v1", "ext_foreign_toplevel_list_v1", "wl_output",
+                                          "wl_seat", "zwlr_virtual_pointer_manager_v1", "zwp_virtual_keyboard_manager_v1"})
                 tell(first, 0, number(++name) + text(interface) + number(4));
         } else if (kind == "wl_registry") {
             // A number, the name of the interface with its length, the version.
             const quint32 id = with.constLast();
             m_objects[id] = reinterpret_cast<const char *>(with.constData() + 2);
             if (m_objects[id] == "wl_output")
-                tell(id, 4, text("A"));
+                tell(id, 4, text(first == 2 ? "A" : "B"));
+            else if (m_objects[id] == "ext_foreign_toplevel_list_v1")
+                for (quint32 i = 0; i < quint32(windows.size()); ++i) {
+                    tell(id, 0, number(0xff000000 + i));
+                    tell(0xff000000 + i, 4, text(windows[i]));
+                }
+        } else if (kind == "zwlr_virtual_pointer_manager_v1" && request == 0) {
+            m_objects[with.value(1)] = "pointer";
+        } else if (kind == "pointer" && request == 2) {
+            const QMutexLocker locker(&m_lock);
+            m_buttons << QString("%1 %2").arg(with.value(1) == 0x110 ? "left" : "other", with.value(2) ? "down" : "up");
+            if (with.value(2) && breaksAtPress)
+                ::shutdown(m_client, SHUT_RDWR);
         } else if (kind == "ext_image_copy_capture_manager_v1" && request == 0) {
             m_objects[first] = "session";
             describe(first, screen.size());
@@ -139,7 +170,10 @@ private:
             m_objects[first] = "frame";
             m_session = object;
         } else if (kind == "frame" && request == 3) {
-            [[maybe_unused]] const ssize_t written = ::pwrite(m_pool, screen.constBits(), size_t(screen.sizeInBytes()), 0);
+            QImage now = screen;
+            if (spot >= 0)
+                QPainter(&now).fillRect(spot, 200, 20, 20, Qt::red);
+            [[maybe_unused]] const ssize_t written = ::pwrite(m_pool, now.constBits(), size_t(now.sizeInBytes()), 0);
             tell(object, 3);
             if (growsTo)
                 describe(m_session, {screen.width(), growsTo});
@@ -152,6 +186,8 @@ private:
     quint32 m_session = 0;
     QHash<quint32, QByteArray> m_objects;
     QByteArray m_answer;
+    QMutex m_lock;
+    QStringList m_buttons;
     std::thread m_thread;
 };
 
@@ -303,6 +339,245 @@ private slots:
         QVERIFY(lookNow(eyes, request).isValid());
     }
 
+    // The window in front is on A, and the user is on B.
+    void itWaitsForTheMonitorThatItLooksAt() {
+        FakeCompositor compositor(plain({2000, 1000}, Qt::white));
+        FakeHyprland desktop;
+        QByteArray monitors = desktop.answers["j/monitors"];
+        monitors.replace("\"focused\":true", "\"focused\":never").replace("\"focused\":false", "\"focused\":true").replace("never", "false");
+        desktop.answer("j/monitors", monitors);
+        Hyprland hyprland(desktop.directory.path());
+        Eyes eyes(&hyprland);
+        Eyes::Request request;
+        QVERIFY(lookNow(eyes, request).isValid());
+        // Nothing changes there, so it takes a while before that is certain.
+        request.settle = true;
+        QElapsedTimer clock;
+        clock.start();
+        const Observation seen = lookNow(eyes, request);
+        QCOMPARE(seen.region, QRect(0, 500, 2000, 1000));
+        QVERIFY2(clock.elapsed() >= 300, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    // To see what is different there has to be something to compare with, and that isn't
+    // to be a picture of every window and monitor there is.
+    void whatItComparesWithIsSmall() {
+        const QSize size(2560, 1440);
+        FakeCompositor compositor(plain(size, Qt::white));
+        for (int i = 0; i < 10; ++i)
+            compositor.windows << "w" + QByteArray::number(i);
+        FakeHyprland desktop;
+        desktop.answer("j/monitors", R"([{"id":0,"name":"A","width":2560,"height":1440,"x":0,"y":0,"scale":1,"focused":true,"activeWorkspace":{"name":"1"},"specialWorkspace":{"name":""}},
+            {"id":1,"name":"B","width":2560,"height":1440,"x":2560,"y":0,"scale":1,"focused":false,"activeWorkspace":{"name":"5"},"specialWorkspace":{"name":""}}])");
+        const auto inFront = [&](int front) {
+            QByteArrayList windows;
+            for (int i = 0; i < 10; ++i)
+                windows << QString(R"({"address":"0x%1","stableId":"w%1","pid":%2,"mapped":true,"hidden":false,"at":[0,0],"size":[2560,1440],"workspace":{"name":"1"},"monitor":0,
+                    "class":"editor","title":"Notes","fullscreen":0,"focusHistoryID":%3,"visible":%4})").arg(i).arg(i + 20).arg((i - front + 10) % 10).arg(i == front ? "true" : "false").toUtf8();
+            desktop.answer("j/clients", "[" + windows.join(',') + "]");
+        };
+        // In megabytes.
+        const auto inUse = [] {
+            QFile file("/proc/self/statm");
+            return file.open(QIODevice::ReadOnly) ? file.readAll().split(' ').value(1).toLongLong() * ::sysconf(_SC_PAGESIZE) / 1e6 : 0;
+        };
+        Hyprland hyprland(desktop.directory.path());
+        Eyes eyes(&hyprland);
+        const auto look = [&](const QString &monitor, int window) {
+            Eyes::Request request;
+            request.view = window < 0 ? "screen" : "window";
+            request.monitor = monitor;
+            inFront(qMax(0, window));
+            QString error;
+            const Observation seen = lookNow(eyes, request, &error);
+            QVERIFY2(seen.isValid() && seen.full.size() == size, qPrintable(error));
+        };
+        // What it takes to look at all is there after the first few times.
+        for (int i = 0; i < 3; ++i)
+            look("A", -1);
+        const double first = inUse();
+        double most = 0;
+        const auto measure = [&](const QString &monitor, int window) {
+            look(monitor, window);
+            most = qMax(most, inUse() - first);
+        };
+        measure("B", -1);
+        for (int i = 0; i < 10; ++i)
+            measure({}, i);
+        qInfo("Kept for two monitors and ten windows: %.1f MB at most", most);
+        // One picture is 15.
+        QVERIFY2(most < 40, qPrintable(QString::number(most)));
+    }
+
+    // And nothing at all stays of what is gone, private, or seen when something else was
+    // allowed. There is nothing to compare with then, so it counts as different.
+    void whatItMayNotKeepIsForgotten() {
+        FakeCompositor compositor(plain({2000, 1000}, Qt::white));
+        compositor.windows = {"a", "b"};
+        FakeHyprland desktop;
+        const QByteArray windows = desktop.answers["j/clients"];
+        Hyprland hyprland(desktop.directory.path());
+        Eyes eyes(&hyprland);
+        Eyes::Request request;
+        const auto changes = [&] {
+            QString error;
+            const Observation seen = lookNow(eyes, request, &error);
+            [&] { QVERIFY2(seen.isValid(), qPrintable(error)); }();
+            return seen.changed;
+        };
+        QVERIFY(changes());
+        QVERIFY(!changes());
+        // Another app is private now, and then not any more.
+        request.privateApps = QStringList{"vault"};
+        QVERIFY(changes());
+        QVERIFY(!changes());
+        // Only the window in front from now on, which is the browser.
+        request.view = "window";
+        QVERIFY(changes());
+        QVERIFY(!changes());
+        // The one behind it, and back.
+        desktop.bringForward("0x1");
+        QVERIFY(changes());
+        desktop.bringForward("0x2");
+        QVERIFY(!changes());
+        // It closes, and another gets its name.
+        QJsonArray without = QJsonDocument::fromJson(windows).array();
+        without.removeAt(1);
+        desktop.answer("j/clients", QJsonDocument(without).toJson());
+        desktop.bringForward("0x1");
+        changes();
+        desktop.answer("j/clients", windows);
+        QVERIFY(changes());
+    }
+
+    // A compositor that hangs takes everything in and never answers. Omargo can still be
+    // quit then, also in the middle of a look.
+    void itCanBeStoppedWhileNothingAnswers() {
+        FakeCompositor compositor(plain({2000, 1000}, Qt::white));
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        QElapsedTimer clock;
+        // Going on for ever ends the whole program.
+        ::alarm(30);
+        for (const int after : {0, 100}) {
+            compositor.silent = false;
+            auto eyes = std::make_unique<Eyes>(&hyprland);
+            QVERIFY(lookNow(*eyes, {}).isValid());
+            compositor.silent = true;
+            eyes->look({}, [](const Observation &, const QString &) {});
+            QTest::qWait(after);
+            clock.start();
+            eyes.reset();
+            QVERIFY2(clock.elapsed() < 1000, qPrintable(QString::number(clock.elapsed())));
+        }
+        ::alarm(0);
+        // Whoever does wait for it hears that there is no picture.
+        Capture capture;
+        clock.start();
+        ::alarm(30);
+        QVERIFY(capture.monitor("A").isNull());
+        ::alarm(0);
+        QVERIFY(!capture.error().isEmpty());
+        QVERIFY2(clock.elapsed() < 5000, qPrintable(QString::number(clock.elapsed())));
+        compositor.silent = false;
+        QCOMPARE(capture.monitor("A").size(), QSize(2000, 1000));
+    }
+
+    void theHandsCanBeStoppedWhileNothingAnswers() {
+        FakeCompositor compositor(plain({10, 10}, Qt::white));
+        FakeHyprland desktop;
+        {
+            WaylandInput input;
+            QVERIFY2(input.ready(), qPrintable(input.error()));
+            compositor.silent = true;
+            // Going on for ever ends the whole program.
+            ::alarm(30);
+            input.button(Input::Left, true);
+            QCOMPARE(input.error(), QString("The compositor doesn't answer."));
+        }
+        auto hands = std::make_unique<Hands>([] { return std::make_unique<WaylandInput>(); }, desktop.directory.path());
+        Hands::Step step;
+        step.action.type = Action::Click;
+        hands->perform(step);
+        QTest::qWait(100);
+        QElapsedTimer clock;
+        clock.start();
+        hands.reset();
+        ::alarm(0);
+        QVERIFY2(clock.elapsed() < 4000, qPrintable(QString::number(clock.elapsed())));
+    }
+
+    // An app that got a button down would keep dragging for ever: nobody else lets go of
+    // it when the connection that it came through is gone.
+    void aButtonIsLetGoOfAfterABreak() {
+        FakeCompositor compositor(plain({10, 10}, Qt::white));
+        WaylandInput input;
+        QVERIFY2(input.ready(), qPrintable(input.error()));
+        compositor.breaksAtPress = true;
+        input.button(Input::Left, true);
+        QVERIFY(!input.error().isEmpty());
+        // Nothing gets through any more, and nothing is done again by itself.
+        input.button(Input::Left, false);
+        input.moveTo({5, 5}, {0, 0, 10, 10});
+        QCOMPARE(compositor.buttons(), QStringList({"left down"}));
+        QVERIFY2(input.ready(), qPrintable(input.error()));
+        QVERIFY(input.error().isEmpty());
+        QCOMPARE(compositor.buttons(), QStringList({"left down", "left up"}));
+        input.releaseAll();
+        QVERIFY(input.connected());
+        QCOMPARE(compositor.buttons().size(), 2);
+    }
+
+    void itsOwnPointerIsNoChange() {
+        FakeCompositor compositor(plain({2000, 1000}, Qt::white));
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        Eyes eyes(&hyprland);
+        Eyes::Request request;
+        const auto changes = [&](int spot, const QRect &own, const QRect &within = {}) {
+            compositor.spot = spot;
+            request.own = own;
+            request.within = within;
+            return lookNow(eyes, request).changed;
+        };
+        const auto around = [](int spot) { return QRect(spot - 5, 695, 30, 30); };
+        QVERIFY(changes(300, around(300)));
+        QVERIFY(!changes(300, around(300)));
+        // Neither where it is now nor where it was.
+        QVERIFY(!changes(900, around(900)));
+        QVERIFY(!changes(-1, {}));
+        // Something else is one, unless it is outside what this is about.
+        QVERIFY(changes(300, around(900)));
+        QVERIFY(!changes(900, {}, QRect(1500, 500, 500, 1000)));
+        QVERIFY(changes(300, {}, QRect(0, 500, 800, 1000)));
+    }
+
+    void itsOwnArrowIsNoOtherButton() {
+        const auto with = [](const QRect &something) {
+            QImage picture = plain({2000, 1000}, Qt::white);
+            QPainter(&picture).fillRect(something, Qt::black);
+            return picture;
+        };
+        // On a monitor that is 500 down in the layout.
+        FakeCompositor compositor(with(QRect(900, 200, 34, 35)));
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        Eyes eyes(&hyprland);
+        Eyes::Request request;
+        const QPoint point(905, 705);
+        const Observation unknown = lookNow(eyes, request);
+        request.arrow = QRect(896, 696, 44, 44);
+        const Observation seen = lookNow(eyes, request);
+        QVERIFY(seen.isValid());
+        // It has gone from there since then.
+        compositor.screen = with({});
+        QVERIFY(!inspectNow(eyes, unknown, point).same);
+        QVERIFY(inspectNow(eyes, seen, point).same);
+        // What is next to it counts as much as ever.
+        compositor.screen = with(QRect(857, 181, 16, 48));
+        QVERIFY(!inspectNow(eyes, seen, point).same);
+    }
+
     void aDialogKnowsHowSharpItIs() {
         FakeCompositor compositor(plain({1800, 900}, Qt::white));
         FakeHyprland desktop;
@@ -314,6 +589,22 @@ private slots:
         const QImage dialog = inspectNow(eyes, seen, QPoint(600, 450)).dialog;
         QCOMPARE(dialog.size(), QSize(1500, 600));
         QCOMPARE(dialog.deviceIndependentSize(), QSizeF(1000, 400));
+    }
+
+    // Nor is what changes in Omargo's own window with the steps, which it does after
+    // each of them.
+    void itsOwnStepsAreNoChange() {
+        FakeCompositor compositor(plain({2000, 1000}, Qt::white));
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        Eyes eyes(&hyprland);
+        Eyes::Request request;
+        request.steps = QRect(1400, 500, 600, 1000);
+        QVERIFY(lookNow(eyes, request).changed);
+        compositor.spot = 1500;
+        QVERIFY(!lookNow(eyes, request).changed);
+        compositor.spot = 300;
+        QVERIFY(lookNow(eyes, request).changed);
     }
 };
 

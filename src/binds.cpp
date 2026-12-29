@@ -7,6 +7,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <utility>
 
 #include "hyprland.h"
 
@@ -87,6 +88,30 @@ const Binds::Bind *Binds::pressedBy(const QStringList &keys) const {
     const QSet<QString> wanted = together(keys);
     const auto found = std::find_if(all().cbegin(), all().cend(), [&](const Bind &bind) { return together(bind.keys) == wanted; });
     return keys.isEmpty() || found == all().cend() ? nullptr : &*found;
+}
+
+QVariantMap Binds::introduction() const {
+    // Easy to say, easy to picture, and nothing is lost when somebody tries one.
+    // A single word may as well be part of a conversation, so that isn't taken for one.
+    static const QStringList known{"Full screen", "Next workspace", "Clipboard manager", "Color picker", "File manager"};
+    static const QRegularExpression sayable("^(?=.* )[\\p{L} ]{3,24}$"), leaves("\\b(close|exit|quit|kill|lock|power|shut|restart|reboot|suspend|log ?out|delete|clear)", QRegularExpression::CaseInsensitiveOption);
+    QStringList wanted = known;
+    for (const Bind &bind : all())
+        if (sayable.match(bind.does).hasMatch() && !leaves.match(bind.does).hasMatch())
+            wanted << bind.does;
+    QVariantList examples;
+    QStringList taken;
+    for (const QString &does : std::as_const(wanted)) {
+        const Bind *bind = find(does);
+        // A key by its number, or one that only some keyboards have, tells nobody anything.
+        if (!bind || taken.contains(bind->does) || bind->keys.constLast().startsWith("code:") || bind->keys.constLast().startsWith("XF86"))
+            continue;
+        taken << bind->does;
+        examples << QVariantMap{{"does", bind->does}, {"keys", bind->keys.join(" + ")}};
+        if (examples.size() == 3)
+            break;
+    }
+    return {{"count", int(all().size())}, {"examples", examples}};
 }
 
 QString Binds::listed() const {

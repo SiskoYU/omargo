@@ -44,16 +44,18 @@ PanelWindow::PanelWindow(const QString &hyprland, QObject *parent) : QObject(par
         m_hyprland = qEnvironmentVariable("XDG_RUNTIME_DIR") + "/hypr/" + qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
 }
 
-void PanelWindow::setUp(QQmlEngine *engine) {
+PanelWindow *PanelWindow::setUp(QQmlEngine *engine) {
     static NoNetworkFactory offline;
     engine->setNetworkAccessManagerFactory(&offline);
-    engine->rootContext()->setContextProperty("panelWindow", new PanelWindow({}, engine));
+    auto *window = new PanelWindow({}, engine);
+    engine->rootContext()->setContextProperty("panelWindow", window);
     // The carets stand still, and the timer that would make them blink redraws
     // the window twice a second all the same.
     QGuiApplication::styleHints()->setCursorFlashTime(0);
+    return window;
 }
 
-void PanelWindow::setInput(QQuickWindow *window, const QRect &box, bool clickThrough) {
+void PanelWindow::setInput(QQuickWindow *window, const QRect &box, bool clickThrough, const QRect &hanging) {
     if (!window)
         return;
     if (m_window != window) {
@@ -64,7 +66,7 @@ void PanelWindow::setInput(QQuickWindow *window, const QRect &box, bool clickThr
     }
     // An empty region means "everywhere" to Qt, so nowhere is a spot outside
     // the window.
-    m_input = clickThrough || box.isEmpty() ? QRegion(-1, -1, 1, 1) : QRegion(box);
+    m_input = clickThrough || box.isEmpty() ? QRegion(-1, -1, 1, 1) : QRegion(box) + QRegion(hanging);
     apply();
 }
 
@@ -144,24 +146,47 @@ void PanelWindow::write(QQuickTextDocument *page, const QString &answer, const Q
     whole.endEditBlock();
 }
 
-void PanelWindow::setPosition(const QPoint &position) {
-    if (position == m_position)
+void PanelWindow::setPosition(const QPoint &position, bool found) {
+    if (position == m_position && found == m_found)
         return;
     m_position = position;
+    m_found = found;
     emit positionChanged();
 }
 
 void PanelWindow::locate(QQuickWindow *window, const QString &scope, int margin, bool low) {
     if (!window || !window->screen())
         return;
-    const QString monitor = window->screen()->name();
     const QRect screen = window->screen()->geometry();
-    const QString place = monitor + (low ? " low" : "");
+    connect(window->screen(), &QScreen::geometryChanged, this, &PanelWindow::forget, Qt::UniqueConnection);
+    m_located = window;
+    m_scope = scope;
+    m_monitor = window->screen()->name();
+    m_place = m_monitor + ' ' + scope + (low ? " low" : "");
     const int y = low ? screen.bottom() + 1 - margin - window->height() : screen.y() + margin;
-    setPosition(m_known.value(place, QPoint(screen.x() + (screen.width() - window->width()) / 2, y)));
+    setPosition(m_known.value(m_place, QPoint(screen.x() + (screen.width() - window->width()) / 2, y)), m_hyprland.isEmpty());
+    ask();
+}
+
+void PanelWindow::happened(const QString &event, const QString &about) {
+    if (event == "monitoradded" || event == "monitorremoved" || event == "configreloaded")
+        forget();
+    // Omargo's own arrow comes and goes with every task, and moves nothing.
+    else if ((event == "openlayer" || event == "closelayer") && about != "omargo-overlay" && m_located && m_located->isVisible())
+        ask();
+}
+
+// Nothing is where it was.
+void PanelWindow::forget() {
+    m_known.clear();
+    if (m_located && m_located->isVisible())
+        ask();
+}
+
+void PanelWindow::ask() {
     // An answer that comes after the panel went elsewhere is about where it was.
     const int asked = ++m_asked;
-    if (m_hyprland.isEmpty())
+    if (m_hyprland.isEmpty() || !m_located)
         return;
 
     auto *socket = new QLocalSocket(this);
@@ -170,20 +195,23 @@ void PanelWindow::locate(QQuickWindow *window, const QString &scope, int margin,
         if (error != QLocalSocket::PeerClosedError)
             socket->deleteLater();
     });
-    connect(socket, &QLocalSocket::disconnected, this, [this, socket, monitor, place, scope, asked] {
+    connect(socket, &QLocalSocket::disconnected, this, [this, socket, asked] {
         socket->deleteLater();
         if (asked != m_asked)
             return;
-        const QJsonObject levels = QJsonDocument::fromJson(socket->readAll()).object().value(monitor).toObject()
+        const QJsonObject levels = QJsonDocument::fromJson(socket->readAll()).object().value(m_monitor).toObject()
                                        .value("levels").toObject();
         for (const QJsonValue &level : levels) {
             for (const QJsonValue &surface : level.toArray()) {
                 const QJsonObject layer = surface.toObject();
-                if (layer.value("namespace").toString() != scope || layer.value("pid").toInteger() != QCoreApplication::applicationPid())
+                if (layer.value("namespace").toString() != m_scope || layer.value("pid").toInteger() != QCoreApplication::applicationPid())
                     continue;
+                // One that is still being made has no size, and no place either.
+                if (layer.value("w").toInt(1) < 1)
+                    return;
                 const QPoint found(layer.value("x").toInt(), layer.value("y").toInt());
-                m_known.insert(place, found);
-                setPosition(found);
+                m_known.insert(m_place, found);
+                setPosition(found, true);
                 return;
             }
         }

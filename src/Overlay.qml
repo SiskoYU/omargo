@@ -9,6 +9,10 @@ Window {
     id: overlay
 
     required property var modelData
+    // How much of the monitor's top the strip takes, where no label goes.
+    property int taken: 0
+    // What it was when the labels got their places. With less of it they stay there.
+    property int cleared: 0
 
     // Positions come in the global layout; a window starts at its monitor's corner.
     readonly property point corner: Qt.point(modelData.virtualX, modelData.virtualY)
@@ -31,7 +35,8 @@ Window {
     height: modelData.height
     color: "transparent"
     flags: Qt.FramelessWindowHint | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
-    visible: pointerHere || marks.length > 0
+    // Qt makes up a monitor without a size when the last one goes; see Panel.choose().
+    visible: modelData.width > 0 && modelData.height > 0 && (pointerHere || marks.length > 0)
 
     LayerShell.Window.scope: "omargo-overlay"
     LayerShell.Window.layer: LayerShell.Window.LayerOverlay
@@ -57,9 +62,10 @@ Window {
 
     function arrange() {
         const items = [];
+        cleared = taken;
         for (let i = 0; i < repeater.count; ++i)
             items.push(repeater.itemAt(i));
-        const places = Marks.arrange(marks, items.map(item => item.plateSize), { width: width, height: height });
+        const places = Marks.arrange(marks, items.map(item => item.plateSize), { width: width, height: height, top: taken });
         items.forEach((item, i) => {
             item.fresh = known.indexOf(written(item.mark)) < 0;
             item.place = places[i];
@@ -67,15 +73,30 @@ Window {
         known = marks.map(written);
     }
 
-    onMarksChanged: Qt.callLater(arrange)
-    onWidthChanged: Qt.callLater(arrange)
-    onHeightChanged: Qt.callLater(arrange)
+    onMarksChanged: soon.restart()
+    onWidthChanged: soon.restart()
+    onHeightChanged: soon.restart()
+    onTakenChanged: if (taken > cleared) soon.restart()
+    // Goes with the overlay when its monitor does, which Qt.callLater() doesn't.
+    Timer {
+        id: soon
+        interval: 0
+        onTriggered: overlay.arrange()
+    }
 
-    // It starts out where it is, instead of flying in from the corner.
-    onPointerHereChanged: {
-        companion.following = false;
-        if (pointerHere)
-            Qt.callLater(() => companion.following = true);
+    // How many frames there were since the arrow came here. The first can be from
+    // just before that, and the second is on the screen once there is a third.
+    property int frames: 0
+    onPointerHereChanged: frames = 0
+    Connections {
+        target: overlay
+        enabled: overlay.pointerHere && overlay.frames < 3
+        function onFrameSwapped() {
+            if (++overlay.frames < 3)
+                overlay.update();
+            else
+                assistant.pointerDrawn(Qt.rect(overlay.corner.x, overlay.corner.y, overlay.modelData.width, overlay.modelData.height));
+        }
     }
 
     Repeater {
@@ -109,14 +130,13 @@ Window {
     Companion {
         id: companion
         objectName: "companion"
-        property bool following: false
 
         visible: overlay.pointerHere
-        // Just off the spot, or the real pointer would cover it.
-        x: assistant.pointer.x - overlay.corner.x + 6
-        y: assistant.pointer.y - overlay.corner.y + 8
-        Behavior on x { enabled: companion.following; SmoothedAnimation { velocity: -1; duration: 120 } }
-        Behavior on y { enabled: companion.following; SmoothedAnimation { velocity: -1; duration: 120 } }
+        // Not before it shows, or it would be big at once on a slow start.
+        grown: overlay.frames > 0 && !assistant.pointerLeaving
+        // Right on the spot, and never behind: this is the pointer now.
+        x: assistant.pointer.x - overlay.corner.x
+        y: assistant.pointer.y - overlay.corner.y
     }
 
     Timer {

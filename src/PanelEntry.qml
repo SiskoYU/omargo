@@ -14,13 +14,18 @@ RowLayout {
     // More for a task that is under way, rather than a new request.
     property bool adding: false
     property bool canTalk: false
+    property string sign: adding ? "plus" : "pointer"
     // A click on the microphone keeps it on from then on, also without the panel.
     property bool staysOn: false
     property bool canSetUp: true
     property alias text: field.text
+    property alias caret: field.cursorPosition
     // The button that is pointed at or has the keyboard, in words.
     readonly property string hint: talk.hovered || talk.visualFocus ? talk.text
                                  : gear.hovered || gear.visualFocus ? gear.text : ""
+    // Out of sight it has nothing to do with what is typed: that is for another window,
+    // and Enter would send it to the AI.
+    enabled: visible
     signal typed()
     signal sent(string text)
     signal scrolled(bool up)
@@ -41,15 +46,14 @@ RowLayout {
         field.cursorPosition = field.length;
     }
 
-    onModeChanged: if (mode !== "listening") talk.latched = false
-
     Icon {
         Layout.alignment: Qt.AlignTop
         Layout.topMargin: 7
         Layout.rightMargin: 8
-        name: entry.adding ? "plus" : "pointer"
+        visible: entry.sign !== ""
+        name: entry.sign
         size: 18
-        color: entry.adding ? Look.quiet : entry.mode === "typing" ? theme.accent : Look.edge
+        color: entry.sign !== "pointer" ? Look.quiet : entry.mode === "typing" ? theme.accent : Look.edge
     }
 
     Flickable {
@@ -123,6 +127,7 @@ RowLayout {
                 y: field.topPadding
                 visible: field.text === "" && field.preeditText === ""
                 text: entry.placeholder
+                maximumLineCount: 1
                 font: field.font
                 color: Look.quiet
             }
@@ -143,64 +148,19 @@ RowLayout {
         Layout.rightMargin: 8
         Layout.alignment: Qt.AlignVCenter
         visible: live
-        live: entry.mode === "listening"
+        live: entry.visible && entry.mode === "listening"
     }
 
-    IconButton {
+    TalkButton {
         id: talk
         objectName: "talk"
-        // A short click leaves the microphone open until the next one; holding
-        // the button down closes it on letting go.
-        property bool latched: false
-        property real since: 0
-
         Layout.alignment: Qt.AlignTop
         visible: entry.canTalk && entry.mode !== "transcribing"
-        sign: "microphone"
-        text: !entry.staysOn ? qsTr("Hold to talk")
-            : assistant.listening ? qsTr("Stop listening") : qsTr("Click to keep listening, hold to say one thing")
-        ink: assistant.listening ? Look.accentText : entry.mode === "listening" || hovered || visualFocus ? Look.text : Look.quiet
-
-        function begin() {
-            since = Date.now();
-            latched = false;
-            entry.talked();
-        }
-
-        onPressed: entry.mode === "listening" ? entry.finished() : begin()
-        onReleased: letGo()
-        // Also when the pointer has moved off it by then.
-        onCanceled: letGo()
-
-        function letGo() {
-            if (since === 0)
-                return;
-            if (Date.now() - since > 350)
-                entry.finished();
-            else if (entry.staysOn)
-                entry.kept();
-            else
-                latched = true;
-            since = 0;
-        }
-        // From the keyboard there is no holding on to it. Enter is a click
-        // already, see IconButton.
-        Keys.onPressed: event => {
-            if (event.key !== Qt.Key_Space)
-                return;
-            event.accepted = true;
-            if (event.isAutoRepeat)
-                return;
-            if (entry.mode === "listening") {
-                entry.finished();
-            } else if (entry.staysOn) {
-                entry.kept();
-            } else {
-                begin();
-                latched = true;
-                since = 0;
-            }
-        }
+        hearing: entry.mode === "listening"
+        staysOn: entry.staysOn
+        onTalked: entry.talked()
+        onFinished: entry.finished()
+        onKept: entry.kept()
     }
     IconButton {
         id: gear

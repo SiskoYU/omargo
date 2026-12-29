@@ -15,8 +15,7 @@ public:
     void close() override;
     bool playing() const override;
     void expectSound(bool expected) override;
-    // Whether the sound of the speakers is being taken out right now.
-    bool withoutEcho() const;
+    bool withoutEcho() const override;
 
 private:
     struct Private;

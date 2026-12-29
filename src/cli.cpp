@@ -19,7 +19,7 @@ namespace {
 constexpr int longest = 64 * 1024; // Of a line, in bytes.
 
 const QStringList &names() {
-    static const QStringList all{"open", "toggle", "listen", "talk", "talk-end", "ask", "stop", "settings", "status", "quit"};
+    static const QStringList all{"open", "toggle", "listen", "talk", "talk-end", "ask", "stop", "settings", "status", "debug", "quit"};
     return all;
 }
 
@@ -98,6 +98,8 @@ QString help() {
         {"omargo stop", Cli::tr("Stop what Omargo is doing")},
         {"omargo settings", Cli::tr("Open the settings")},
         {"omargo status [--json]", Cli::tr("Tell what Omargo is doing")},
+        {"omargo debug [on|off]", Cli::tr("Keep a log of everything it does, for when something goes wrong")},
+        {"omargo debug mark", Cli::tr("Mark in that log that something went wrong just now")},
         {"omargo quit", Cli::tr("Quit Omargo")},
         {"omargo --help", Cli::tr("Show this list")},
         {"omargo --version", Cli::tr("Show the version")},
@@ -109,6 +111,17 @@ QString help() {
         + Cli::tr("What you ask this way is treated like anything you type: Omargo still asks you before a risky step. "
                   "No command can answer that question for you.")
         + '\n';
+}
+
+QString aboutDebugging(const QJsonObject &log, const QString &wish) {
+    const QString path = log.value("path").toString(), problem = log.value("problem").toString();
+    if (!problem.isEmpty())
+        return problem + '\n';
+    if (!log.value("on").toBool())
+        return (wish == "mark" ? Cli::tr("The debug log is off, so there is nothing to mark. Turn it on with: %1").arg("omargo debug on")
+                : path.isEmpty() ? Cli::tr("The debug log is off.") : Cli::tr("The debug log is off. The last one is %1").arg(path)) + '\n';
+    return (wish == "mark" ? Cli::tr("Marked in %1").arg(path) : Cli::tr("The debug log is on: %1").arg(path)) + '\n'
+        + Cli::tr("Read it before you share it. Nothing sends it anywhere.") + '\n';
 }
 
 QString describe(const QJsonObject &status) {
@@ -149,10 +162,11 @@ std::optional<int> Cli::run(const QStringList &arguments, QTextStream &out, QTex
         return 1;
     };
     const bool starting = word.isEmpty() || word == "start", asking = word == "ask";
-    const Command command{starting ? "open" : word, asking ? rest.join(' ').trimmed() : QString(),
+    const bool debugging = word == "debug" && (rest.isEmpty() || rest == QStringList{"on"} || rest == QStringList{"off"} || rest == QStringList{"mark"});
+    const Command command{starting ? "open" : word, asking || debugging ? rest.join(' ').trimmed() : QString(),
                           word == "status" && rest == QStringList{"--json"}};
     if (word == "open" || !names().contains(command.name)
-        || !(rest.isEmpty() || asking || command.json || startsHidden(arguments)))
+        || !(rest.isEmpty() || asking || debugging || command.json || startsHidden(arguments)))
         return fail(tr("Omargo doesn't know \"%1\". See what it can do with: %2")
                         .arg(arguments.mid(1).join(' '), "omargo --help"));
     if (asking && command.text.isEmpty())
@@ -162,7 +176,7 @@ std::optional<int> Cli::run(const QStringList &arguments, QTextStream &out, QTex
         return fail(tr("Omargo needs your desktop session, and there is none here (XDG_RUNTIME_DIR isn't set)."));
 
     QJsonObject request{{"command", command.name}};
-    if (asking)
+    if (asking || debugging)
         request["text"] = command.text;
     const QByteArray message = line(request);
     if (message.size() > longest)
@@ -189,6 +203,9 @@ std::optional<int> Cli::run(const QStringList &arguments, QTextStream &out, QTex
             out << line(status);
         } else if (command.name == "status") {
             out << describe(status);
+        } else if (debugging) {
+            out << aboutDebugging(status, command.text);
+            return status.value("problem").toString().isEmpty() && (command.text != "mark" || status.value("on").toBool()) ? 0 : 1;
         }
         return 0;
     }
@@ -255,7 +272,7 @@ void Cli::watch(QLocalSocket *client) {
                     m_unseen << client;
                 emit watchersChanged();
             }
-            if (names().contains(command.name) && command.name != "ask" && command.name != "status")
+            if (names().contains(command.name) && command.name != "ask" && command.name != "status" && command.name != "debug")
                 emit received(command);
         }
         if (client->bytesAvailable() >= longest)
@@ -294,17 +311,19 @@ void Cli::answer(QLocalSocket *client) {
         return;
     }
     const Command command{request.value("command").toString(), request.value("text").toString(), false};
-    const bool known = names().contains(command.name) && (command.name == "ask") == !command.text.trimmed().isEmpty();
+    const bool known = names().contains(command.name) && (command.name == "debug" || (command.name == "ask") == !command.text.trimmed().isEmpty());
 
     QJsonObject reply{{"ok", known}};
     if (!known)
         reply["error"] = "unknown command";
     else if (command.name == "status")
         reply["status"] = m_status ? m_status() : QJsonObject();
+    else if (command.name == "debug")
+        reply["status"] = m_debug ? m_debug(command.text) : QJsonObject();
     client->write(line(reply));
     client->flush();
     client->disconnectFromServer();
     // Last, since it may quit the app, and whoever asked shouldn't wait for it.
-    if (known && command.name != "status")
+    if (known && command.name != "status" && command.name != "debug")
         emit received(command);
 }

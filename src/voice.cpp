@@ -6,6 +6,7 @@
 #include <QLocale>
 #include <QMap>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTimer>
@@ -30,12 +31,16 @@ constexpr int rate = 16000, small = rate / 100, third = Voice::frame / small;
 constexpr int perSecond = 100;
 constexpr int before = 30; // Kept from before the first sound of it: a soft "h".
 constexpr int after = 20;
+constexpr int fewWords = rate * 5 / 2; // Samples. Shorter than this doesn't tell what language it is in.
 constexpr int guessAfter = 30; // Then the text is worked out already.
 constexpr int shortest = 10; // Less speech than that is a cough, or a key.
 constexpr int longestHeld = 120 * perSecond, longest = 60 * perSecond;
 // In milliseconds. The longest is also for a text that isn't there yet: until
 // then nobody knows whether they are in the middle of a sentence.
 constexpr int usualPatience = 800, longestPatience = 1800;
+// Each transcriber loads the whole speech model. One may still be at work on what was said
+// before; with more of them, for who talks in short sentences, each takes longer.
+constexpr int atOnce = 2;
 
 qreal loudness(const qint16 *samples, int count) {
     qreal sum = 0;
@@ -148,7 +153,9 @@ struct Voice::Private {
         bool alone = true;
         QProcess *process = nullptr;
         QString text, trouble;
-        bool closed = false, done = false;
+        bool closed = false, done = false, waits = false; // For another one to be done.
+        bool withoutCard = false; // The graphics card had no room for it.
+        bool staysHere = false; // As in Said.
         int voiced = 0; // How much was said since; a little is only a breath.
         int patience = usualPatience;
     };
@@ -160,11 +167,17 @@ struct Voice::Private {
     void forget();
     Clip *cut();
     void close(bool andListening = false);
+    int atWork() const; // How many transcribers.
     void transcribe(Clip *clip);
     void transcribed(Clip *clip);
     void deliver();
     void drop(Clip *clip);
     void openAgain();
+    void askLanguages();
+    // Whether to go by the language of the time before. Between a few languages
+    // English is what it hears by itself, and told that it is English it makes that
+    // of the others too.
+    bool isWorthTelling(const QString &code) const { return languages == QStringList("auto") || (languages.contains(code) && code != "en"); }
     void endListening();
     void fail(const QString &message);
     void setLevel(qreal level);
@@ -174,9 +187,12 @@ struct Voice::Private {
 
     Voice *q;
     Microphone *microphone;
-    QString transcriberProgram, language;
+    QString transcriberProgram, language, expected;
+    QStringList languages; // Those the user told Voxtype about, or "auto".
     Detector given, detector;
     std::function<int(const QString &)> patience;
+    std::function<bool()> mayOpen;
+    std::function<QStringList()> names;
     bool soundWillDo = false, wasAvailable = false;
 
     Mode mode = Held;
@@ -189,8 +205,9 @@ struct Voice::Private {
     int silent = 0; // Without any sound at all, in frames.
     bool begun = false, anything = false;
     int played = -1; // The last frame in which something else could be heard.
+    bool staysHere = false; // As in Said.
     int losses = 0;
-    QTimer silence, limit;
+    QTimer silence, limit, again;
     QList<Clip *> clips; // In the order they were said; only the last can be open.
 };
 
@@ -213,14 +230,19 @@ Voice::Voice(Microphone *microphone, const QString &transcriber, const Detector 
         if (!m_listening)
             return;
         d->forget();
-        // Who else records is found out again.
-        d->setObstacle({});
-        // PipeWire starts again when its settings change.
-        if (d->mode == Always && ++d->losses < 6)
-            QTimer::singleShot(1000, this, [this] { d->openAgain(); });
-        else
+        if (d->mode == Held) {
             d->fail(tr("Omargo couldn't use the microphone. Check that it is connected and try again."));
+            return;
+        }
+        // PipeWire starts again when its settings change, which takes a moment.
+        // After that it is a matter of waiting for whoever has to plug it in.
+        const bool gone = ++d->losses > 1;
+        // Who else records is found out again.
+        d->setObstacle(gone ? "gone" : "");
+        d->again.start(d->losses < 6 ? 1000 : 4000);
     });
+    d->again.setSingleShot(true);
+    connect(&d->again, &QTimer::timeout, this, [this] { d->openAgain(); });
     // A microphone that was unplugged gives no more sound, not even silence.
     d->silence.setInterval(1500);
     d->silence.setSingleShot(true);
@@ -250,14 +272,20 @@ Voice::~Voice() {
 
 bool Voice::available() const { return d->soundWillDo || d->canWrite(); }
 
-QString Voice::missing() const {
-    if (available())
-        return {};
-    return tr("To talk to Omargo, first install Voxtype, Omarchy's dictation: %1").arg("omarchy install dictation voxtype");
-}
+static QString withoutVoxtype() { return Voice::tr("To talk to Omargo, first install Voxtype, Omarchy's dictation: %1").arg("omarchy install dictation voxtype"); }
+
+QString Voice::missing() const { return available() ? QString() : withoutVoxtype(); }
 
 void Voice::setSoundWillDo(bool will) {
-    d->soundWillDo = will;
+    if (std::exchange(d->soundWillDo, will) != will) {
+        // What is being said now began before this, and what is on its way was over by then.
+        if (d->first < 0)
+            d->forget();
+        else
+            d->staysHere = true;
+        for (Private::Clip *clip : std::as_const(d->clips))
+            clip->staysHere = clip->staysHere || !will;
+    }
     if (const bool now = available(); now != d->wasAvailable) {
         d->wasAvailable = now;
         emit availableChanged();
@@ -270,10 +298,22 @@ void Voice::setSoundWillDo(bool will) {
 
 void Voice::setPatience(const std::function<int(const QString &)> &patience) { d->patience = patience; }
 
-void Voice::setLanguage(const QString &code) {
+void Voice::setMayOpen(const std::function<bool()> &mayOpen) { d->mayOpen = mayOpen; }
+
+void Voice::setNames(const std::function<QStringList()> &names) { d->names = names; }
+
+bool Voice::withoutEcho() const { return d->microphone->withoutEcho(); }
+
+static QString codeOnly(const QString &code) {
     static const QRegularExpression aCode("^[a-z]{2,3}$");
-    d->language = aCode.match(code).hasMatch() ? code : QString();
+    return aCode.match(code).hasMatch() ? code : QString();
 }
+
+void Voice::setLanguage(const QString &code) { d->language = codeOnly(code); }
+
+void Voice::expectLanguage(const QString &code) { d->expected = codeOnly(code); }
+
+QString Voice::expectedLanguage() const { return d->expected; }
 
 QVariantList Voice::languages() {
     QMap<QString, QVariant> byName;
@@ -309,11 +349,27 @@ void Voice::start(Mode mode, bool goesOn) {
     d->silent = d->losses = 0;
     d->forget();
     m_listening = true;
+    if (!goesOn || d->languages.isEmpty())
+        d->askLanguages();
     d->silence.start();
     if (mode == Held)
         d->limit.start();
     d->microphone->open(goesOn);
     emit listeningChanged();
+}
+
+// Every language in the world is too many to guess from: "no, CNN" came out in
+// Portuguese after an answer that had looked like that.
+void Voice::Private::askLanguages() {
+    QProcess *process = new QProcess(q);
+    connect(process, &QProcess::finished, q, [this, process](int code) {
+        static const QRegularExpression between("[\\s,]+");
+        if (code == 0)
+            languages = QString::fromUtf8(process->readAllStandardOutput()).split(between, Qt::SkipEmptyParts);
+        process->deleteLater();
+    });
+    connect(process, &QProcess::errorOccurred, process, &QObject::deleteLater);
+    process->start(transcriberProgram, {"config", "get", "whisper.language"});
 }
 
 void Voice::finish() {
@@ -340,9 +396,19 @@ void Voice::cancel() {
     d->endListening();
 }
 
+void Voice::forgetSaid() {
+    // When it is quiet already, the last of it was said as well.
+    const bool quiet = !d->clips.isEmpty() && !d->clips.last()->closed;
+    for (Private::Clip *clip : std::exchange(d->clips, {}))
+        d->drop(clip);
+    if (quiet)
+        d->forget();
+}
+
 void Voice::Private::endListening() {
     silence.stop();
     limit.stop();
+    again.stop();
     forget();
     setObstacle({});
     if (!q->m_listening)
@@ -359,6 +425,10 @@ void Voice::Private::fail(const QString &message) {
 void Voice::Private::openAgain() {
     if (!q->m_listening)
         return;
+    if (mayOpen && !mayOpen()) {
+        again.start(4000);
+        return;
+    }
     detector = given ? given : rnnoise();
     microphone->open(true);
 }
@@ -373,6 +443,7 @@ void Voice::Private::forget() {
     first = last = -1;
     lately = 0;
     played = -1;
+    staysHere = !soundWillDo;
     begun = false;
     setSpeaking(false);
     setLevel(0);
@@ -494,6 +565,7 @@ Voice::Private::Clip *Voice::Private::cut() {
     clip->samples = samples.mid(from * small, (to - from) * small);
     clip->began = Voice::now() - (frames - std::max(0, first)) * 10;
     clip->alone = played < 0;
+    clip->staysHere = staysHere;
     return clip;
 }
 
@@ -526,8 +598,17 @@ void Voice::Private::drop(Clip *clip) {
     delete clip;
 }
 
+int Voice::Private::atWork() const {
+    return std::count_if(clips.cbegin(), clips.cend(), [](const Clip *clip) { return clip->process; });
+}
+
 void Voice::Private::transcribe(Clip *clip) {
+    clip->waits = atWork() >= atOnce;
+    if (clip->waits)
+        return;
     if (!canWrite()) {
+        // It was there when this began. Whoever waits for the text hears that it won't come.
+        clip->trouble = withoutVoxtype();
         clip->done = true;
         deliver();
         return;
@@ -554,6 +635,13 @@ void Voice::Private::transcribe(Clip *clip) {
             ::_exit(1);
         ::fcntl(descriptor, F_SETFD, 0);
     });
+    if (clip->withoutCard) {
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        for (const char *cards : {"VK_DRIVER_FILES", "VK_ICD_FILENAMES"})
+            environment.insert(cards, "/dev/null");
+        environment.insert("CUDA_VISIBLE_DEVICES", "");
+        process->setProcessEnvironment(environment);
+    }
     connect(process, &QProcess::finished, q, [this, clip] { transcribed(clip); });
     connect(process, &QProcess::errorOccurred, q, [this, clip](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
@@ -565,22 +653,54 @@ void Voice::Private::transcribe(Clip *clip) {
     // The model is the user's own choice in voxtype. The source is not: what
     // they say here stays on this PC, even if their dictation doesn't.
     QStringList arguments{"--quiet", "--source", "local"};
-    if (!language.isEmpty())
-        arguments << "--language" << language;
+    const bool few = clip->samples.size() < fewWords;
+    QStringList before;
+    if (const QString spoken = language.isEmpty() && few && isWorthTelling(expected) ? expected : language; !spoken.isEmpty()) {
+        arguments << "--language" << spoken;
+        // The small models know few short Dutch answers: "ja, doe maar" came out as
+        // "ja, domer". Said beforehand they do, and nothing else became a yes by it.
+        // English does without, where it only made words out of noise.
+        if (few && spoken == "nl")
+            before << QStringLiteral("Ja, doe maar. Nee, niet doen. Stop maar. Wacht even. Wees even stil. Ga door.");
+    }
+    if (const QStringList known = names ? names() : QStringList(); !known.isEmpty())
+        before << known.join(", ") + '.';
+    if (!before.isEmpty())
+        arguments << "--initial-prompt" << before.join(' ');
     process->start(transcriberProgram, arguments << "transcribe" << QString("/proc/self/fd/%1").arg(descriptor));
 }
 
 void Voice::Private::transcribed(Clip *clip) {
     QProcess *process = std::exchange(clip->process, nullptr);
     clip->text = spoken(process->readAllStandardOutput());
-    if (process->readAllStandardError().contains("odel not found"))
+    const QByteArray errors = process->readAllStandardError();
+    // A large model that is loaded as well can leave no room on the graphics card.
+    // Without the card it takes a second longer, and it always goes.
+    static const QRegularExpression noRoom("out of (\\w+ )?memory", QRegularExpression::CaseInsensitiveOption);
+    if (process->exitCode() != 0 && !clip->withoutCard && noRoom.match(QString::fromUtf8(errors)).hasMatch()) {
+        process->deleteLater();
+        clip->withoutCard = true;
+        transcribe(clip);
+        return;
+    }
+    if (errors.contains("odel not found"))
         clip->trouble = tr("Voxtype has no speech model yet. Choose one with: %1").arg("omarchy voxtype model");
     else if (process->error() != QProcess::UnknownError || process->exitCode() != 0)
         clip->trouble = tr("Voxtype couldn't turn that into text. See what is wrong with: %1").arg("voxtype doctor");
+    // What it wrote before it broke off can be anything, and a "yes" among it answers nothing.
+    if (!clip->trouble.isEmpty())
+        clip->text.clear();
     process->deleteLater();
     clip->done = true;
     if (patience && !clip->text.isEmpty())
         clip->patience = patience(clip->text);
+    // More than one of them when the first can't be, such as without Voxtype by now.
+    while (atWork() < atOnce) {
+        const auto next = std::find_if(clips.cbegin(), clips.cend(), [](const Clip *other) { return other->waits; });
+        if (next == clips.cend())
+            break;
+        transcribe(*next);
+    }
     deliver();
 }
 
@@ -588,8 +708,9 @@ void Voice::Private::deliver() {
     while (!clips.isEmpty() && clips.first()->closed && clips.first()->done) {
         const std::unique_ptr<Clip> clip(clips.takeFirst());
         const bool always = q->m_listening && mode == Always;
-        // The sound is there either way.
-        if (!clip->trouble.isEmpty() && !soundWillDo) {
+        // The sound is there either way, when that may go to the AI.
+        const bool soundGoes = soundWillDo && !clip->staysHere;
+        if (!clip->trouble.isEmpty() && !soundGoes) {
             if (always)
                 q->cancel();
             emit q->failed(clip->trouble);
@@ -600,10 +721,10 @@ void Voice::Private::deliver() {
             emit q->failed(tr("I didn't hear anything."));
             continue;
         }
-        if (clip->text.isEmpty() && !soundWillDo)
+        if (clip->text.isEmpty() && !soundGoes)
             continue;
         if (written && (clip->text.isEmpty() || (mode == Always && isMadeUp(clip->text))))
             continue;
-        emit q->heard({clip->text, wav(clip->samples), clip->began, clip->alone});
+        emit q->heard({clip->text, wav(clip->samples), clip->began, clip->alone, !soundGoes});
     }
 }

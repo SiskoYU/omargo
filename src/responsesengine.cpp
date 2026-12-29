@@ -25,6 +25,26 @@ void ResponsesEngine::reset() {
     m_conversation = QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
 
+bool ResponsesEngine::goOnWith(const Choice &next) {
+    if (next.model != m_options.model)
+        passOn([](Entry *answer) {
+            QJsonArray kept;
+            for (const QJsonValue &item : std::as_const(answer->raw)) {
+                QJsonObject plain = item.toObject();
+                if (plain["type"].toString() == "reasoning")
+                    continue;
+                // By this name OpenAI knows that there was reasoning before it, and asks where it is.
+                plain.remove("id");
+                kept.append(plain);
+            }
+            answer->raw = kept;
+        });
+    m_options.model = next.model;
+    m_options.fast = next.fast;
+    m_noFast = false;
+    return true;
+}
+
 void ResponsesEngine::authorize(std::function<void(const QString &, const QString &)> done) {
     const QString missing = m_options.plan ? tr("You're not signed in to ChatGPT. Sign in again in Settings.") : QString();
     if (!m_token)
@@ -134,6 +154,7 @@ void ResponsesEngine::read(const EventStream::Event &event) {
     } else if (type == "response.incomplete") {
         if (response["incomplete_details"]["reason"].toString() == "content_filter")
             return refuse();
+        cutShort();
         wrapUp(response);
     } else if (type == "response.failed") {
         stumble(errorIn(0, response));

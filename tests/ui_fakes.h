@@ -12,6 +12,7 @@
 #include <QVariantMap>
 
 #include "learned.h"
+#include "progress.h"
 #include "settings.h"
 
 // Stand-ins for what the QML talks to, with the same properties, signals and
@@ -25,7 +26,19 @@ class FakeAssistant : public QObject {
     Q_PROPERTY(QString state MEMBER state NOTIFY stateChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(bool listening MEMBER listening NOTIFY listeningChanged)
+    Q_PROPERTY(bool nameFirst MEMBER nameFirst NOTIFY stateChanged)
+    Q_PROPERTY(bool toldToWait MEMBER toldToWait NOTIFY stateChanged)
+    Q_PROPERTY(bool missesName MEMBER missesName NOTIFY stateChanged)
+    Q_PROPERTY(QString waitsFor MEMBER waitsFor NOTIFY stateChanged)
     Q_PROPERTY(bool shown READ shown NOTIFY shownChanged)
+    Q_PROPERTY(bool docked MEMBER docked NOTIFY dockedChanged)
+    Q_PROPERTY(bool unseen MEMBER unseen NOTIFY unseenChanged)
+    Q_PROPERTY(QStringList upcomingActions MEMBER upcomingActions NOTIFY upcomingActionsChanged)
+    Q_PROPERTY(QStringList plan MEMBER plan NOTIFY planChanged)
+    Q_PROPERTY(int planPart MEMBER planPart NOTIFY planChanged)
+    Q_PROPERTY(QVariantList planDone MEMBER planDone NOTIFY planChanged)
+    Q_PROPERTY(bool heardMore MEMBER heardMore NOTIFY heardMoreChanged)
+    Q_PROPERTY(Progress *progress READ progressModel CONSTANT)
     Q_PROPERTY(QString request MEMBER request NOTIFY requestChanged)
     Q_PROPERTY(QString answer MEMBER answer NOTIFY answerChanged)
     Q_PROPERTY(QString step MEMBER step NOTIFY stepChanged)
@@ -35,25 +48,53 @@ class FakeAssistant : public QObject {
     Q_PROPERTY(QVariantMap problem MEMBER problem NOTIFY problemChanged)
     Q_PROPERTY(QPointF pointer MEMBER pointer NOTIFY pointerChanged)
     Q_PROPERTY(bool pointerVisible MEMBER pointerVisible NOTIFY pointerVisibleChanged)
+    Q_PROPERTY(bool pointerLeaving MEMBER pointerLeaving NOTIFY pointerLeavingChanged)
     Q_PROPERTY(QVariantList marks MEMBER marks NOTIFY marksChanged)
     Q_PROPERTY(QString screen MEMBER screen NOTIFY screenChanged)
     Q_PROPERTY(bool wantsKeyboard MEMBER wantsKeyboard NOTIFY wantsKeyboardChanged)
     Q_PROPERTY(bool draft MEMBER draft)
     Q_PROPERTY(bool clickThrough MEMBER clickThrough NOTIFY clickThroughChanged)
     Q_PROPERTY(bool needsRepair MEMBER needsRepair NOTIFY needsRepairChanged)
+    Q_PROPERTY(QString awaited MEMBER awaited NOTIFY awaitedChanged)
 
 public:
     using QObject::QObject;
 
-    QString state = "hidden", request, answer, step, screen;
+    QString state = "hidden", request, answer, step, screen, waitsFor;
     int stepCount = 0;
-    bool listening = false, slow = false, away = false, pointerVisible = false, wantsKeyboard = false, draft = false, clickThrough = false, needsRepair = false;
+    bool listening = false, nameFirst = false, toldToWait = false, missesName = false, slow = false, away = false, pointerVisible = false, pointerLeaving = false, wantsKeyboard = false, draft = false, clickThrough = false, needsRepair = false;
+    // The strip under the desktop's bar, rather than the small panel.
+    bool docked = false, unseen = false;
+    QStringList upcomingActions, plan;
+    int planPart = 0;
+    QVariantList planDone;
+    bool heardMore = false;
+    void follow(const QStringList &parts, int part) {
+        plan = parts;
+        planPart = part;
+        planDone.clear();
+        for (int i = 0; i < parts.size(); ++i)
+            planDone << (i < part);
+        emit planChanged();
+    }
+    Progress progress;
+    Progress *progressModel() { return &progress; }
+    void setDocked(bool there) {
+        docked = there;
+        emit dockedChanged();
+    }
+    void expect(const QStringList &next) {
+        upcomingActions = next;
+        emit upcomingActionsChanged();
+    }
     QVariantMap confirmation, problem;
     QPointF pointer;
     QVariantList marks;
 
     QStringList calls;
-    QRect box;
+    QRect box, hanging;
+    // The monitors that the arrow was on the screen of.
+    QList<QRect> drawn;
 
     bool busy() const { return QStringList{"thinking", "acting", "confirming", "paused"}.contains(state); }
     bool shown() const { return state != "hidden" && !away; }
@@ -90,7 +131,22 @@ public:
         calls << "hide";
         become("hidden");
     }
-    Q_INVOKABLE void ask(const QString &text) { calls << "ask " + text; }
+    Q_INVOKABLE void putAway() {
+        calls << "putAway";
+        setDocked(false);
+    }
+    // Omargo begins with it before this is over.
+    Q_INVOKABLE void ask(const QString &text) {
+        calls << "ask " + text;
+        if (!asked.isEmpty())
+            becomeHere(asked);
+    }
+    // The keyboard stays where it is.
+    void becomeHere(const QString &next) {
+        state = next;
+        emit stateChanged();
+    }
+    QString asked;
     Q_INVOKABLE void prepare() { calls << "prepare"; }
     Q_INVOKABLE void startListening() {
         calls << "startListening";
@@ -101,18 +157,30 @@ public:
         become("transcribing");
     }
     Q_INVOKABLE void stop() { calls << "stop"; }
+    Q_INVOKABLE void pause() { calls << "pause"; }
     Q_INVOKABLE void resume() { calls << "resume"; }
     Q_INVOKABLE void confirm(bool yes) { calls << (yes ? "confirm yes" : "confirm no"); }
     Q_INVOKABLE void retry() { calls << "retry"; }
     Q_INVOKABLE void repair() { calls << "repair"; }
     Q_INVOKABLE void clearMarks() { calls << "clearMarks"; }
+    QString awaited;
+    Q_INVOKABLE void stopAwaiting() { calls << "stopAwaiting"; }
     Q_INVOKABLE void startOver() { calls << "startOver"; }
-    Q_INVOKABLE void setPanelBox(const QRect &panel) { box = panel; }
+    Q_INVOKABLE void setPanelBox(const QRect &panel, const QRect &under) {
+        box = panel;
+        hanging = under;
+    }
+    Q_INVOKABLE void pointerDrawn(const QRect &monitor) { drawn << monitor; }
 
 signals:
     void stateChanged();
     void listeningChanged();
     void shownChanged();
+    void dockedChanged();
+    void unseenChanged();
+    void upcomingActionsChanged();
+    void planChanged();
+    void heardMoreChanged();
     void requestChanged();
     void answerChanged();
     void stepChanged();
@@ -121,11 +189,13 @@ signals:
     void problemChanged();
     void pointerChanged();
     void pointerVisibleChanged();
+    void pointerLeavingChanged();
     void marksChanged();
     void screenChanged();
     void wantsKeyboardChanged();
     void clickThroughChanged();
     void needsRepairChanged();
+    void awaitedChanged();
     void pressed();
     void settingsRequested();
 };
@@ -134,6 +204,7 @@ class FakeProviders : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantList list MEMBER list NOTIFY changed)
     Q_PROPERTY(QVariantMap current READ current NOTIFY changed)
+    Q_PROPERTY(bool hearsNow MEMBER hearsNow NOTIFY changed)
 
 public:
     explicit FakeProviders(Settings *settings, QObject *parent = nullptr) : QObject(parent), m_settings(settings) {
@@ -144,7 +215,8 @@ public:
             QVariantMap one{{"id", id}, {"name", name}, {"kind", kind}, {"about", about}, {"privacy", privacy},
                             {"leavesPc", kind != "local"}, {"state", state}, {"status", status}, {"address", ""},
                             {"addressable", kind == "local"}, {"hasKey", false}, {"model", ""}, {"models", QVariantList()},
-                            {"link", "https://example.org/" + id}};
+                            {"link", "https://example.org/" + id}, {"proof", state == "ready" ? "found" : ""}, {"testedOn", ""},
+                            {"preview", QStringList{"chatgpt", "openai", "anthropic", "gemini", "mistral", "openrouter", "omarchy"}.contains(id)}};
             one.insert(more);
             list << one;
         };
@@ -153,14 +225,15 @@ public:
         };
         add("ollama", "Ollama", "local", made("Runs open models on your own graphics card."), here, "ready", made("Ready"),
             {{"address", "http://localhost:11434"}, {"model", "seer:8b"},
+             {"comparison", QVariantMap{{"running", false}, {"scores", QVariantList()}, {"message", ""}}},
              {"models", QVariantList{model("seer:8b", "Seer 8B", true, made("A good fit for this PC")),
                                      model("seer:30b", "Seer 30B", false, made("Needs 20 GB of video memory; this PC has 12 GB"))}}});
         add("llamacpp", "llama.cpp", "local", made("A small, fast server for a model you downloaded."), here, "missing",
             made("Nothing answers at localhost:8080. Start llama-server, or change the address."), {{"address", "http://localhost:8080"}});
-        add("custom", made("Another server"), "local", made("Any server that speaks the OpenAI way."), here, "missing",
+        add("custom", made("Another server"), "local", made("A server that speaks OpenAI's Chat Completions, with pictures and tools."), here, "missing",
             made("No address yet"), {{"link", ""}});
         add("chatgpt", "ChatGPT", "subscription", made("With your Plus, Pro or Business plan."),
-            made("Your screen goes to OpenAI while Omargo works on a request."), "ready", made("Ready"),
+            made("Your screen goes to OpenAI while Omargo works on a request."), "ready", made("Using ChatGPT plan"),
             {{"model", "large"}, {"models", QVariantList{model("large", "Large", true, ""), model("small", "Small", true, made("Faster"))}},
              {"canBeFast", true}, {"fast", false}, {"account", "you@example.org"}});
         add("codex", "Codex", "subscription", made("Through the Codex program on this PC."),
@@ -178,6 +251,7 @@ public:
 
     QVariantList list;
     QStringList calls;
+    bool hearsNow = false;
 
     QVariantMap current() const { return find(m_settings->provider()); }
     Q_INVOKABLE QVariantMap find(const QString &id) const {
@@ -226,12 +300,36 @@ public:
     Q_INVOKABLE void cancelSignIn() { calls << "cancelSignIn"; }
     Q_INVOKABLE void signOut(const QString &id) { calls << "signOut " + id; }
     Q_INVOKABLE void test(const QString &id) { calls << "test " + id; }
+    void testSays(const QString &id, bool ok, const QString &message) {
+        if (ok)
+            change(id, {{"proof", "tested"}, {"testedOn", QDate::currentDate().toString(Qt::ISODate)}});
+        emit tested(id, ok, message);
+    }
+    Q_INVOKABLE void tune(const QString &id, const QString &option, const QVariant &value) {
+        calls << "tune " + id + " " + option + " " + value.toString();
+        QVariantMap tuning = find(id).value("tuning").toMap();
+        tuning[option] = value;
+        // What was compared before is about how it was.
+        change(id, {{"tuning", tuning}, {"comparison", QVariantMap{{"running", false}, {"scores", QVariantList()}, {"message", ""}}}});
+    }
+    Q_INVOKABLE void preset(const QString &id) { calls << "preset " + id; }
+    Q_INVOKABLE void resetTuning(const QString &id) { calls << "resetTuning " + id; }
+    Q_INVOKABLE void compare(const QString &id) {
+        calls << "compare " + id;
+        change(id, {{"comparison", QVariantMap{{"running", true}, {"scores", QVariantList()}, {"message", ""}}}});
+    }
+    void compareSays(const QString &id, const QVariantList &scores, bool over, const QString &message) {
+        change(id, {{"comparison", QVariantMap{{"running", !over}, {"scores", scores}, {"message", message}}}});
+        emit compared(id, scores, over, message);
+    }
+    Q_INVOKABLE void cancelComparing(const QString &id) { calls << "cancelComparing " + id; }
 
 signals:
     void changed();
     void engineChanged();
     void signInFinished(const QString &id, bool ok, const QString &message);
     void tested(const QString &id, bool ok, const QString &message);
+    void compared(const QString &id, const QVariantList &scores, bool over, const QString &message);
 
 private:
     Settings *m_settings;
@@ -271,15 +369,63 @@ signals:
 class FakeSpeaker : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool available MEMBER available NOTIFY availableChanged)
+    Q_PROPERTY(QVariantList voices MEMBER voices NOTIFY availableChanged)
 
 public:
     using QObject::QObject;
     bool available = true;
+    QVariantList voices;
     int looked = 0;
     Q_INVOKABLE void lookAgain() { ++looked; }
 
 signals:
     void availableChanged();
+};
+
+class FakeBrowsers : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool available MEMBER available NOTIFY changed)
+    Q_PROPERTY(bool telling MEMBER telling NOTIFY changed)
+    Q_PROPERTY(QString names MEMBER names NOTIFY changed)
+    Q_PROPERTY(QString problem MEMBER problem NOTIFY changed)
+
+public:
+    using QObject::QObject;
+    bool available = true, telling = false, fails = false;
+    QString names = "Chromium", problem;
+    Q_INVOKABLE void set(bool on) {
+        telling = on && !fails;
+        problem = fails ? "It can't be changed." : "";
+        emit changed();
+    }
+    Q_INVOKABLE void refresh() {}
+
+signals:
+    void changed();
+};
+
+class FakeDebugLog : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool on MEMBER on NOTIFY changed)
+    Q_PROPERTY(QString path MEMBER path NOTIFY changed)
+    Q_PROPERTY(QString place MEMBER path NOTIFY changed)
+    Q_PROPERTY(QString problem MEMBER problem NOTIFY changed)
+    Q_PROPERTY(int marked MEMBER marked NOTIFY markedChanged)
+
+public:
+    using QObject::QObject;
+    bool on = false;
+    QString path, problem;
+    int marked = 0;
+    Q_INVOKABLE void mark(const QString & = {}) {
+        ++marked;
+        emit markedChanged();
+    }
+    Q_INVOKABLE void clear() { setProperty("path", QString()); }
+
+signals:
+    void changed();
+    void markedChanged();
 };
 
 class FakeBarIcon : public QObject {
@@ -365,6 +511,16 @@ private:
     Settings *m_settings;
 };
 
+class FakeBinds : public QObject {
+    Q_OBJECT
+
+public:
+    QVariantMap known{{"count", 128}, {"examples", QVariantList{QVariantMap{{"does", "Full screen"}, {"keys", "super + F"}},
+                                                                QVariantMap{{"does", "Next workspace"}, {"keys", "super + TAB"}},
+                                                                QVariantMap{{"does", "Clipboard manager"}, {"keys", "super + ctrl + V"}}}}};
+    Q_INVOKABLE QVariantMap introduction() const { return known; }
+};
+
 // All of them, made known to an engine under the names the QML uses.
 struct Fakes {
     explicit Fakes(const QString &settingsFile)
@@ -377,8 +533,11 @@ struct Fakes {
     FakeVoice voice;
     FakeSpeaker speaker;
     FakeBarIcon barIcon;
+    FakeBrowsers browsers;
+    FakeDebugLog debugLog;
     FakeHistory history;
     FakeShortcut shortcut;
+    FakeBinds binds;
 
     void introduce(QQmlEngine *engine) {
         QQmlContext *context = engine->rootContext();
@@ -389,7 +548,10 @@ struct Fakes {
         context->setContextProperty("voice", &voice);
         context->setContextProperty("speaker", &speaker);
         context->setContextProperty("barIcon", &barIcon);
+        context->setContextProperty("browsers", &browsers);
+        context->setContextProperty("debugLog", &debugLog);
         context->setContextProperty("history", &history);
         context->setContextProperty("shortcut", &shortcut);
+        context->setContextProperty("binds", &binds);
     }
 };

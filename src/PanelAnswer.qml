@@ -50,7 +50,7 @@ Item {
             width: view.width - 12
             readOnly: true
             selectByMouse: true
-            activeFocusOnTab: view.visible
+            activeFocusOnTab: view.visible || activeFocus
             textFormat: TextEdit.MarkdownText
             wrapMode: TextEdit.Wrap
             color: Look.text

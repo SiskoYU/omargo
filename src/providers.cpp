@@ -1,6 +1,8 @@
 #include "providers.h"
 
+#include <QDate>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
@@ -23,6 +25,7 @@
 #include "chatengine.h"
 #include "codexengine.h"
 #include "modellists.h"
+#include "modeltrial.h"
 #include "presstest.h"
 #include "responsesengine.h"
 
@@ -128,6 +131,10 @@ QString tidied(const QString &id, QString address) {
     QString path = url.path();
     static const QRegularExpression end("(/chat/completions|/responses|/models)?/*$");
     path.remove(end);
+    // LM Studio's own API, which Omargo finds from where the server begins.
+    static const QRegularExpression own("/api/v[01](/chat)?$");
+    if (id == "lmstudio")
+        path.remove(own);
     if (id != "custom" && path.endsWith("/v1"))
         path.chop(3);
     if (id == "custom" && path.isEmpty())
@@ -149,6 +156,9 @@ struct Found {
     QString address;
     QList<AiModel> models;
     bool listed = false; // The provider said which models it has, even if that is none.
+    // What this look says about the model, when that is something else than that it
+    // is in the list: "saved", "limited" or "unsure", as in proof.
+    QString proof = {};
 };
 
 struct Suggestion {
@@ -166,6 +176,7 @@ struct Entry {
     QString address;
     QList<AiModel> models;
     bool listed = false;
+    QString proof; // As the last look or request had it; proof() says what the user reads.
     // The model used while the user hasn't picked one. It stays the same while
     // it is there, so that a new one in the list doesn't end a conversation.
     QString automatic;
@@ -190,8 +201,32 @@ struct Providers::Private {
     QList<Entry> entries;
     QHash<QString, QString> keys; // As the keyring gave them.
     QHash<QString, QList<std::function<void(const QString &)>>> reading;
-    QHash<QString, bool> abilities; // Of Ollama's models, by digest: these never change.
-    QHash<QString, PressTest *> tests;
+    struct Ability {
+        bool press = false, direct = false;
+    };
+    QHash<QString, Ability> abilities; // Of Ollama's models, by digest: these never change.
+    // Which version of a model Ollama had last, by server and name.
+    QHash<QString, QString> versions;
+    QElapsedTimer sinceVersions;
+    // What Ollama says about one model at this moment.
+    struct Standing {
+        bool known = false; // It said so.
+        bool off = false; // Nobody is there to say anything, or to be sent anything.
+        bool here = false; // The model is there, and runs on that PC itself.
+        QString version;
+    };
+    // Those going on, each with what it was made from.
+    QHash<QString, std::pair<PressTest *, ProviderPlaces::Recipe>> tests;
+    QHash<QString, std::pair<ModelTrial *, ProviderPlaces::Recipe>> trials;
+    // How the last one of each model went or is going, by server and name.
+    struct Comparison {
+        bool running = false;
+        QVariantList scores;
+        QString message;
+    };
+    QHash<QString, Comparison> comparisons;
+    // Waits for the end of a turn that has another model than the user wants by now.
+    QTimer *ending = nullptr;
     QSet<QString> savingKey; // The keyring has yet to answer.
     QHash<QString, int> keyChanges; // Which change of a key is the last one.
     QString inUse;
@@ -210,9 +245,11 @@ struct Providers::Private {
     // What each is, in words.
     static QString nameOf(const QString &id);
     static QString aboutOf(const QString &id);
-    static QString privacyOf(const QString &id, const QString &address);
+    QString privacyOf(const QString &id, const QString &address) const;
+    static bool isPreview(const QString &id) { return !QStringList{"ollama", "llamacpp", "lmstudio", "custom", "codex"}.contains(id); }
 
     QString addressOf(const Entry &entry) const;
+    QString serviceOf(const Entry &entry) const;
     QString chosen(const Entry &entry) const;
     // A server that was found, but has no list. It works all the same, as long
     // as the user knows a name.
@@ -220,6 +257,10 @@ struct Providers::Private {
         return entry.id == "custom" && entry.state == "ready" && !entry.listed && !entry.address.isEmpty();
     }
     Found shown(const Entry &entry) const;
+    QString proof(const Entry &entry) const;
+    QString testedOn(const Entry &entry, const QString &how = "on") const;
+    void keepTest(const ProviderPlaces::Recipe &of, bool good);
+    void learn(const QString &id, const QString &proof);
     QVariantMap map(const Entry &entry) const;
 
     bool takesKey(const QString &id) const { return !QStringList{"omarchy", "chatgpt", "codex"}.contains(id) && kindOf(id); }
@@ -229,8 +270,14 @@ struct Providers::Private {
     void look(const QString &id, bool mayAskKeyring);
     void finish(const QString &id, int round, const Found &found);
     void lookLocal(const QString &id, int round, const QString &key);
+    bool canBegin(const QString &id, const Found &found) const;
     void ask(const QString &id, const QString &base, const QString &key, const Told &told);
     void askOllama(const QString &base, const QString &key, const Told &told);
+    void askVersion(const QString &address, const QString &model, const std::function<void(const Standing &now)> &done);
+    void saw(const QString &address, const QString &model, const Standing &now);
+    void makeSure(const QString &address, const QString &model, const std::function<void(const QString &problem)> &done);
+    void checkVersion(const Entry &entry);
+    static QString notThere(const QString &model) { return tr("%1 isn't there right now. Pick another model, or bring it back.").arg(model); }
     void askLlamaCpp(const QString &base, const QString &key, const Told &told);
     void askLmStudio(const QString &base, const QString &key, const Told &told);
     void askCustom(const QString &base, const QString &key, const Told &told);
@@ -243,6 +290,7 @@ struct Providers::Private {
     static Suggestion suggestion(const QString &id, bool large);
     static QString orLarger(const QString &id);
     static Found trouble(const JsonAnswer &answer);
+    static bool isLimit(const JsonAnswer &answer) { return answer.status == 429 || answer.status == 402; }
     void knock(const QString &address, const std::function<void(bool)> &done);
 
     double videoMemory() const;
@@ -252,11 +300,31 @@ struct Providers::Private {
 
     ProviderPlaces::Recipe recipe(const Entry &entry) const;
     bool canBeFast(const Entry &entry) const;
+    static QString versionKey(const QString &address, const QString &model) { return LocalProfile::endpoint(address) + '\n' + model; }
+    static QString comparisonKey(const QString &id, const QString &address, const QString &model) { return id + '\n' + versionKey(address, model); }
+    QString version(const Entry &entry) const;
+    // Where Settings keeps what is about this model on this server.
+    QString placeOf(const Entry &entry) const { return LocalProfile::endpoint(serviceOf(entry)); }
+    LocalProfile suggested(const Entry &entry, bool *measured = nullptr) const;
+    LocalProfile profile(const Entry &entry) const;
+    void setProfile(const Entry &entry, const LocalProfile &profile);
+    Calibration calibration(const Entry &entry) const;
+    LocalProfile inEffect(const Entry &entry) const;
+    // Pressing at a place is for who has shown to be good at it, once the user has
+    // asked for something else than the usual.
+    static bool hasToShow(const LocalProfile &profile) { return profile.compact || profile.normalized; }
+    bool mayPoint(const Entry &entry, const LocalProfile &profile) const { return !hasToShow(profile) || calibration(entry).covers(version(entry), profile); }
+    void tellComparison(const ProviderPlaces::Recipe &of, const QVariantList &scores, bool over, const QString &message);
+    QVariantMap tuning(const Entry &entry) const;
+    QVariantMap comparison(const Entry &entry) const;
+    void dropTests();
     bool hears(const Entry &entry) const;
     bool ready(const Entry &entry, QString *why) const;
     Engine *build(const ProviderPlaces::Recipe &recipe);
+    bool goesOn(const ProviderPlaces::Recipe &wanted, bool able);
     void settle();
     void runTest(const QString &id);
+    void listen(Engine *engine, const QString &id, Qt::ConnectionType when);
 };
 
 QString Providers::Private::nameOf(const QString &id) {
@@ -295,7 +363,7 @@ QString Providers::Private::aboutOf(const QString &id) {
     if (id == "omarchy")
         return tr("The models Omarchy sets up on this PC itself, with “omarchy models”.");
     if (id == "custom")
-        return tr("Any server that understands OpenAI's language, on this PC or somewhere else.");
+        return tr("A server that speaks OpenAI's Chat Completions, with pictures and tools. It can be on this PC or somewhere else.");
     if (id == "chatgpt")
         return tr("Uses the ChatGPT plan you already have. No key needed.");
     if (id == "codex")
@@ -311,11 +379,12 @@ QString Providers::Private::aboutOf(const QString &id) {
     return tr("Models from many companies with one account.");
 }
 
-QString Providers::Private::privacyOf(const QString &id, const QString &address) {
+QString Providers::Private::privacyOf(const QString &id, const QString &address) const {
     if (id == "chatgpt" || id == "openai")
         return tr("Pictures of your screen go to OpenAI.");
     if (id == "codex")
-        return tr("Pictures of your screen go to OpenAI, through Codex, and so does the sound of what you say to Omargo.");
+        return settings->hearing() == "ai" ? tr("Pictures of your screen go to OpenAI, through Codex, and so does the sound of what you say to Omargo.")
+                                           : tr("Pictures of your screen go to OpenAI, through Codex.");
     if (id == "anthropic")
         return tr("Pictures of your screen go to Anthropic.");
     if (id == "gemini")
@@ -356,6 +425,23 @@ QString Providers::Private::addressOf(const Entry &entry) const {
     return {};
 }
 
+// Where its requests go.
+QString Providers::Private::serviceOf(const Entry &entry) const {
+    if (entry.id == "omarchy") {
+        const QString model = chosen(entry);
+        for (const AiModel &one : entry.models)
+            if (one.id == model)
+                return one.address;
+        return {};
+    }
+    if (isKind(entry.id, "local")) {
+        const QString address = addressOf(entry);
+        return address + (entry.id == "custom" || address.isEmpty() ? "" : "/v1");
+    }
+    return entry.id == "codex" ? QString() : entry.id == "anthropic" ? places.anthropic : entry.id == "gemini" ? places.gemini
+        : entry.id == "mistral" ? places.mistral : entry.id == "openrouter" ? places.openRouter : places.openAi;
+}
+
 QString Providers::Private::chosen(const Entry &entry) const {
     const QString own = settings->providerOption(entry.id, "model");
     if (!own.isEmpty())
@@ -380,7 +466,57 @@ Found Providers::Private::shown(const Entry &entry) const {
     for (const AiModel &candidate : entry.models)
         if (candidate.id == model)
             return found;
-    return {"model", tr("%1 isn't there right now. Pick another model, or bring it back.").arg(model), {}, {}, {}, false};
+    return {"model", notThere(model), {}, {}, {}, false};
+}
+
+// What is really known about the chosen model. That is another matter than whether
+// the user may go ahead, which is the state.
+QString Providers::Private::proof(const Entry &entry) const {
+    // A server without a list never says which models it has. There a test is all there is.
+    if (entry.proof == "limited" || (entry.proof == "unsure" && !byName(entry)))
+        return entry.proof;
+    const QString state = shown(entry).state;
+    if (state != "ready" && state != "checking")
+        return {};
+    if (!testedOn(entry).isEmpty())
+        return "tested";
+    if (!testedOn(entry, "failedOn").isEmpty())
+        return "failed";
+    if (state == "ready")
+        return entry.proof;
+    const bool saved = keySaved(entry.id) || !settings->providerOption(entry.id, "address").isEmpty() || (entry.id == "chatgpt" && chatGpt->signedIn());
+    return saved ? "saved" : "";
+}
+
+// The day this very model passed the test, asked as it is now, or with "failedOn" the day it didn't.
+QString Providers::Private::testedOn(const Entry &entry, const QString &how) const {
+    const ProviderPlaces::Recipe now = recipe(entry);
+    const QJsonObject kept = settings->modelOption(entry.id, placeOf(entry), now.model, "tested");
+    const QString day = kept.value(how).toString();
+    const bool same = kept.value("version").toString("0") == now.version && kept.value("fast").toBool() == now.fast
+        && LocalProfile::from(kept.value("profile").toObject()) == now.profile;
+    return same && QDate::fromString(day, Qt::ISODate).isValid() ? day : QString();
+}
+
+void Providers::Private::keepTest(const ProviderPlaces::Recipe &of, bool good) {
+    QJsonObject kept{{good ? "on" : "failedOn", QDate::currentDate().toString(Qt::ISODate)}};
+    if (of.version != "0")
+        kept["version"] = of.version;
+    if (!of.profile.isUsual())
+        kept["profile"] = of.profile.kept();
+    if (of.fast)
+        kept["fast"] = true;
+    settings->setModelOption(of.provider, LocalProfile::endpoint(of.address), of.model, "tested", kept);
+}
+
+// A request says as much as a list does. About how much is left of a plan it is
+// often the only one that says anything.
+void Providers::Private::learn(const QString &id, const QString &proof) {
+    Entry &entry = *this->entry(id);
+    if (entry.state != "ready" || entry.proof == proof)
+        return;
+    entry.proof = proof;
+    emit q->changed();
 }
 
 QVariantMap Providers::Private::map(const Entry &entry) const {
@@ -397,6 +533,7 @@ QVariantMap Providers::Private::map(const Entry &entry) const {
         models.prepend(QVariantMap{{"id", model}, {"name", model}, {"fits", false}, {"note", tr("Not there right now")}});
 
     const bool local = qstrcmp(kind.kind, "local") == 0;
+    const QString known = proof(entry);
     return {{"id", entry.id},
             {"name", nameOf(entry.id)},
             {"kind", kind.kind},
@@ -404,6 +541,10 @@ QVariantMap Providers::Private::map(const Entry &entry) const {
             {"privacy", privacyOf(entry.id, entry.id == "omarchy" ? "http://127.0.0.1" : address)},
             {"leavesPc", !local || (entry.id != "omarchy" && reachOf(address) != Reach::ThisPc)},
             {"state", now.state},
+            {"proof", known},
+            {"testedOn", known.isEmpty() ? QString() : testedOn(entry)},
+            {"failedOn", known == "failed" ? testedOn(entry, "failedOn") : QString()},
+            {"preview", isPreview(entry.id)},
             {"hasKey", keySaved(entry.id)},
             {"status", now.status},
             {"address", kind.addressable ? address : QString()},
@@ -416,7 +557,73 @@ QVariantMap Providers::Private::map(const Entry &entry) const {
             {"account", entry.id == "chatgpt" ? chatGpt->account() : QString()},
             {"hears", hears(entry)},
             {"canBeFast", canBeFast(entry)},
-            {"fast", settings->providerOption(entry.id, "fast") == "yes"}};
+            {"fast", settings->providerOption(entry.id, "fast") == "yes"},
+            {"tuning", tuning(entry)},
+            {"comparison", comparison(entry)}};
+}
+
+// Only Ollama has a name for exactly this version of a model. Of the others it is
+// how large the model is, if they say so: another one behind the same name is
+// hardly ever as large. "0" is one that nothing is known about.
+QString Providers::Private::version(const Entry &entry) const {
+    const QString model = chosen(entry);
+    if (entry.id == "ollama")
+        return versions.value(versionKey(addressOf(entry), model));
+    for (const AiModel &one : entry.models)
+        if (one.id == model)
+            return QString::number(one.size);
+    return "0";
+}
+
+// Every other server only has what Omargo itself does in another way.
+LocalProfile Providers::Private::profile(const Entry &entry) const {
+    if (!isKind(entry.id, "local"))
+        return {};
+    const LocalProfile kept = LocalProfile::from(settings->modelOption(entry.id, placeOf(entry), chosen(entry), "profile"));
+    return entry.id == "ollama" ? kept : kept.elsewhere();
+}
+
+LocalProfile Providers::Private::suggested(const Entry &entry, bool *measured) const {
+    if (entry.id == "ollama")
+        return LocalProfile::suggested(chosen(entry), measured);
+    return LocalProfile::suggestedElsewhere(chosen(entry));
+}
+
+void Providers::Private::setProfile(const Entry &entry, const LocalProfile &profile) {
+    const QString place = placeOf(entry);
+    if (!isKind(entry.id, "local") || chosen(entry).isEmpty() || place.isEmpty())
+        return;
+    // What was compared before is about how it was. One that runs ends by itself then.
+    if (const QString name = comparisonKey(entry.id, place, chosen(entry)); !comparisons.value(name).running)
+        comparisons.remove(name);
+    settings->setModelOption(entry.id, place, chosen(entry), "profile", (entry.id == "ollama" ? profile : profile.elsewhere()).kept());
+}
+
+Calibration Providers::Private::calibration(const Entry &entry) const {
+    return Calibration::from(settings->modelOption(entry.id, placeOf(entry), chosen(entry), "calibration"));
+}
+
+// Without what this version of the model can't do.
+LocalProfile Providers::Private::inEffect(const Entry &entry) const {
+    LocalProfile now = profile(entry);
+    now.direct = now.direct && abilities.value(version(entry)).direct;
+    return now;
+}
+
+QVariantMap Providers::Private::tuning(const Entry &entry) const {
+    if (!isKind(entry.id, "local") || chosen(entry).isEmpty() || placeOf(entry).isEmpty())
+        return {};
+    const LocalProfile now = profile(entry);
+    bool measured = false;
+    const LocalProfile better = suggested(entry, &measured);
+    const Calibration tried = calibration(entry);
+    QVariantMap map{{"compact", now.compact}, {"normalized", now.normalized}, {"usual", now.isUsual()}, {"suggested", now == better}, {"measured", measured}};
+    if (entry.id == "ollama")
+        map.insert({{"direct", now.direct}, {"canBeDirect", abilities.value(version(entry)).direct}, {"context", now.context}, {"steady", now.steady}});
+    // Of another version, or asked in another way, it says nothing.
+    if (tried.isAbout(version(entry), inEffect(entry)))
+        map["tried"] = QVariantMap{{"hits", tried.hits}, {"of", tried.of}, {"ok", tried.covers(version(entry), inEffect(entry))}};
+    return map;
 }
 
 // Reads a key once and remembers it. Two who ask at the same time cause one question.
@@ -464,9 +671,9 @@ void Providers::Private::look(const QString &id, bool mayAskKeyring) {
         else if (mayAskKeyring || chatGpt->loaded())
             lookChatGpt(round);
         else
-            later({"ready", tr("Using ChatGPT plan"), {}, {}, {}, false});
+            later({"ready", tr("Using ChatGPT plan"), {}, {}, {}, false, "saved"});
     } else if (keySaved(id) && !keys.contains(id) && !mayAskKeyring) {
-        later({"ready", tr("Your key is saved."), {}, {}, {}, false});
+        later({"ready", tr("Your key is saved."), {}, {}, {}, false, "saved"});
     } else if (isKind(id, "key") && !keySaved(id)) {
         later({id == "openrouter" ? "signin" : "key",
                id == "openrouter" ? tr("Sign in to OpenRouter, or fill in a key.") : tr("Fill in your key."), {}, {}, {}, false});
@@ -495,8 +702,10 @@ void Providers::Private::finish(const QString &id, int round, const Found &found
     entry.state = found.state;
     entry.status = found.status;
     entry.command = found.command;
+    entry.proof = !found.proof.isEmpty() ? found.proof : found.state == "ready" && found.listed ? "found" : QString();
     if (!found.address.isEmpty())
         entry.address = found.address;
+    const QString version = this->version(entry);
     // A server that is off keeps the models it had, so the choice still shows.
     if (found.listed) {
         entry.models = found.models;
@@ -515,7 +724,17 @@ void Providers::Private::finish(const QString &id, int round, const Found &found
             ModelLists::sortByTaste(sorted, tasteOf(id));
             entry.automatic = sorted.isEmpty() ? QString() : sorted.first().id;
         }
+    } else if (id == "custom" && found.state == "ready" && found.proof == "unsure") {
+        // It had a list and no longer has one. The model may well be there still, so
+        // its name stays, and from now on the user can write another one.
+        entry.models.clear();
+        entry.listed = false;
     }
+    // Ollama's own look keeps track of that by itself.
+    if (id != "ollama" && version != this->version(entry))
+        comparisons.remove(comparisonKey(id, serviceOf(entry), chosen(entry)));
+    // Why nothing could be compared was about that moment.
+    comparisons.removeIf([&id](QHash<QString, Comparison>::iterator one) { return one.key().startsWith(id + '\n') && !one->running && one->scores.isEmpty(); });
     const auto waiting = std::exchange(entry.waiting, {});
     emit q->changed();
     settle();
@@ -544,6 +763,13 @@ void Providers::Private::knock(const QString &address, const std::function<void(
     socket->connectToHost(url.host(), quint16(url.port(url.scheme() == "https" ? 443 : 80)));
 }
 
+// With the model the user picked, if they did.
+bool Providers::Private::canBegin(const QString &id, const Found &found) const {
+    const QString model = settings->providerOption(id, "model");
+    return found.state == "ready"
+        && (model.isEmpty() || std::any_of(found.models.cbegin(), found.models.cend(), [&](const AiModel &one) { return one.id == model; }));
+}
+
 void Providers::Private::lookLocal(const QString &id, int round, const QString &key) {
     const QString own = settings->providerOption(id, "address");
     QStringList bases{own};
@@ -557,20 +783,39 @@ void Providers::Private::lookLocal(const QString &id, int round, const QString &
         return;
     }
 
+    // The one that is in use comes before another that turns up.
+    if (const QString last = entry(id)->address; bases.removeOne(last))
+        bases.prepend(last);
+
     // All at the same time; the first in the list that is there wins, as soon
-    // as those before it turn out not to be.
+    // as those before it turn out not to be. One that is still loading its model
+    // gives way to one that can begin, unless it is the one in use.
     auto answers = std::make_shared<QList<std::optional<Found>>>(bases.size());
-    auto told = [this, id, round, answers](int which, const Found &found) {
+    auto told = [this, id, round, answers, bases](int which, const Found &found) {
         (*answers)[which] = found;
-        for (const auto &answer : std::as_const(*answers)) {
+        std::optional<Found> loading;
+        QString proof;
+        for (int i = 0; i < answers->size(); ++i) {
+            const std::optional<Found> &answer = answers->at(i);
             if (!answer)
                 return;
-            if (!answer->state.isEmpty()) {
-                finish(id, round, *answer);
-                return;
+            if (proof.isEmpty())
+                proof = answer->proof;
+            if (answer->state.isEmpty() || (loading && !canBegin(id, *answer)))
+                continue;
+            const Entry &now = *entry(id);
+            if (answer->state == "missing" && !(now.listed && now.address == bases[i])) {
+                loading = answer;
+                continue;
             }
+            finish(id, round, *answer);
+            return;
         }
-        finish(id, round, absent(id));
+        Found none = loading ? *loading : absent(id);
+        // One the user set up can't be checked now. Any other just isn't there.
+        const bool isTheirs = !settings->providerOption(id, "address").isEmpty() || !settings->providerOption(id, "model").isEmpty();
+        none.proof = proof.isEmpty() && isTheirs ? "unsure" : proof;
+        finish(id, round, none);
     };
     for (int i = 0; i < bases.size(); ++i) {
         const QString base = bases[i];
@@ -604,7 +849,9 @@ Found Providers::Private::trouble(const JsonAnswer &answer) {
     if (answer.status == 401 || answer.status == 403)
         return {"key", tr("This server wants a key, or doesn't accept the one it got."), {}, {}, {}, false};
     if (answer.status == 503)
-        return {"missing", tr("The server is still loading its model. Try again in a moment."), {}, {}, {}, false};
+        return {"missing", tr("The server is still loading its model. Try again in a moment."), {}, {}, {}, false, "unsure"};
+    if (isLimit(answer))
+        return {{}, {}, {}, {}, {}, false, "limited"};
     return {};
 }
 
@@ -678,6 +925,7 @@ void Providers::Private::askOllama(const QString &base, const QString &key, cons
             return;
         }
         const QList<AiModel> all = ModelLists::ollama(answer.body);
+        sinceVersions.start();
         if (all.isEmpty()) {
             told(local("ollama", base, {}));
             return;
@@ -698,19 +946,75 @@ void Providers::Private::askOllama(const QString &base, const QString &key, cons
             told(local("ollama", base, models));
         };
         for (const AiModel &model : all) {
+            saw(base, model.id, {true, false, true, model.digest});
             if (abilities.contains(model.digest)) {
-                one(model, abilities.value(model.digest));
+                one(model, abilities.value(model.digest).press);
                 continue;
             }
             web->postJson(base + "/api/show", {{"model", model.id}}, JsonRequests::bearer(key), kLocalTimeout,
                           [this, model, one](const JsonAnswer &answer) {
                 const bool can = ModelLists::canPress(answer.body);
                 if (answer.ok() && !model.digest.isEmpty())
-                    abilities.insert(model.digest, can);
+                    abilities.insert(model.digest, {can, ModelLists::canAnswerDirectly(answer.body)});
                 one(model, can);
             });
         }
     });
+}
+
+void Providers::Private::askVersion(const QString &address, const QString &model, const std::function<void(const Standing &)> &done) {
+    QElapsedTimer waited;
+    waited.start();
+    web->get(address + "/api/tags", JsonRequests::bearer(keys.value("ollama")), places.patience, [this, model, done, waited](const JsonAnswer &answer) {
+        Standing now;
+        now.known = answer.ok() && answer.body.contains("models");
+        // That is known at once, and a timer may be a little early.
+        now.off = answer.status == 0 && waited.elapsed() < places.patience / 2;
+        for (const AiModel &one : ModelLists::ollama(answer.body))
+            if (now.known && one.id == model) {
+                now.here = true;
+                now.version = one.digest;
+            }
+        done(now);
+    });
+}
+
+// What a model showed it could do, that version of it did. The next one under the
+// same name may not press at a place on its word, and neither may whichever it is
+// while Ollama doesn't say. Without any of that it points as it always did.
+void Providers::Private::saw(const QString &address, const QString &model, const Standing &now) {
+    const QString name = versionKey(address, model);
+    if (engine && made.provider == "ollama" && versionKey(made.address, made.model) == name && hasToShow(made.profile))
+        engine->setPointing(made.points && now.here && now.version == made.version);
+    // One that is gone for a moment may come back as it was.
+    if (!now.here)
+        return;
+    if (const QString last = comparisonKey("ollama", address, model); versions.value(name) != now.version && !comparisons.value(last).running)
+        comparisons.remove(last);
+    versions.insert(name, now.version);
+}
+
+// Before anything goes to a model in Ollama. While Omargo runs, "ollama pull" can
+// put another version under the same name and "ollama rm" can take it away, or the
+// name can come to stand for a model in Ollama's cloud: that would send the screen
+// there, which nobody agreed to.
+void Providers::Private::makeSure(const QString &address, const QString &model, const std::function<void(const QString &)> &done) {
+    sinceVersions.start();
+    askVersion(address, model, [this, address, model, done](const Standing &now) {
+        const QString name = versionKey(address, model);
+        const bool isNews = !now.off && (!now.here || versions.value(name) != now.version);
+        saw(address, model, now);
+        if (isNews && name == versionKey(addressOf(*entry("ollama")), model))
+            look("ollama", true);
+        // Nothing gets to an Ollama that is off, and the request itself finds that out.
+        done(now.here || now.off ? QString() : now.known ? notThere(model) : tr("Ollama doesn't say whether %1 is still there, so nothing was sent to it. Try again.").arg(model));
+    });
+}
+
+// Known sooner than with the request, there is nothing to wait for by then.
+void Providers::Private::checkVersion(const Entry &entry) {
+    if (entry.id == "ollama" && !entry.busy && !(sinceVersions.isValid() && sinceVersions.elapsed() < places.stale))
+        makeSure(addressOf(entry), chosen(entry), [](const QString &) {});
 }
 
 void Providers::Private::askLlamaCpp(const QString &base, const QString &key, const Told &told) {
@@ -723,8 +1027,8 @@ void Providers::Private::askLlamaCpp(const QString &base, const QString &key, co
             Found found = trouble(*(*props));
             if (found.state.isEmpty())
                 found = trouble(*(*models));
-            // The one that wants a key, for setKey().
-            if (found.state == "key")
+            // Whichever this is about, for setKey().
+            if (!found.state.isEmpty())
                 found.address = base;
             told(found);
             return;
@@ -778,7 +1082,7 @@ void Providers::Private::askCustom(const QString &base, const QString &key, cons
             }
             told(found);
         } else if (answer.status == 404 || answer.status == 405) {
-            told({"ready", tr("This server doesn't say which models it has."), {}, base, {}, false});
+            told({"ready", tr("This server doesn't say which models it has."), {}, base, {}, false, "unsure"});
         } else {
             told(trouble(answer));
         }
@@ -878,7 +1182,8 @@ void Providers::Private::lookHosted(const QString &id, int round, const QString 
         } else {
             // The key may be fine. Whether it works shows with the first request.
             finish(id, round, {"ready", answer.status == 429 ? tr("%1 gets too many requests with this key. Wait a moment.").arg(name)
-                                                             : tr("%1 can't be reached right now.").arg(name), {}, {}, {}, false});
+                                                             : tr("%1 can't be reached right now.").arg(name), {}, {}, {}, false,
+                                isLimit(answer) ? "limited" : "unsure"});
         }
     });
 }
@@ -891,7 +1196,7 @@ void Providers::Private::lookChatGpt(int round, bool again) {
             // Not signed in anymore, or the keyring stayed locked; or OpenAI
             // can't be reached, which is over soon.
             const bool in = chatGpt->signedIn() && chatGpt->loaded();
-            finish("chatgpt", round, {in ? "ready" : "signin", error, {}, {}, {}, false});
+            finish("chatgpt", round, {in ? "ready" : "signin", error, {}, {}, {}, false, in ? "unsure" : ""});
             return;
         }
         web->get(places.openAi + "/models", JsonRequests::bearer(token), kHostedTimeout,
@@ -912,7 +1217,7 @@ void Providers::Private::lookChatGpt(int round, bool again) {
                 finish("chatgpt", round, {"signin", tr("Your ChatGPT plan can't be used in Omargo. Try another account, or a key."),
                                           {}, {}, {}, false});
             else
-                finish("chatgpt", round, {"ready", tr("%1 can't be reached right now.").arg("OpenAI"), {}, {}, {}, false});
+                finish("chatgpt", round, {"ready", tr("%1 can't be reached right now.").arg("OpenAI"), {}, {}, {}, false, isLimit(answer) ? "limited" : "unsure"});
         });
     });
 }
@@ -921,7 +1226,7 @@ void Providers::Private::lookCodex(int round) {
     // Codex is a program of its own and can hang.
     QTimer::singleShot(kHostedTimeout, q, [this, round] {
         if (entry("codex")->round == round && entry("codex")->busy)
-            finish("codex", round, {"missing", tr("Codex doesn't answer. Try again."), {}, {}, {}, false});
+            finish("codex", round, {"missing", tr("Codex doesn't answer. Try again."), {}, {}, {}, false, "unsure"});
     });
     places.codexAccount(q, [this, round](bool installed, bool signedIn, const QString &plan) {
         if (entry("codex")->round != round)
@@ -984,6 +1289,7 @@ void Providers::Private::dropModels(Entry &entry) {
     entry.listed = false;
     entry.automatic.clear();
     entry.address.clear();
+    entry.proof.clear();
 }
 
 void Providers::Private::forgetKey(const QString &id) {
@@ -991,6 +1297,7 @@ void Providers::Private::forgetKey(const QString &id) {
     savingKey.remove(id);
     keys.remove(id);
     settings->setProviderOption(id, "key", "");
+    settings->dropModelOption(id, "tested");
     if (secrets)
         secrets->remove(id);
 }
@@ -1020,6 +1327,7 @@ void Providers::Private::saveKey(const QString &id, const QString &key, const st
     savingKey.insert(id);
     ++entry->round;
     entry->state = "checking";
+    entry->proof.clear();
     entry->busy = true;
     emit q->changed();
     secrets->set(id, key, [this, id, change, key, refuse, told, guard = QPointer<Providers>(q)](bool ok, const QString &error) {
@@ -1030,6 +1338,9 @@ void Providers::Private::saveKey(const QString &id, const QString &key, const st
             refuse(error);
             return;
         }
+        // Another key can be another account, with other models.
+        if (keys.value(id) != key)
+            settings->dropModelOption(id, "tested");
         keys.insert(id, key);
         settings->setProviderOption(id, "key", "saved");
         look(id, true);
@@ -1043,23 +1354,16 @@ ProviderPlaces::Recipe Providers::Private::recipe(const Entry &entry) const {
     recipe.provider = entry.id;
     recipe.model = chosen(entry);
     recipe.key = keys.value(entry.id);
-    if (entry.id == "omarchy") {
-        for (const AiModel &model : entry.models)
-            if (model.id == recipe.model)
-                recipe.address = model.address;
-        recipe.local = true;
-    } else if (isKind(entry.id, "local")) {
-        recipe.address = addressOf(entry) + (entry.id == "custom" ? "" : "/v1");
-        recipe.local = reachOf(recipe.address) != Reach::Internet;
-    } else if (entry.id == "chatgpt") {
-        recipe.address = places.openAi;
+    recipe.address = serviceOf(entry);
+    if (isKind(entry.id, "local"))
+        recipe.local = entry.id == "omarchy" || reachOf(recipe.address) != Reach::Internet;
+    else if (entry.id == "chatgpt")
         recipe.session = chatGpt->session();
-    } else if (entry.id != "codex") {
-        recipe.address = entry.id == "openai" ? places.openAi : entry.id == "anthropic" ? places.anthropic
-            : entry.id == "gemini" ? places.gemini : entry.id == "mistral" ? places.mistral : places.openRouter;
-    }
     recipe.fast = canBeFast(entry) && settings->providerOption(entry.id, "fast") == "yes";
     recipe.hears = hears(entry);
+    recipe.profile = inEffect(entry);
+    recipe.points = mayPoint(entry, recipe.profile);
+    recipe.version = version(entry);
     return recipe;
 }
 
@@ -1112,7 +1416,42 @@ Engine *Providers::Private::build(const ProviderPlaces::Recipe &recipe) {
         return new AnthropicEngine({address, recipe.model, recipe.key}, q);
     if (recipe.provider == "codex")
         return new CodexEngine({places.codex, recipe.model, recipe.fast, recipe.hears}, q);
-    return new ChatEngine({address, recipe.model, recipe.key, recipe.provider, recipe.local}, q);
+    ChatEngine::Options options{address, recipe.model, recipe.key, recipe.provider, recipe.local, recipe.profile, recipe.points};
+    // Its own API is beside the one that recipe() has the address of.
+    if (recipe.provider == "ollama")
+        options.check = [this, guard = QPointer<Providers>(q), base = recipe.address.chopped(3)](const QString &model, const auto &done) {
+            if (guard)
+                makeSure(base, model, done);
+        };
+    return new ChatEngine(options, q);
+}
+
+// Whether the engine there is can stay for what the user wants now. A turn that
+// is running ends with the model it began with, asked to work as it was. After
+// it, another model takes over the conversation.
+bool Providers::Private::goesOn(const ProviderPlaces::Recipe &wanted, bool able) {
+    if (made == wanted) {
+        made.version = wanted.version;
+        // The next request finds out again.
+        if (!engine->busy())
+            engine->setPointing(made.points);
+        return true;
+    }
+    if (!made.isSameService(wanted))
+        return false;
+    if (engine->busy()) {
+        // One that is stopped ends without a word, and who hears is another from then on.
+        if (made.hears != wanted.hears && !ending->isActive())
+            ending->start();
+        return true;
+    }
+    if (!able || made.isSameModel(wanted) || !engine->goOnWith({wanted.model, wanted.fast, wanted.hears, wanted.profile, wanted.points}))
+        return false;
+    made = wanted;
+    announced = wanted;
+    // What was still true of the model before isn't any more.
+    emit q->changed();
+    return true;
 }
 
 // Drops the engine when it isn't what the user wants anymore, and says when
@@ -1122,7 +1461,8 @@ void Providers::Private::settle() {
     const Entry *now = entry(settings->provider());
     const ProviderPlaces::Recipe wanted = now ? recipe(*now) : ProviderPlaces::Recipe();
     const bool able = now && ready(*now, nullptr);
-    if (engine && made != wanted) {
+    dropTests();
+    if (engine && !goesOn(wanted, able)) {
         Engine *old = std::exchange(engine, nullptr);
         announced = able ? std::optional(wanted) : std::nullopt;
         emit q->engineChanged();
@@ -1133,6 +1473,19 @@ void Providers::Private::settle() {
     }
 }
 
+// What comes of its requests, as far as that says how the provider is.
+void Providers::Private::listen(Engine *engine, const QString &id, Qt::ConnectionType when) {
+    QObject::connect(engine, &Engine::failed, q, [this, id](Engine::Problem problem) {
+        if (problem == Engine::Problem::Limit || problem == Engine::Problem::Unreachable)
+            learn(id, problem == Engine::Problem::Limit ? "limited" : "unsure");
+    }, when);
+    // The one in use may have gone on with another model.
+    QObject::connect(engine, &Engine::turnFinished, q, [this, id, engine, model = chosen(*entry(id))] {
+        if (chosen(*entry(id)) == (engine == this->engine ? made.model : model))
+            learn(id, "found");
+    }, when);
+}
+
 void Providers::Private::runTest(const QString &id) {
     QString why;
     const Entry &entry = *this->entry(id);
@@ -1140,15 +1493,61 @@ void Providers::Private::runTest(const QString &id) {
         emit q->tested(id, false, why);
         return;
     }
-    // An engine of its own, so the conversation that is going on isn't disturbed.
-    auto *test = new PressTest(build(recipe(entry)), q);
-    tests.insert(id, test);
-    QObject::connect(test, &PressTest::finished, q, [this, id, test](bool ok, const QString &message) {
+    const ProviderPlaces::Recipe now = recipe(entry);
+    Engine *engine = q->engineApart(id);
+    listen(engine, id, Qt::DirectConnection); // So it is known by the time the test says so.
+    auto *test = new PressTest(engine, q);
+    tests.insert(id, {test, now});
+    QObject::connect(test, &PressTest::finished, q, [this, id, test, now](bool ok, const QString &message) {
         tests.remove(id);
         test->deleteLater();
+        // No answer in time, or no way to the model, says nothing about it.
+        const PressTest::Outcome outcome = test->outcome();
+        if (outcome != PressTest::TimedOut && outcome != PressTest::Trouble)
+            keepTest(now, ok);
+        if (ok)
+            learn(id, "found");
+        emit q->changed(); // What is known of it is in the list as well.
         emit q->tested(id, ok, message);
     });
     test->start();
+}
+
+// What a test finds is about the model and the settings it began with. Once
+// those are others it says nothing.
+void Providers::Private::dropTests() {
+    const QString why = tr("Something was changed in the meantime, so this stopped. Try it again.");
+    for (const QString &id : tests.keys()) {
+        const ProviderPlaces::Recipe now = recipe(*entry(id)), then = tests.value(id).second;
+        if (then == now && then.version == now.version)
+            continue;
+        PressTest *test = tests.take(id).first;
+        test->disconnect(q);
+        delete test;
+        emit q->tested(id, false, why);
+    }
+    for (const QString &id : trials.keys()) {
+        const ProviderPlaces::Recipe now = recipe(*entry(id));
+        if (trials.value(id).second.isSameModel(now) && trials.value(id).second.profile == now.profile && trials.value(id).second.version == now.version)
+            continue;
+        const auto [trial, then] = trials.take(id);
+        trial->cancel();
+        trial->deleteLater();
+        tellComparison(then, {}, true, why);
+    }
+}
+
+QVariantMap Providers::Private::comparison(const Entry &entry) const {
+    if (!isKind(entry.id, "local"))
+        return {};
+    const Comparison last = comparisons.value(comparisonKey(entry.id, serviceOf(entry), chosen(entry)));
+    return {{"running", last.running}, {"scores", last.scores}, {"message", last.message}};
+}
+
+void Providers::Private::tellComparison(const ProviderPlaces::Recipe &of, const QVariantList &scores, bool over, const QString &message) {
+    comparisons[comparisonKey(of.provider, of.address, of.model)] = {!over, scores, message};
+    emit q->changed();
+    emit q->compared(of.provider, scores, over, message);
 }
 
 Providers::Providers(Settings *settings, Secrets *secrets, QObject *parent)
@@ -1173,6 +1572,15 @@ Providers::Providers(Settings *settings, Secrets *secrets, const ProviderPlaces 
             CodexEngine::models(program, context, done);
         };
     d->web = new JsonRequests(this);
+    d->ending = new QTimer(this);
+    d->ending->setSingleShot(true);
+    d->ending->setInterval(250);
+    connect(d->ending, &QTimer::timeout, this, [this] {
+        if (d->engine && d->engine->busy())
+            d->ending->start();
+        else
+            emit changed();
+    });
     d->chatGpt = new ChatGptLogin(settings, secrets, places.chatGpt, this);
     d->openRouter = new OpenRouterLogin(places.openRouterLogin, this);
     d->inUse = settings->provider();
@@ -1182,7 +1590,10 @@ Providers::Providers(Settings *settings, Secrets *secrets, const ProviderPlaces 
         d->entries << entry;
     }
 
-    connect(settings, &Settings::changed, this, [this] {
+    connect(settings, &Settings::changed, this, [this, hearing = settings->hearing()]() mutable {
+        // Where the sound goes is part of what is said of Codex.
+        if (std::exchange(hearing, d->settings->hearing()) != d->settings->hearing())
+            emit changed();
         const QString id = d->settings->provider();
         if (id != d->inUse) {
             d->inUse = id;
@@ -1202,6 +1613,8 @@ Providers::Providers(Settings *settings, Secrets *secrets, const ProviderPlaces 
     });
     connect(d->chatGpt, &ChatGptLogin::finished, this, [this](bool ok, const QString &message) {
         if (ok) {
+            // It may be somebody else's account.
+            d->settings->dropModelOption("chatgpt", "tested");
             d->dropModels(*d->entry("chatgpt"));
             d->look("chatgpt", true);
         }
@@ -1220,7 +1633,10 @@ Providers::Providers(Settings *settings, Secrets *secrets, const ProviderPlaces 
 
 Providers::~Providers() {
     // Their engines may still call back into what is about to go.
-    qDeleteAll(d->tests);
+    for (const auto &[test, recipe] : std::as_const(d->tests))
+        delete test;
+    for (const auto &[trial, recipe] : std::as_const(d->trials))
+        delete trial;
     delete d->engine;
     delete d->chatGpt;
     delete d->openRouter;
@@ -1268,6 +1684,129 @@ void Providers::setFast(const QString &id, bool fast) {
         return;
     m_settings->setProviderOption(id, "fast", fast ? "yes" : "");
     emit changed();
+}
+
+void Providers::tune(const QString &id, const QString &option, const QVariant &value) {
+    const Entry *entry = d->entry(id);
+    if (!entry)
+        return;
+    LocalProfile profile = d->profile(*entry);
+    if (option == "direct")
+        profile.direct = value.toBool();
+    else if (option == "context")
+        profile.context = value.toInt() == LocalProfile::small ? LocalProfile::small : LocalProfile::large;
+    else if (option == "compact")
+        profile.compact = value.toBool();
+    else if (option == "normalized")
+        profile.normalized = value.toBool();
+    else if (option == "steady")
+        profile.steady = value.toBool();
+    d->setProfile(*entry, profile);
+    emit changed();
+}
+
+void Providers::preset(const QString &id) {
+    const Entry *entry = d->entry(id);
+    if (!entry)
+        return;
+    d->setProfile(*entry, d->suggested(*entry));
+    emit changed();
+}
+
+void Providers::resetTuning(const QString &id) {
+    const Entry *entry = d->entry(id);
+    if (!entry || !isKind(id, "local"))
+        return;
+    d->setProfile(*entry, {});
+    m_settings->setModelOption(id, d->placeOf(*entry), d->chosen(*entry), "calibration", {});
+    emit changed();
+}
+
+void Providers::compare(const QString &id) {
+    const Entry *entry = d->entry(id);
+    if (!entry || !isKind(id, "local") || d->trials.contains(id))
+        return;
+    QString why;
+    const ProviderPlaces::Recipe now = d->recipe(*entry);
+    if (!d->ready(*entry, &why)) {
+        d->tellComparison(now, {}, true, why);
+        return;
+    }
+    const bool ollama = id == "ollama";
+    const QString digest = now.version, endpoint = d->placeOf(*entry);
+    ProviderPlaces::Recipe other = now;
+    const bool usual = now.profile.isUsual();
+    if (usual) {
+        other.profile = d->suggested(*entry);
+        other.profile.direct = other.profile.direct && d->abilities.value(digest).direct;
+    } else {
+        other.profile = {};
+    }
+    other.points = d->mayPoint(*entry, other.profile);
+    const auto placement = [this, base = d->addressOf(*entry), key = now.key, model = now.model](std::function<void(int)> done) {
+        d->web->get(base + "/api/ps", JsonRequests::bearer(key), kLocalTimeout, [model, done](const JsonAnswer &answer) {
+            for (const QJsonValue &value : answer.body.value("models").toArray()) {
+                const QJsonObject loaded = value.toObject();
+                const double size = loaded.value("size").toDouble();
+                if (size > 0 && (loaded.value("name") == model || loaded.value("model") == model))
+                    done(qRound(100 * loaded.value("size_vram").toDouble() / size));
+            }
+        });
+    };
+    auto *trial = new ModelTrial({{"now", [this, now] { return d->build(now); }}, {usual ? "suggested" : "usual", [this, other] { return d->build(other); }}},
+                                 ollama ? ModelTrial::Placement(placement) : ModelTrial::Placement(), this);
+    d->trials.insert(id, {trial, now});
+    const auto tell = [this, trial, now](bool over, const QString &message) {
+        QVariantList scores;
+        for (const ModelTrial::Score &score : trial->scores())
+            scores << score.map();
+        d->tellComparison(now, scores, over, message);
+    };
+    connect(trial, &ModelTrial::progress, this, [tell] { tell(false, {}); });
+    connect(trial, &ModelTrial::through, this, [this, id, trial, digest, endpoint, now, ollama](int setup) {
+        // It may have become another version under the same name.
+        if (setup != 0 || digest.isEmpty())
+            return;
+        const ModelTrial::Score &score = trial->scores()[0];
+        const Calibration found{digest, now.profile, score.pointed, score.points};
+        const Entry &entry = *d->entry(id);
+        if (d->chosen(entry) != now.model || d->placeOf(entry) != endpoint)
+            return;
+        // No other server has more to say about it than its last list did.
+        if (!ollama) {
+            m_settings->setModelOption(id, endpoint, now.model, "calibration", found.kept());
+            emit changed();
+            return;
+        }
+        d->askVersion(d->addressOf(entry), now.model, [this, id, endpoint, model = now.model, found](const Private::Standing &standing) {
+            if (standing.version != found.digest) {
+                d->look("ollama", true);
+                return;
+            }
+            m_settings->setModelOption(id, endpoint, model, "calibration", found.kept());
+            emit changed();
+        });
+    });
+    connect(trial, &ModelTrial::finished, this, [this, id, trial, tell](const QString &message) {
+        d->trials.remove(id);
+        tell(true, message);
+        trial->deleteLater();
+    });
+    d->comparisons[d->comparisonKey(id, now.address, now.model)] = {true, {}, {}};
+    emit changed();
+    trial->start();
+}
+
+void Providers::cancelComparing(const QString &id) {
+    const auto [trial, recipe] = d->trials.take(id);
+    if (!trial)
+        return;
+    trial->cancel();
+    QVariantList scores;
+    for (const ModelTrial::Score &score : trial->scores())
+        scores << score.map();
+    trial->deleteLater();
+    d->tellComparison(recipe, scores, true, {});
 }
 
 void Providers::setAddress(const QString &id, const QString &address) {
@@ -1361,6 +1900,30 @@ void Providers::test(const QString &id) {
         d->look(id, true);
 }
 
+bool Providers::isLooking() const {
+    const Entry *entry = d->entry(m_settings->provider());
+    return entry && entry->busy && (entry->state == "checking" || (d->keySaved(entry->id) && !d->keys.contains(entry->id)));
+}
+
+void Providers::whenKnown(const std::function<void()> &then) {
+    if (isLooking())
+        d->entry(m_settings->provider())->waiting << then;
+    else
+        then();
+}
+
+Engine *Providers::engineApart(const QString &id, QString *why) {
+    const Entry *entry = d->entry(id);
+    return entry && d->ready(*entry, why) ? d->build(d->recipe(*entry)) : nullptr;
+}
+
+bool Providers::hears() const {
+    const QVariantMap now = current();
+    if (d->engine && d->engine->busy() && d->made.provider == now.value("id") && d->made.model != now.value("model"))
+        return d->made.hears;
+    return now.value("hears").toBool();
+}
+
 Engine *Providers::engine(QString *why) {
     if (why)
         why->clear();
@@ -1376,13 +1939,18 @@ Engine *Providers::engine(QString *why) {
             d->look(entry->id, true);
         return nullptr;
     }
+    d->checkVersion(*entry);
     const ProviderPlaces::Recipe wanted = d->recipe(*entry);
-    if (d->engine && d->made != wanted)
+    if (d->engine && !d->goesOn(wanted, true))
         std::exchange(d->engine, nullptr)->deleteLater();
     if (!d->engine) {
         d->made = wanted;
         d->announced = wanted;
         d->engine = d->build(wanted);
+        d->listen(d->engine, wanted.provider, Qt::QueuedConnection);
+        // What was changed during a task, after it.
+        connect(d->engine, &Engine::turnFinished, this, [this] { d->settle(); }, Qt::QueuedConnection);
+        connect(d->engine, &Engine::failed, this, [this] { d->settle(); }, Qt::QueuedConnection);
     }
     return d->engine;
 }

@@ -11,7 +11,9 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPainter>
 #include <QPointer>
+#include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQuickItem>
@@ -19,12 +21,15 @@
 #include <QQuickTextDocument>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QScreen>
+#include <QStyleHints>
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QtTest>
 #include <cmath>
+#include <LayerShellQt/Window>
 
 #include "panelwindow.h"
 #include "theme.h"
@@ -93,17 +98,24 @@ QVariantMap mark(const char *shape, const QRect &box, const QString &label, int 
             {"label", label}, {"number", number}};
 }
 
+// The colors of another theme, to look at pictures in: OMARGO_TEST_THEME is its folder.
+QString withTheme(const QString &home) {
+    if (const QString from = qEnvironmentVariable("OMARGO_TEST_THEME"); !from.isEmpty())
+        QFile::link(from, home + "/theme");
+    return home;
+}
+
 // The whole of it, with made-up parts behind it.
 struct Ui {
     QTemporaryDir home;
-    Theme theme{home.path()};
-    Fakes fakes{home.filePath("settings.json")};
+    Theme theme{withTheme(home.path())};
+    Fakes fakes;
     QQmlApplicationEngine engine;
     FakeAssistant &assistant = fakes.assistant;
     FakeProviders &providers = fakes.providers;
     Settings &settings = fakes.settings;
 
-    explicit Ui(const QString &provider = "ollama") {
+    explicit Ui(const QString &provider = "ollama", const QString &file = {}) : fakes(file.isEmpty() ? home.filePath("settings.json") : file) {
         messages.clear();
         settings.setProvider(provider);
         PanelWindow::setUp(&engine);
@@ -147,6 +159,15 @@ struct Ui {
         emit assistant.settingsRequested();
         return settingsWindow() && QTest::qWaitForWindowExposed(settingsWindow()) && QTest::qWaitForWindowActive(settingsWindow());
     }
+    // On the page with the AIs: this one, in its group, and also what is folded away under it.
+    void look(const QString &ai, bool unfolded = false) {
+        QMetaObject::invokeMethod(inSettings("header-" + ai), "clicked");
+        QQuickItem *fold = inCard(ai, "performance");
+        if (unfolded && !fold->property("open").toBool())
+            QMetaObject::invokeMethod(fold, "clicked");
+        QTest::qWait(100);
+    }
+    QString standing(const QString &ai) const { return item(inSettings("header-" + ai), "standing")->property("text").toString(); }
     static QPoint middle(const QQuickItem *of) { return of->mapToScene(QPointF(of->width() / 2, of->height() / 2)).toPoint(); }
     static void click(QQuickItem *on) {
         const QPoint at = middle(on);
@@ -169,6 +190,182 @@ struct Ui {
     }
     QStringList taken() { return std::exchange(assistant.calls, {}); }
 };
+
+// ---- The strip under the desktop's bar ----
+
+// The one that shows, if there is one: the field has a hidden gear and microphone of its own.
+QQuickItem *onStrip(const Ui &ui, const QString &name) {
+    const QQuickItem *strip = item(ui.panel()->contentItem(), "strip");
+    QQuickItem *found = nullptr;
+    walk(strip, [&](QQuickItem *one) { found = !found && one->objectName() == name ? one : found; });
+    return found ? found : item(strip, name);
+}
+bool stripShows(const Ui &ui, const QString &name) { return onStrip(ui, name) && onStrip(ui, name)->isVisible(); }
+QString stripSays(const Ui &ui, const QString &name) { return onStrip(ui, name)->property("text").toString(); }
+
+LayerShellQt::Window *layerOf(QWindow *window) { return LayerShellQt::Window::get(window); }
+QVariantMap yesOrNo(const QString &title, const QString &detail, int seconds = 30) {
+    return {{"title", title}, {"detail", detail}, {"kind", "delete"}, {"yes", "Delete"}, {"seconds", seconds}};
+}
+
+// As much of Hyprland as the panel asks: where its surfaces are.
+struct Compositor {
+    QTemporaryDir dir;
+    QLocalServer server;
+    QByteArray layers = "{}";
+    int asked = 0;
+    const QByteArray runtime = qgetenv("XDG_RUNTIME_DIR");
+
+    Compositor() {
+        QDir(dir.path()).mkpath("hypr/pretend");
+        server.listen(dir.filePath("hypr/pretend/.socket.sock"));
+        QObject::connect(&server, &QLocalServer::newConnection, &server, [this] {
+            QLocalSocket *client = server.nextPendingConnection();
+            QObject::connect(client, &QLocalSocket::readyRead, client, [this, client] {
+                client->readAll();
+                ++asked;
+                client->write(layers);
+                client->disconnectFromServer();
+            });
+        });
+        qputenv("XDG_RUNTIME_DIR", dir.path().toUtf8());
+        qputenv("HYPRLAND_INSTANCE_SIGNATURE", "pretend");
+    }
+    ~Compositor() {
+        qputenv("XDG_RUNTIME_DIR", runtime);
+        qunsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+    }
+    void put(const QString &scope, const QRect &at) {
+        const QJsonObject layer{{"namespace", scope}, {"pid", QCoreApplication::applicationPid()}, {"x", at.x()}, {"y", at.y()}, {"w", at.width()}, {"h", at.height()}};
+        layers = QJsonDocument(QJsonObject{{"left", QJsonObject{{"levels", QJsonObject{{"3", QJsonArray{layer}}}}}}}).toJson();
+    }
+};
+
+// Everything it can show, each as it comes from the one before.
+struct Scene {
+    QString name, state;
+    std::function<void(Ui &)> set;
+};
+QList<Scene> scenes() {
+    const QVariantMap question{{"title", "Send this message?"}, {"detail", "To print@example.org"}, {"kind", "send"}, {"seconds", 30}};
+    return {
+        {"ready", "ready", [](Ui &) {}},
+        {"typing", "ready", [](Ui &ui) { onStrip(ui, "field")->setProperty("text", "Send Alex the sales report"); }},
+        {"typing more", "ready", [](Ui &ui) { onStrip(ui, "field")->setProperty("text", "Send Alex the sales report\nand the one of last year\nand say hello"); }},
+        {"marks", "ready", [](Ui &ui) {
+             onStrip(ui, "field")->setProperty("text", "");
+             ui.set("marks", QVariantList{mark("box", QRect(10, 600, 50, 50), "Here")});
+             ui.set("awaited", "“Export complete”");
+         }},
+        {"listening", "hearing", [](Ui &ui) {
+             ui.set("marks", QVariantList());
+             ui.set("awaited", QString());
+             ui.assistant.listening = true;
+             emit ui.assistant.listeningChanged();
+             ui.fakes.voice.setProperty("speaking", true);
+             for (int i = 0; i < 30; ++i)
+                 ui.fakes.voice.hear(.05 + .5 * (i * 7 % 11) / 11);
+         }},
+        {"name first", "hearing", [](Ui &ui) {
+             ui.fakes.voice.setProperty("speaking", false);
+             ui.set("nameFirst", true);
+             emit ui.assistant.stateChanged();
+         }},
+        {"muted", "hearing", [](Ui &ui) { ui.fakes.voice.setProperty("obstacle", "muted"); }},
+        {"held", "listening", [](Ui &ui) {
+             ui.fakes.voice.setProperty("obstacle", "");
+             ui.set("nameFirst", false);
+             emit ui.assistant.stateChanged();
+             for (int i = 0; i < 30; ++i)
+                 ui.fakes.voice.hear(.05 + .5 * (i * 7 % 11) / 11);
+         }},
+        {"writing down", "transcribing", [](Ui &) {}},
+        {"thinking", "thinking", [](Ui &ui) { ui.set("request", "Send Alex the sales report of the first quarter"); }},
+        {"acting", "acting", [](Ui &ui) {
+             ui.set("step", "Fill in the subject");
+             ui.set("stepCount", 2);
+             ui.assistant.expect({"Type the message", "Click “Send”"});
+         }},
+        {"slow", "acting", [](Ui &ui) { ui.set("slow", true); }},
+        {"adding", "acting", [](Ui &ui) {
+             ui.set("slow", false);
+             Ui::click(onStrip(ui, "more"));
+         }},
+        // The mouse was moved while they were writing, and the keyboard is still here.
+        {"adding, paused", "paused", [](Ui &ui) { ui.panel()->setProperty("adding", true); }},
+        {"paused", "paused", [](Ui &ui) {
+             ui.assistant.become("acting");
+             ui.panel()->setProperty("adding", false);
+             ui.assistant.become("paused");
+         }},
+        {"waits for Hyprland", "paused", [](Ui &ui) { ui.set("waitsFor", "Omargo can't tell when you press Escape or use the mouse, so it touches nothing."); }},
+        {"misses its name", "paused", [](Ui &ui) {
+             ui.set("waitsFor", "");
+             ui.set("missesName", true);
+             emit ui.assistant.stateChanged();
+         }},
+        {"asking", "confirming", [question](Ui &ui) {
+             ui.set("missesName", false);
+             ui.set("confirmation", question);
+         }},
+        {"asking more", "confirming", [question](Ui &ui) {
+             QVariantMap longer = question;
+             longer["detail"] = "To print@example.org\n\nHello,\n\nThe posters can be collected on Friday, after ten in the morning. " + QString("And there is more to say. ").repeated(12);
+             ui.set("confirmation", longer);
+         }},
+        {"answering", "thinking", [](Ui &ui) {
+             ui.set("step", QString());
+             ui.set("stepCount", 0);
+             ui.set("answer", "It is under **Look**, in");
+         }},
+        {"short answer", "done", [](Ui &ui) { ui.set("answer", "The calculator is open."); }},
+        {"long answer", "done", [](Ui &ui) {
+             ui.set("answer", "It is under **Look**, in [the manual](https://example.org/look):\n\n1. Open Settings\n2. Choose *Look*\n3. Turn on dark mode\n\n"
+                              "It takes effect at once, for every app that follows the theme of the desktop. An app that doesn't has a setting of its own.");
+         }},
+        {"problem", "problem", [](Ui &ui) { ui.set("problem", QVariantMap{{"message", "Ollama isn't running."}, {"action", "retry"}}); }},
+        {"long problem", "problem", [](Ui &ui) {
+             ui.set("problem", QVariantMap{{"message", "Ollama answered with an error that Omargo doesn't know. " + QString("This is what it said about that. ").repeated(6)}, {"action", "settings"}});
+         }},
+        {"logged", "acting", [](Ui &ui) {
+             ui.fakes.debugLog.setProperty("path", "/nowhere/omargo-debug-1.log");
+             ui.fakes.debugLog.setProperty("on", true);
+             ui.set("step", "Fill in the subject");
+             ui.set("stepCount", 2);
+         }},
+        {"ready and logged", "ready", [](Ui &) {}},
+    };
+}
+void playScene(Ui &ui, const Scene &scene, int width) {
+    ui.assistant.become(scene.state);
+    QVERIFY(QTest::qWaitForWindowExposed(ui.panel()));
+    ui.panel()->setWidth(width);
+    scene.set(ui);
+    ui.panel()->setWidth(width);
+    QTest::qWait(40);
+}
+
+// To look at, one under the other.
+QImage pictureOf(const Ui &ui) {
+    return qEnvironmentVariableIsEmpty("OMARGO_TEST_PICTURES") ? QImage() : ui.panel()->grabWindow().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+}
+void saveSheet(const QList<QImage> &pictures, const QString &name) {
+    const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES");
+    if (path.isEmpty())
+        return;
+    int height = 0, y = 0;
+    for (const QImage &one : pictures)
+        height += one.height() + 12;
+    QImage sheet(pictures.first().width(), height, QImage::Format_ARGB32_Premultiplied);
+    sheet.fill(QColor("#7f8c99"));
+    QPainter painter(&sheet);
+    for (const QImage &one : pictures) {
+        painter.drawImage(0, y, one);
+        y += one.height() + 12;
+    }
+    painter.end();
+    sheet.save(QString("%1/%2.png").arg(path, name));
+}
 
 } // namespace
 
@@ -385,7 +582,19 @@ private slots:
         QCOMPARE(ui.text("listens"), QString("Another app uses the microphone"));
         ui.fakes.voice.setProperty("obstacle", "muted");
         QCOMPARE(ui.text("listens"), QString("I hear nothing. Is your microphone on?"));
+        ui.fakes.voice.setProperty("obstacle", "gone");
+        QCOMPARE(ui.text("listens"), QString("No microphone. Is it connected?"));
         ui.fakes.voice.setProperty("obstacle", "");
+        // Whatever else is said moves nothing.
+        ui.assistant.nameFirst = true;
+        emit ui.assistant.stateChanged();
+        ui.fakes.voice.setProperty("speaking", true);
+        QCOMPARE(ui.text("listens"), QString("Say “Omargo” first"));
+        QVERIFY(ui.shows("listens"));
+        ui.fakes.voice.setProperty("speaking", false);
+        ui.assistant.nameFirst = false;
+        emit ui.assistant.stateChanged();
+        QCOMPARE(ui.text("listens"), QString("Listening. Just say it."));
         if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
             ui.panel()->grabWindow().save(path + "/listens.png");
         ui.taken();
@@ -438,11 +647,19 @@ private slots:
         QCOMPARE(ui.text("line"), QString("Thinking…"));
         QCOMPARE(ui.text("request"), QString("Mail the printer"));
         QVERIFY(!ui.shows("field"));
+        // Right after the start, with an AI that takes its time.
+        ui.set("step", "Waiting for Codex");
+        QCOMPARE(ui.text("line"), QString("Waiting for Codex"));
+        ui.set("step", QString());
         ui.set("slow", true);
-        QCOMPARE(ui.text("line"), QString("Still working on it…"));
+        QCOMPARE(ui.text("line"), QString("Still thinking…"));
 
         ui.set("step", "Click “Save”");
         ui.set("stepCount", 1);
+        QCOMPARE(ui.text("line"), QString("Still looking at the screen…"));
+        ui.set("slow", false);
+        QCOMPARE(ui.text("line"), QString("Looking at the screen…"));
+        ui.set("slow", true);
         ui.assistant.become("acting");
         QCOMPARE(ui.text("line"), QString("Click “Save”"));
         QCOMPARE(ui.text("request"), QString("Still working on it…"));
@@ -466,20 +683,82 @@ private slots:
         QVERIFY(!ui.shows("field"));
 
         ui.assistant.become("paused");
-        QCOMPARE(ui.text("line"), QString("You took over"));
+        QCOMPARE(ui.text("line"), QString("You used the mouse or keyboard"));
         QTRY_VERIFY(ui.shows("resume"));
+        // Something was said that didn't count, and why it did not.
+        ui.assistant.missesName = true;
+        emit ui.assistant.stateChanged();
+        QCOMPARE(ui.text("request"), QString("Say “Omargo, go on” to continue"));
+        ui.assistant.missesName = false;
+        ui.assistant.toldToWait = true;
+        emit ui.assistant.stateChanged();
+        QCOMPARE(ui.text("line"), QString("Waiting for you"));
+        QVERIFY(!ui.text("request").contains("Omargo"));
+        // Or it isn't them that it waits for.
+        ui.assistant.waitsFor = "Your desktop doesn't answer right now.";
+        emit ui.assistant.stateChanged();
+        QCOMPARE(ui.text("line"), QString("Your desktop doesn't answer right now."));
+        ui.assistant.waitsFor = "Omargo can't tell when you press Escape or use the mouse, so it touches nothing.";
+        emit ui.assistant.stateChanged();
+        QTRY_VERIFY(!ui.find("line")->property("truncated").toBool());
         QTest::qWait(200);
         Ui::click(ui.find("resume"));
         Ui::click(ui.find("stop"));
         QCOMPARE(ui.taken(), QStringList({"resume", "stop"}));
     }
 
+    // The shortcut, the icon in the bar and the command line open it as well during a
+    // task. The keyboard then came here, and there was nothing to write in.
+    void openedDuringATaskItHasAField_data() {
+        QTest::addColumn<QString>("state");
+        QTest::addColumn<bool>("docked");
+        QTest::addColumn<bool>("away");
+        for (const char *state : {"acting", "thinking"})
+            for (const bool docked : {false, true})
+                for (const bool away : {false, true})
+                    if (!docked || !away)
+                        QTest::addRow("%s%s%s", state, docked ? ", the strip" : "", away ? ", from the bar" : "") << state << docked << away;
+    }
+    void openedDuringATaskItHasAField() {
+        QFETCH(QString, state);
+        QFETCH(bool, docked);
+        QFETCH(bool, away);
+        Ui ui;
+        ui.set("request", "Mail Alex the report");
+        ui.assistant.setDocked(docked);
+        ui.assistant.setAway(away);
+        ui.assistant.become(state);
+        QCOMPARE(ui.panel()->isVisible(), !away);
+        const auto field = [&] { return docked ? onStrip(ui, "field") : ui.find("field"); };
+        ui.assistant.show();
+        ui.assistant.setAway(false);
+        QVERIFY(QTest::qWaitForWindowActive(ui.panel()));
+        QTRY_VERIFY(field()->isVisible() && field()->hasActiveFocus());
+        ui.taken();
+        Ui::type(ui.panel(), "only a draft");
+        // Closed the same way the task goes on, and what they wrote is there the next time.
+        ui.assistant.wantsKeyboard = false;
+        emit ui.assistant.wantsKeyboardChanged();
+        QTRY_VERIFY(!field()->isVisible());
+        ui.assistant.show();
+        QTRY_VERIFY(field()->isVisible() && field()->hasActiveFocus());
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QVERIFY(ui.taken().contains("ask only a draft"));
+        QVERIFY(!field()->isVisible());
+    }
+
     void aQuestionIsNotAnsweredByAccident() {
         Ui ui;
-        const QVariantMap question{{"title", "Send this message?"}, {"detail", "To print@example.org"}, {"kind", "send"}, {"seconds", 30}};
+        const QVariantMap question{{"title", "Send this message?"}, {"detail", "To print@example.org"}, {"kind", "send"}, {"yes", "Send"}, {"seconds", 30}};
         ui.set("confirmation", question);
         QVERIFY(ui.open("confirming"));
         QCOMPARE(ui.text("questionTitle"), QString("Send this message?"));
+        // Without a word of its own it is only a yes.
+        QVariantMap bare = question;
+        bare.remove("yes");
+        ui.set("confirmation", bare);
+        QCOMPARE(ui.text("yes"), QString("Yes, do it"));
+        ui.set("confirmation", question);
         QCOMPARE(ui.text("yes"), QString("Send"));
         QTRY_VERIFY(ui.find("no")->hasActiveFocus());
         // Too soon to be meant, whichever button it lands on.
@@ -497,13 +776,20 @@ private slots:
         later["seconds"] = 29;
         ui.set("confirmation", later);
         QTRY_VERIFY(ui.find("timeLeft")->width() < ui.find("box")->width() - 4);
+        // Only at the end: until then it just waits for them.
+        later["seconds"] = 500;
+        ui.set("confirmation", later);
+        QVERIFY(!ui.find("timeLeft")->isVisible());
+        later["seconds"] = 28;
+        ui.set("confirmation", later);
+        QVERIFY(ui.find("timeLeft")->isVisible());
         QTest::keyClick(ui.panel(), Qt::Key_Tab);
         QVERIFY(ui.find("yes")->hasActiveFocus());
         QTest::keyClick(ui.panel(), Qt::Key_Return);
         QCOMPARE(ui.taken(), QStringList{"confirm yes"});
 
         // Another one isn't: the keyboard is back on "No", and it waits again.
-        ui.set("confirmation", QVariantMap{{"title", "Delete 3 files?"}, {"kind", "delete"}, {"seconds", 30}});
+        ui.set("confirmation", QVariantMap{{"title", "Delete 3 files?"}, {"kind", "delete"}, {"yes", "Delete"}, {"seconds", 30}});
         QCOMPARE(ui.text("yes"), QString("Delete"));
         QVERIFY(ui.find("no")->hasActiveFocus());
         Ui::click(ui.find("yes"));
@@ -620,6 +906,44 @@ private slots:
             QVERIFY(ui.overlay("left")->isVisible());
             ui.taken();
         }
+
+        // So does what it looks out for, under those.
+        QVERIFY(!ui.shows("stopAwaiting"));
+        ui.set("awaited", "“Export complete”");
+        QVERIFY(ui.open("ready"));
+        QTRY_VERIFY(ui.shows("stopAwaiting"));
+        QTest::qWait(200);
+        QVERIFY(ui.find("stopAwaiting")->property("text").toString().contains("Export complete"));
+        QVERIFY(ui.find("stopAwaiting")->mapToScene(QPointF()).y() >= ui.find("clearMarks")->mapToScene(QPointF(0, ui.find("clearMarks")->height())).y());
+        Ui::click(ui.find("stopAwaiting"));
+        QCOMPARE(ui.taken(), QStringList{"stopAwaiting"});
+        ui.set("awaited", QString());
+        QTRY_VERIFY(!ui.shows("stopAwaiting"));
+    }
+
+    // Whoever has everything written down sees that, whatever is going on.
+    void saysThatItIsLogged() {
+        Ui ui;
+        for (const QString state : {"ready", "thinking", "acting", "confirming", "paused", "done", "problem", "listening", "hearing"}) {
+            ui.fakes.debugLog.setProperty("on", false);
+            QVERIFY(ui.open(state));
+            QVERIFY2(!ui.shows("debugging"), qPrintable(state));
+            ui.fakes.debugLog.setProperty("on", true);
+            QTRY_VERIFY2(ui.shows("debugOn"), qPrintable(state));
+            QTRY_VERIFY2(ui.find("debugOn")->mapToItem(ui.find("box"), QPointF(0, ui.find("debugOn")->height())).y() <= ui.find("box")->height(), qPrintable(state));
+            QCOMPARE(ui.shows("notRight"), QStringList({"ready", "done", "problem", "listening"}).contains(state));
+            ui.assistant.hide();
+        }
+        ui.fakes.debugLog.setProperty("path", "/nowhere/omargo-debug-1.log");
+        QVERIFY(ui.open("done"));
+        QTRY_VERIFY(ui.shows("notRight") && ui.shows("readLog"));
+        QTest::qWait(200);
+        Ui::click(ui.find("notRight"));
+        QCOMPARE(ui.fakes.debugLog.marked, 1);
+        QTRY_VERIFY(ui.text("debugOn").contains("Marked"));
+        ui.fakes.debugLog.setProperty("problem", "Omargo can't write the debug log: no room");
+        QTRY_VERIFY(ui.text("debugOn").contains("no room"));
+        QVERIFY(!ui.shows("notRight"));
     }
 
     // Links as [words](address), and a picture that is one still as !(address).
@@ -777,7 +1101,7 @@ private slots:
 
     void aProblemOffersWhatHelps() {
         Ui ui;
-        const QList<QStringList> offers{{"retry", "Try again", "retry"}, {"repair", "Repair it", "repair"}, {"settings", "Open settings", "hide"}};
+        const QList<QStringList> offers{{"retry", "Try again", "retry"}, {"goon", "Go on", "retry"}, {"repair", "Repair it", "repair"}, {"settings", "Open settings", "hide"}};
         for (const QStringList &offer : offers) {
             ui.set("problem", QVariantMap{{"message", "That didn't work."}, {"action", offer[0]}});
             QVERIFY(ui.open("problem"));
@@ -913,8 +1237,10 @@ private slots:
         // It goes away and comes back there: a layer surface can't move.
         QSignalSpy visibility(ui.panel(), &QWindow::visibleChanged);
         ui.set("screen", "right");
+        // In the same moment Hyprland would now and then forget to give it the keyboard.
+        QVERIFY(!ui.panel()->isVisible());
+        QTRY_VERIFY(ui.panel()->isVisible());
         QCOMPARE(ui.panel()->screen()->name(), QString("right"));
-        QVERIFY(ui.panel()->isVisible());
         QCOMPARE(visibility.size(), 2);
         QTRY_VERIFY(ui.assistant.box.x() > 1920);
         // One that isn't there leaves it where it is.
@@ -933,12 +1259,11 @@ private slots:
         ui.set("pointerVisible", true);
         QVERIFY(right->isVisible() && !left->isVisible());
         QQuickItem *companion = item(right->contentItem(), "companion");
-        QCOMPARE(companion->position(), QPointF(106, 308));
+        QCOMPARE(companion->position(), QPointF(100, 300));
         QTest::qWait(50);
-        // It trails behind, and gets there.
+        // It is there at once.
         ui.set("pointer", QPointF(2420, 500));
-        QVERIFY(companion->x() < 500);
-        QTRY_COMPARE(companion->position(), QPointF(506, 508));
+        QCOMPARE(companion->position(), QPointF(500, 500));
         emit ui.assistant.pressed();
         QQuickItem *ripple = item(right->contentItem(), "ripple");
         QTRY_VERIFY(ripple->isVisible());
@@ -946,7 +1271,7 @@ private slots:
         QTRY_VERIFY(!ripple->isVisible());
         ui.set("pointer", QPointF(100, 100));
         QVERIFY(left->isVisible() && !right->isVisible());
-        QCOMPARE(item(left->contentItem(), "companion")->position(), QPointF(106, 108));
+        QCOMPARE(item(left->contentItem(), "companion")->position(), QPointF(100, 100));
         ui.set("pointerVisible", false);
         QVERIFY(!left->isVisible() && !right->isVisible());
 
@@ -957,6 +1282,56 @@ private slots:
         QCOMPARE(item(right->contentItem(), "ring")->position(), QPointF(30 - 11.5, 40 - 11.5));
         ui.set("marks", QVariantList());
         QVERIFY(!right->isVisible());
+    }
+
+    void theArrowIsThePointer() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left"), *right = ui.overlay("right");
+        // What is painted, with its tip as the corner.
+        const auto painted = [&] {
+            const QImage picture = right->grabWindow().convertToFormat(QImage::Format_ARGB32);
+            QRect found;
+            for (int y = 0; y < picture.height(); ++y)
+                for (int x = 0; x < picture.width(); ++x)
+                    if (qAlpha(picture.pixel(x, y)) > 60)
+                        found |= QRect(x, y, 1, 1);
+            return found.translated(-100, -300);
+        };
+        ui.set("pointer", QPointF(2020, 300));
+        ui.set("pointerVisible", true);
+        QQuickItem *companion = item(right->contentItem(), "companion");
+        // As big as the one it takes the place of, and nobody takes that away yet.
+        QCOMPARE(companion->scale(), 0.5);
+        QVERIFY(ui.assistant.drawn.isEmpty());
+        QTRY_COMPARE(ui.assistant.drawn, QList<QRect>{QRect(1920, 0, 1920, 1080)});
+        QTRY_COMPARE(companion->scale(), 1.);
+        // Its tip is on the spot, and all of it is where the assistant leaves out
+        // what is its own.
+        const QRect big = painted();
+        QVERIFY2(big.height() >= 36 && big.height() <= 44, qPrintable(QString::number(big.height())));
+        QVERIFY(qAbs(big.x()) <= 3 && qAbs(big.y()) <= 3);
+        QVERIFY(QRect(-4, -4, 44, 44).contains(big));
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+            right->grabWindow().copy(60, 260, 120, 120).save(path + "/arrow.png");
+
+        // It gives with a press.
+        emit ui.assistant.pressed();
+        QTRY_VERIFY(companion->scale() < 0.9);
+        QCOMPARE(companion->position(), QPointF(100, 300));
+        QTRY_COMPARE(companion->scale(), 1.);
+
+        // Told once, and once more for each monitor it comes to.
+        QCOMPARE(ui.assistant.drawn.size(), 1);
+        ui.set("pointer", QPointF(700, 300));
+        QTRY_COMPARE(ui.assistant.drawn.size(), 2);
+        QCOMPARE(ui.assistant.drawn[1], QRect(0, 0, 1920, 1080));
+
+        // Becomes an ordinary one again before it goes.
+        QQuickItem *there = item(left->contentItem(), "companion");
+        QTRY_COMPARE(there->scale(), 1.);
+        ui.set("pointerLeaving", true);
+        QTRY_COMPARE(there->scale(), 0.5);
+        QVERIFY(left->isVisible());
     }
 
     void marksThatWereThereStayAsTheyAre() {
@@ -1080,6 +1455,7 @@ private slots:
         QCOMPARE(window->property("section").toInt(), 1);
         QTest::keyClick(window, Qt::Key_Tab, Qt::ControlModifier);
         QTRY_VERIFY(ui.inSettings("privateApp"));
+        QMetaObject::invokeMethod(ui.inSettings("managePrivateApps"), "click");
         // In a field it is only a question mark.
         ui.inSettings("privateApp")->forceActiveFocus();
         QTest::keyClick(window, '?');
@@ -1103,6 +1479,185 @@ private slots:
         QCoreApplication::sendPostedEvents();
         QCoreApplication::processEvents();
         QVERIFY(ui.settingsWindow() && ui.settingsWindow()->isVisible());
+    }
+
+    void theIntroductionLeadsToAnAi() {
+        Ui ui("");
+        // Settings may be open already, at another page.
+        QVERIFY(ui.openSettings());
+        ui.settingsWindow()->setProperty("section", 1);
+        QMetaObject::invokeMethod(ui.engine.rootObjects().constFirst(), "openWelcome");
+        QPointer<QQuickWindow> window = Ui::windows("welcome").value(0);
+        QVERIFY(window && QTest::qWaitForWindowActive(window));
+        // It doesn't come by itself again, also when it is closed halfway.
+        QVERIFY(ui.settings.introduced());
+        const auto part = [&](const QString &name) { return item(window->contentItem(), name); };
+        const auto heading = [&] { return part("heading")->property("text").toString(); };
+        const auto says = [&](const QString &text) {
+            bool found = false;
+            walk(window->contentItem(), [&](QQuickItem *one) { found |= one->property("text").toString().contains(text); });
+            return found;
+        };
+        QCOMPARE(heading(), QString("Ask your desktop"));
+        QCOMPARE(part("back")->property("text").toString(), QString("Skip"));
+        // The keyboard is on the way on, and the arrows turn the pages as well.
+        QCOMPARE(Ui::focus(window), QString("onward"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(heading(), QString("One shortcut"));
+        QCOMPARE(part("shortcut")->property("keys").toString(), ui.settings.shortcut());
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(heading(), QString("Ask your desktop"));
+        QTest::keyClick(window, Qt::Key_Right);
+        QTest::keyClick(window, Qt::Key_Right);
+        // The shortcuts of this very desktop.
+        QTRY_VERIFY(says("128") && says("Full screen") && says("Clipboard manager"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(says("without the AI"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(heading(), QString("You stay in charge"));
+        QCOMPARE(part("onward")->property("text").toString(), QString("Choose your AI"));
+        QTest::keyPress(window, Qt::Key_Return);
+        QTRY_VERIFY(!window);
+        QTRY_VERIFY(ui.settingsWindow() && ui.settingsWindow()->isVisible());
+        QCOMPARE(ui.settingsWindow()->property("section").toInt(), 0);
+        ui.settingsWindow()->close();
+        QTRY_VERIFY(!ui.settingsWindow());
+        // Whoever has had enough of it needs an AI all the same.
+        QMetaObject::invokeMethod(ui.engine.rootObjects().constFirst(), "openWelcome");
+        window = Ui::windows("welcome").value(0);
+        QVERIFY(window && QTest::qWaitForWindowActive(window));
+        QTest::keyPress(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window && ui.settingsWindow() && ui.settingsWindow()->isVisible());
+    }
+
+    void theIntroductionSaysWhatIsSoHere() {
+        Ui ui("");
+        ui.fakes.voice.available = ui.fakes.voice.writes = false;
+        QMetaObject::invokeMethod(ui.engine.rootObjects().constFirst(), "openWelcome");
+        QQuickWindow *window = Ui::windows("welcome").value(0);
+        QVERIFY(window && QTest::qWaitForWindowActive(window));
+        window->resize(340, 320);
+        window->setProperty("page", 1);
+        const auto texts = [&] {
+            QStringList all;
+            walk(window->contentItem(), [&](QQuickItem *one) { if (one->inherits("QQuickText") && one->isVisible()) all << one->property("text").toString(); });
+            return all.join('\n');
+        };
+        // Nothing to talk with yet, and an AI that hears may come next.
+        QTRY_VERIFY(texts().contains("Tap it and type"));
+        QVERIFY(texts().contains("such as Codex") && texts().contains("omarchy install dictation voxtype") && texts().contains("Press Escape to stop"));
+        QVERIFY(!texts().contains("“stop”") && !texts().contains("another one in Settings"));
+        // Somebody else has the shortcut.
+        ui.fakes.shortcut.taken = "SUPER + K";
+        QVERIFY(!ui.fakes.shortcut.set("SUPER + K"));
+        QTRY_VERIFY(texts().contains("another one in Settings"));
+        // Only the sound of what is said goes along, so nothing here knows the word "stop".
+        ui.fakes.voice.available = true;
+        emit ui.fakes.voice.availableChanged();
+        QTRY_VERIFY(texts().contains("just talk"));
+        QVERIFY(!texts().contains("“stop”") && !texts().contains("“stop listening”"));
+        ui.fakes.voice.available = false;
+        emit ui.fakes.voice.availableChanged();
+        ui.fakes.voice.available = ui.fakes.voice.writes = true;
+        emit ui.fakes.voice.availableChanged();
+        QTRY_VERIFY(texts().contains("“stop”") && texts().contains("“stop listening”"));
+        // The rest of a page that doesn't fit is there for the keyboard too.
+        const QQuickItem *scroller = item(window->contentItem(), "scroller");
+        QTRY_VERIFY(scroller->property("contentHeight").toReal() > scroller->height());
+        // The page may still be settling after the last change.
+        const auto end = [&] { return scroller->property("contentHeight").toReal() - scroller->height(); };
+        QTest::keyClick(window, Qt::Key_Down);
+        QVERIFY(scroller->property("contentY").toReal() > 0);
+        for (int times = 0; times < 5; ++times)
+            QTest::keyClick(window, Qt::Key_PageDown);
+        QTRY_COMPARE(scroller->property("contentY").toReal(), end());
+        for (int times = 0; times < 5; ++times)
+            QTest::keyClick(window, Qt::Key_PageUp);
+        QCOMPARE(scroller->property("contentY").toReal(), 0.0);
+        // And the next page begins at its top.
+        QTest::keyClick(window, Qt::Key_PageDown);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(scroller->property("contentY").toReal(), 0.0);
+    }
+
+    void theIntroductionCanBeSeenAgain() {
+        Ui ui;
+        ui.fakes.binds.known = {{"count", 0}, {"examples", QVariantList()}};
+        QVERIFY(ui.openSettings());
+        ui.settingsWindow()->setProperty("section", 1);
+        QMetaObject::invokeMethod(ui.inSettings("introduction"), "click");
+        QPointer<QQuickWindow> window = Ui::windows("welcome").value(0);
+        QVERIFY(window && QTest::qWaitForWindowActive(window));
+        ui.settingsWindow()->close();
+        QTRY_VERIFY(!ui.settingsWindow());
+        for (int page = 0; page < 4; ++page)
+            QTest::keyClick(window, Qt::Key_Right);
+        // There is an AI already, so nothing comes after it.
+        QCOMPARE(item(window->contentItem(), "onward")->property("text").toString(), QString("Done"));
+        QTest::keyPress(window, Qt::Key_Return);
+        QTRY_VERIFY(!window);
+        QVERIFY(!ui.settingsWindow());
+        // Away with Escape as well.
+        QMetaObject::invokeMethod(ui.engine.rootObjects().constFirst(), "openWelcome");
+        window = Ui::windows("welcome").value(0);
+        QVERIFY(window && QTest::qWaitForWindowActive(window));
+        QTest::keyPress(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window);
+    }
+
+    void theIntroductionFits() {
+        Longer longer;
+        QStringList wrong;
+        for (const bool wordy : {false, true}) {
+            if (wordy)
+                QCoreApplication::installTranslator(&longer);
+            for (const Qt::LayoutDirection direction : {Qt::LeftToRight, Qt::RightToLeft}) {
+                QGuiApplication::setLayoutDirection(direction);
+                for (const char *talking : {"always", "held"}) {
+                    Ui ui("");
+                    ui.settings.setTalking(talking);
+                    QMetaObject::invokeMethod(ui.engine.rootObjects().constFirst(), "openWelcome");
+                    QQuickWindow *window = Ui::windows("welcome").value(0);
+                    QVERIFY(window && QTest::qWaitForWindowActive(window));
+                    for (const QSize size : {QSize(720, 620), QSize(340, 320), QSize(1280, 1360)}) {
+                        window->resize(size);
+                        QSet<qreal> heights;
+                        for (int page = 0; page < 5; ++page) {
+                            window->setProperty("page", page);
+                            QTRY_COMPARE(item(window->contentItem(), "looks")->opacity(), 1.0);
+                            const QString where = QString("page %1 at %2 x %3%4").arg(page).arg(size.width()).arg(size.height()).arg(wordy ? ", long words" : "");
+                            const QQuickItem *scroller = item(window->contentItem(), "scroller");
+                            if (size.width() > 340 && !wordy && scroller->property("contentHeight").toReal() > scroller->height())
+                                wrong << where + ": scrolls without a need";
+                            heights << item(window->contentItem(), "heading")->mapToScene(QPointF()).y();
+                            const auto across = [&](const QString &name) {
+                                const QQuickItem *one = item(window->contentItem(), name);
+                                return one->isVisible() ? one->mapRectToScene(QRectF(0, 0, one->width(), one->height())) : QRectF();
+                            };
+                            if (across("dots").intersects(across("onward")) || across("dots").intersects(across("back")) || across("back").intersects(across("onward")))
+                                wrong << where + ": the buttons are over each other";
+                            walk(window->contentItem(), [&](QQuickItem *one) {
+                                if (!one->inherits("QQuickText"))
+                                    return;
+                                const QRectF at = one->mapRectToScene(QRectF(0, 0, one->width(), 1));
+                                if (one->property("truncated").toBool() || one->property("contentWidth").toReal() > one->width() + 1 || at.left() < 0 || at.right() > size.width() + 1)
+                                    wrong << where + ": " + one->property("text").toString();
+                            });
+                            if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty() && !wordy && direction == Qt::LeftToRight)
+                                window->grabWindow().save(QString("%1/welcome-%2-%3-%4.png").arg(path, talking).arg(size.width()).arg(page));
+                        }
+                        // The title stays where it is when the page is turned.
+                        if (!wordy && heights.size() != 1)
+                            wrong << QString("the title jumps at %1 x %2").arg(size.width()).arg(size.height());
+                    }
+                }
+            }
+            QCoreApplication::removeTranslator(&longer);
+        }
+        QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join('\n')));
     }
 
     void theHelpFitsALowWindow() {
@@ -1135,6 +1690,7 @@ private slots:
         QVERIFY(ui.openSettings());
         QCOMPARE(ui.providers.calls, QStringList{"refresh"});
         ui.providers.calls.clear();
+        Ui::reach(ui.inSettings("choice-subscription"));
         Ui::reach(ui.inSettings("header-chatgpt"));
         QTest::qWait(400);
         QVERIFY(!ui.inCard("chatgpt", "consent")->isVisible());
@@ -1151,10 +1707,11 @@ private slots:
         Ui::reach(ui.inCard("chatgpt", "agree"));
         QVERIFY(ui.settings.consented("chatgpt"));
         QCOMPARE(ui.providers.calls, QStringList{"choose chatgpt"});
-        QCOMPARE(ui.inCard("chatgpt", "standing")->property("text").toString(), QString("In use"));
+        QCOMPARE(ui.standing("chatgpt"), QString("In use"));
         QVERIFY(!ui.inCard("chatgpt", "consent")->isVisible());
 
         // Back, and to it again: once is enough. One on this PC never asks.
+        Ui::reach(ui.inSettings("choice-local"));
         Ui::reach(ui.inSettings("header-ollama"));
         QTest::qWait(500);
         Ui::reach(ui.inCard("ollama", "use"));
@@ -1162,7 +1719,7 @@ private slots:
         // Chosen without agreeing, by hand in the file say, it asks as well.
         ui.settings.setConsented("chatgpt", false);
         ui.settings.setProvider("chatgpt");
-        QCOMPARE(ui.inCard("chatgpt", "standing")->property("text").toString(), QString("Needs your OK"));
+        QCOMPARE(ui.standing("chatgpt"), QString("Needs your OK"));
     }
 
     void warmingUpShowsNothing() {
@@ -1257,6 +1814,7 @@ private slots:
         ui.providers.change("anthropic", {{"state", "ready"}, {"status", "Ready"}});
         QCOMPARE(key->property("text").toString(), QString());
         ui.providers.calls.clear();
+        ui.look("anthropic", true);
         QTest::qWait(300);
         Ui::reach(ui.inCard("anthropic", "removeKey"));
         Ui::reach(ui.inCard("anthropic", "test"));
@@ -1269,6 +1827,7 @@ private slots:
         ui.providers.change("ollama", {{"state", "key"}, {"status", "This server wants a key"}});
         QTRY_VERIFY(ui.inCard("ollama", "key")->isVisible());
         ui.providers.change("ollama", {{"state", "ready"}, {"hasKey", true}});
+        ui.look("ollama", true);
         QTRY_VERIFY(ui.inCard("ollama", "removeKey")->isVisible());
         ui.providers.change("ollama", {{"hasKey", false}});
         QTRY_VERIFY(!ui.inCard("ollama", "removeKey")->isVisible());
@@ -1313,6 +1872,109 @@ private slots:
         QCOMPARE(ui.inCard("openrouter", "model")->property("text").toString(), QString("Model 27"));
     }
 
+    // How a model on this PC is asked to work, and what that made of it.
+    void howALocalModelWorks() {
+        Ui ui;
+        const QVariantMap usual{{"direct", false}, {"canBeDirect", true}, {"context", 16384}, {"compact", false}, {"normalized", false}, {"usual", true}, {"suggested", false}, {"measured", true}};
+        ui.providers.change("ollama", {{"tuning", usual}});
+        QVERIFY(ui.openSettings());
+        const auto part = [&](const char *name) { return ui.inCard("ollama", name); };
+        // The one in use is shown by itself, and this is folded away under it.
+        QTRY_VERIFY(part("performance")->isVisible());
+        QVERIFY(!part("tuning")->isVisible());
+        Ui::reach(part("performance"));
+        QTRY_VERIFY(part("tuning")->isVisible());
+        QVERIFY(!ui.inCard("chatgpt", "tuning")->isVisible());
+        QTest::qWait(400);
+        ui.providers.calls.clear();
+        QCOMPARE(part("preset")->property("text").toString(), QString("Use the measured settings"));
+        QVERIFY(!part("resetTuning")->isEnabled());
+        QVERIFY(!part("pressing")->isVisible());
+        Ui::reach(part("preset"));
+        for (const char *option : {"direct", "compact", "normalized"})
+            Ui::reach(part(option));
+        QCOMPARE(ui.providers.calls, QStringList({"preset ollama", "tune ollama direct true", "tune ollama compact true", "tune ollama normalized true"}));
+        ui.providers.calls.clear();
+        part("context")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
+        QTest::qWait(150);
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Up);
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
+        QCOMPARE(ui.providers.calls, QStringList{"tune ollama context 8192"});
+        ui.providers.calls.clear();
+
+        QVariantMap tuned{{"direct", true}, {"canBeDirect", true}, {"context", 8192}, {"compact", true}, {"normalized", true}, {"usual", false}, {"suggested", true}, {"measured", true}};
+        ui.providers.change("ollama", {{"tuning", tuned}});
+        QVERIFY(part("direct")->property("checked").toBool() && part("compact")->property("checked").toBool());
+        QVERIFY(!part("preset")->isEnabled() && part("resetTuning")->isEnabled());
+        QVERIFY(part("pressing")->property("text").toString().contains("only presses controls that the app names"));
+        tuned["tried"] = QVariantMap{{"hits", 5}, {"of", 6}, {"ok", true}};
+        ui.providers.change("ollama", {{"tuning", tuned}});
+        QVERIFY(part("pressing")->property("text").toString().contains("hit 5 of 6 buttons"));
+
+        const auto score = [](const char *name, int pointed, int chosen, int late, double seconds) {
+            return QVariantMap{{"name", name}, {"pointed", pointed}, {"points", 6}, {"chosen", chosen}, {"choices", 3}, {"missed", 9 - pointed - chosen - late}, {"timedOut", late}, {"seconds", seconds}, {"onCard", 78}};
+        };
+        Ui::reach(part("compare"));
+        QCOMPARE(ui.providers.calls, QStringList{"compare ollama"});
+        QCOMPARE(part("compare")->property("text").toString(), QString("Cancel"));
+        ui.providers.compareSays("ollama", {score("now", 6, 3, 0, 8.4), score("usual", 0, 2, 3, 41)}, false, "");
+        QTRY_VERIFY(part("scores")->isVisible());
+        // Another card's news isn't about this one.
+        emit ui.providers.compared("custom", {}, true, "Nothing.");
+        QCOMPARE(part("compare")->property("text").toString(), QString("Cancel"));
+        // What came of it is in sight, also in a card taller than the window.
+        QTest::qWait(400);
+        const QRectF shown = part("scores")->mapRectToScene(QRectF(0, 0, part("scores")->width(), part("scores")->height()));
+        QVERIFY(QRectF(QPointF(), ui.settingsWindow()->size()).contains(shown));
+        Ui::reach(part("compare"));
+        QCOMPARE(ui.providers.calls.last(), QString("cancelComparing ollama"));
+        ui.providers.compareSays("ollama", {score("now", 6, 3, 0, 8.4), score("usual", 0, 2, 3, 41)}, true, "Done.");
+        QCOMPARE(part("compare")->property("text").toString(), QString("Compare"));
+        QTest::qWait(300);
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty()) {
+            part("compare")->forceActiveFocus();
+            QTest::qWait(300);
+            ui.settingsWindow()->grabWindow().save(path + "/settings-tuning.png");
+        }
+        // What was measured is about how it was.
+        Ui::reach(part("normalized"));
+        QTRY_VERIFY(!part("scores")->isVisible());
+        // It can't be asked: then it can't be turned on either.
+        tuned["canBeDirect"] = false;
+        ui.providers.change("ollama", {{"tuning", tuned}});
+        QVERIFY(!part("direct")->isEnabled() && !part("direct")->property("checked").toBool());
+    }
+
+    // Also after they were used themselves: what the user says to Omargo changes the
+    // same settings.
+    void theControlsFollowWhatIsSaid() {
+        Ui ui;
+        ui.settings.setConsented("chatgpt", true);
+        QVERIFY(ui.openSettings());
+        QMetaObject::invokeMethod(ui.inSettings("header-chatgpt"), "clicked");
+        QTest::qWait(400);
+        QQuickItem *fast = ui.inCard("chatgpt", "fast"), *model = ui.inCard("chatgpt", "model");
+        QTRY_VERIFY(fast->isVisible());
+        Ui::reach(fast);
+        QVERIFY(fast->property("checked").toBool());
+        ui.providers.change("chatgpt", {{"fast", false}, {"model", "small"}});
+        QVERIFY(!fast->property("checked").toBool());
+        QCOMPARE(model->property("text").toString(), QString("Small"));
+
+        ui.settingsWindow()->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("speaks"));
+        const auto isOn = [&](const char *name) { return ui.inSettings(name)->property("checked").toBool(); };
+        QMetaObject::invokeMethod(ui.inSettings("speaks"), "click");
+        QMetaObject::invokeMethod(ui.inSettings("choice-calm"), "click");
+        QMetaObject::invokeMethod(ui.inSettings("choice-window"), "click");
+        QVERIFY(!isOn("speaks") && isOn("choice-calm") && isOn("choice-window"));
+        ui.settings.setSpeaks(true);
+        ui.settings.setSpeed("fast");
+        ui.settings.setView("screen");
+        QVERIFY(isOn("speaks") && !isOn("choice-calm") && isOn("choice-fast") && !isOn("choice-window") && isOn("choice-screen"));
+    }
+
     void theGeneralPage() {
         Ui ui;
         QVERIFY(ui.openSettings());
@@ -1344,6 +2006,14 @@ private slots:
         QVERIFY(!ui.settings.speaks());
         QMetaObject::invokeMethod(ui.inSettings("barIcon"), "click");
         QVERIFY(ui.fakes.barIcon.shown);
+        QMetaObject::invokeMethod(ui.inSettings("browsers"), "click");
+        QVERIFY(ui.fakes.browsers.telling && ui.inSettings("browsers")->property("checked").toBool());
+        QMetaObject::invokeMethod(ui.inSettings("browsers"), "click");
+        QVERIFY(!ui.fakes.browsers.telling);
+        // The switch shows how it is, not how it was meant.
+        ui.fakes.browsers.fails = true;
+        QMetaObject::invokeMethod(ui.inSettings("browsers"), "click");
+        QVERIFY(!ui.inSettings("browsers")->property("checked").toBool());
         QVERIFY(ui.inSettings("choice-refuse")->property("checked").toBool());
         QMetaObject::invokeMethod(ui.inSettings("startAtLogin"), "click");
         QVERIFY(ui.settings.startAtLogin());
@@ -1474,6 +2144,11 @@ private slots:
         emit ui.fakes.assistant.marksChanged();
         ui.fakes.assistant.become("ready");
         QVERIFY(!panel->property("low").toBool());
+        // With the keyboard it takes a moment, see itFollowsTheMonitor().
+        mark(screen.y() + 60);
+        QVERIFY(panel->property("low").toBool() && !panel->isVisible());
+        QTRY_VERIFY(panel->isVisible());
+        QVERIFY(panel->property("low").toBool());
     }
 
     void learnedNamesCanBeForgotten() {
@@ -1505,6 +2180,7 @@ private slots:
         QQuickWindow *window = ui.settingsWindow();
         window->setProperty("section", 2);
         QTRY_VERIFY(ui.inSettings("privateApp"));
+        QMetaObject::invokeMethod(ui.inSettings("managePrivateApps"), "click");
         ui.inSettings("privateApp")->forceActiveFocus();
         const qsizetype before = ui.settings.privateApps().size();
         Ui::type(window, "org.example.Diary");
@@ -1519,13 +2195,44 @@ private slots:
         QMetaObject::invokeMethod(ui.inSettings("keepLog"), "click");
         QVERIFY(!ui.settings.keepLog());
 
+        QVERIFY(!ui.settings.debug() && !ui.inSettings("debug")->property("checked").toBool());
+        QMetaObject::invokeMethod(ui.inSettings("debug"), "click");
+        QVERIFY(ui.settings.debug());
+        QVERIFY(!ui.inSettings("clearDebugLogs")->isVisible());
+        ui.fakes.debugLog.setProperty("path", "~/debug/omargo-debug-1.log");
+        QTRY_VERIFY(ui.inSettings("clearDebugLogs")->isVisible() && ui.inSettings("readDebugLog")->isVisible());
+        QCOMPARE(ui.inSettings("debugPlace")->property("text").toString(), QString("~/debug/omargo-debug-1.log"));
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty()) {
+            ui.inSettings("clearDebugLogs")->forceActiveFocus(Qt::TabFocusReason);
+            QTest::qWait(400);
+            window->grabWindow().save(path + "/settings-privacy.png");
+        }
+        // Not with one click.
+        QMetaObject::invokeMethod(ui.inSettings("clearDebugLogs"), "click");
+        QVERIFY(!ui.fakes.debugLog.path.isEmpty());
+        QMetaObject::invokeMethod(ui.inSettings("keepDebugLogs"), "click");
+        QMetaObject::invokeMethod(ui.inSettings("clearDebugLogs"), "click");
+        QMetaObject::invokeMethod(ui.inSettings("clearDebugLogs"), "click");
+        QVERIFY(ui.fakes.debugLog.path.isEmpty());
+
         window->setProperty("section", 3);
         QTRY_VERIFY(ui.inSettings("historyList"));
-        // Ten entries and two days, and a request before what came of it.
-        QCOMPARE(ui.inSettings("historyList")->property("count").toInt(), 12);
-        const QVariantList lines = ui.inSettings("page")->property("item").value<QObject *>()->property("lines").value<QJSValue>().toVariant().toList();
-        QCOMPARE(lines[1].toMap()["entry"].toMap()["kind"].toString(), QString("request"));
-        QCOMPARE(lines[5].toMap()["entry"].toMap()["kind"].toString(), QString("answer"));
+        // Ten entries in three requests on two days, and each with what came of it.
+        QCOMPARE(ui.inSettings("historyList")->property("count").toInt(), 3);
+        const QVariantList groups = ui.inSettings("page")->property("item").value<QObject *>()->property("groups").value<QJSValue>().toVariant().toList();
+        QStringList kinds, days;
+        for (const QVariant &group : groups) {
+            for (const QVariant &entry : group.toList())
+                kinds << entry.toMap()["kind"].toString();
+            days << QDateTime::fromString(group.toList().first().toMap()["time"].toString(), Qt::ISODate).date().toString(Qt::ISODate);
+        }
+        QCOMPARE(kinds, QStringList({"request", "step", "step", "confirmed", "answer", "request", "problem", "request", "declined", "stopped"}));
+        QVERIFY(days[0] == days[1] && days[1] > days[2]);
+        // Nobody said no to that.
+        QString words;
+        QVERIFY(QMetaObject::invokeMethod(ui.inSettings("page")->property("item").value<QObject *>(), "words", Q_RETURN_ARG(QString, words),
+                                          Q_ARG(QVariant, QVariantMap({{"kind", "unanswered"}, {"text", "Send this?"}}))));
+        QCOMPARE(words, QString("Not answered: Send this?"));
         Ui::reach(ui.inSettings("clearHistory"));
         QCOMPARE(ui.fakes.history.entries.size(), 10);
         QVERIFY(ui.inSettings("keepHistory")->hasActiveFocus());
@@ -1543,7 +2250,7 @@ private slots:
         Longer longer;
         QCoreApplication::installTranslator(&longer);
         // What is somebody's own text may be cut short; what Omargo says may not.
-        const QStringList cut{"request", "line", "hint", "ai", "standing"};
+        const QStringList cut{"request", "line", "hint", "ai", "standing", "came"};
         QStringList clipped;
         auto check = [&](QQuickWindow *window, const QString &where) {
             QTest::qWait(250);
@@ -1559,7 +2266,7 @@ private slots:
         for (const Qt::LayoutDirection direction : {Qt::LeftToRight, Qt::RightToLeft}) {
             Ui ui;
             QGuiApplication::setLayoutDirection(direction);
-            ui.set("confirmation", QVariantMap{{"title", "Send this message?"}, {"detail", "To print@example.org"}, {"kind", "credentials"}, {"seconds", 30}});
+            ui.set("confirmation", QVariantMap{{"title", "Send this message?"}, {"detail", "To print@example.org"}, {"kind", "signin"}, {"yes", "Give access"}, {"seconds", 30}});
             ui.set("problem", QVariantMap{{"message", "That didn't work."}, {"action", "settings"}});
             for (const QString state : {"ready", "listening", "transcribing", "thinking", "acting", "confirming", "paused", "done", "problem"}) {
                 QVERIFY(ui.open(state));
@@ -1666,6 +2373,15 @@ private slots:
         ui.providers.change("codex", {{"state", "ready"}, {"hears", true}});
         QVERIFY(ui.openSettings());
         QVERIFY(ui.inCard("codex", "saying")->property("words").toString().contains("the sound of it"));
+        // Codex gets its instructions before the first request, and the others nothing.
+        QVERIFY(ui.inCard("codex", "early")->isVisible() && !ui.inCard("anthropic", "early")->isVisible());
+        // Those get the same with every request: an AI on this PC does without the apps.
+        const auto own = [&](const QString &ai) { return ui.inCard(ai, "own")->property("words").toString(); };
+        QVERIFY(own("anthropic").contains("Your own instructions") && own("anthropic").contains("shortcuts and of your apps"));
+        QVERIFY(own("ollama").contains("shortcuts") && !own("ollama").contains("apps"));
+        ui.settings.setHearing("here");
+        QVERIFY(ui.inCard("codex", "saying")->property("words").toString().contains("on this PC first"));
+        ui.settings.setHearing("ai");
         QMetaObject::invokeMethod(ui.inSettings("header-anthropic"), "clicked");
         QVERIFY(ui.inCard("anthropic", "saying")->property("words").toString().contains("on this PC first"));
         // Voices and the icon can have come since.
@@ -1682,9 +2398,49 @@ private slots:
                     return item->property("about").toString();
             return QString();
         };
+        const auto overhears = [&] { return ui.inSettings("overhears")->property("about").toString(); };
         QVERIFY(about().startsWith("Codex gets the sound"));
         ui.settings.setHearing("here");
-        QVERIFY(about().startsWith("This needs Voxtype"));
+        QVERIFY(ui.inSettings("overhears")->isVisible());
+        QVERIFY(about().startsWith("This needs Voxtype") && overhears().endsWith("it stops listening by itself."));
+        // With the words written down its name is enough to go by.
+        ui.fakes.voice.writes = true;
+        ui.settings.setHearing("ai");
+        QVERIFY(overhears().contains("when you say its name first") && !overhears().contains("stops listening"));
+    }
+
+    void saysWhereItsWordsGo() {
+        Ui ui("codex");
+        QVERIFY(ui.openSettings());
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Tab, Qt::ControlModifier);
+        QTRY_VERIFY(ui.inSettings("voice"));
+        // With only a voice on this PC there is nothing to choose.
+        QVERIFY(!ui.inSettings("voice")->isVisible());
+        const auto about = [&](const char *name) {
+            for (QQuickItem *item = ui.inSettings(name); item; item = item->parentItem())
+                if (item->property("about").isValid())
+                    return item->property("about").toString();
+            return QString();
+        };
+        QVERIFY(about("speaks").contains("with a voice on this PC") && about("speaks").contains("something to explain or to ask"));
+        ui.fakes.speaker.voices = {QVariantMap{{"id", "marin"}, {"name", "ChatGPT: Marin"}}, QVariantMap{{"id", "cove"}, {"name", "ChatGPT: Cove"}},
+                                   QVariantMap{{"id", "here"}, {"name", "A voice on this PC"}}};
+        emit ui.fakes.speaker.availableChanged();
+        QVERIFY(ui.inSettings("voice")->isVisible());
+        QCOMPARE(ui.inSettings("voice")->property("text").toString(), QString("ChatGPT: Marin"));
+        QVERIFY(about("speaks").contains("go to OpenAI") && about("speaks").contains("something to explain or to ask"));
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+            ui.settingsWindow()->grabWindow().save(path + "/settings-voice.png");
+        QMetaObject::invokeMethod(ui.inSettings("voice"), "picked", Q_ARG(QString, "cove"));
+        QCOMPARE(ui.settings.voice(), QString("cove"));
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Tab, Qt::ControlModifier);
+        QTRY_VERIFY(ui.inSettings("whereWordsGo"));
+        QVERIFY(ui.inSettings("whereWordsGo")->isVisible());
+        ui.settings.setVoice("here");
+        QVERIFY(!ui.inSettings("whereWordsGo")->isVisible());
+        // What isn't one of them counts as not chosen.
+        ui.settings.setVoice("somebody");
+        QCOMPARE(ui.settings.voice(), QString("marin"));
     }
 
     void whatNoLongerWorksCanStillBeTakenAway() {
@@ -1732,6 +2488,7 @@ private slots:
         ui.providers.change("ollama", {{"address", "http://10.0.0.5:11434"}, {"state", "ready"}});
         QQuickItem *address = ui.inCard("ollama", "address");
         QVERIFY(address);
+        ui.look("ollama", true);
         ui.providers.calls.clear();
         Ui::reach(address);
         QMetaObject::invokeMethod(address, "clear");
@@ -1747,6 +2504,7 @@ private slots:
         QVERIFY(ui.openSettings());
         const QString old = "http://localhost:8000/v1";
         ui.providers.change("custom", {{"address", old}, {"state", "ready"}});
+        ui.look("custom", true);
         QQuickItem *address = ui.inCard("custom", "address");
         ui.providers.calls.clear();
         // The real one keeps the address when what was typed is none.
@@ -1785,6 +2543,7 @@ private slots:
         QVERIFY(ui.openSettings());
         const QString inUse = "http://localhost:8000/v1";
         ui.providers.change("custom", {{"address", inUse}, {"state", "ready"}});
+        ui.look("custom", true);
         QQuickItem *address = ui.inCard("custom", "address"), *key = ui.inCard("custom", "key");
         // Another way to write the same one.
         Ui::reach(address);
@@ -1802,6 +2561,3385 @@ private slots:
         ui.providers.change("custom", {{"state", "ready"}});
         QCOMPARE(address->property("text").toString(), inUse);
     }
+
+    // ---- The strip under the desktop's bar ----
+
+    void nothingFallsOffTheStrip_data() {
+        QTest::addColumn<int>("width");
+        QTest::addColumn<QString>("how");
+        for (const int width : {2560, 1440, 1024, 800, 640, 480})
+            for (const char *how : {"plain", "long", "large", "reversed"})
+                QTest::addRow("%d %s", width, how) << width << how;
+    }
+    void nothingFallsOffTheStrip() {
+        QFETCH(int, width);
+        QFETCH(QString, how);
+        Longer longer;
+        if (how == "long" || how == "reversed")
+            QCoreApplication::installTranslator(&longer);
+        const QFont usual = QGuiApplication::font();
+        if (how == "large") {
+            QFont wide = usual;
+            wide.setStretch(130);
+            QGuiApplication::setFont(wide);
+        }
+        QGuiApplication::setLayoutDirection(how == "reversed" ? Qt::RightToLeft : Qt::LeftToRight);
+        const auto back = qScopeGuard([&] {
+            QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+            QGuiApplication::setFont(usual);
+            QCoreApplication::removeTranslator(&longer);
+        });
+        // What comes from elsewhere may be cut short; what Omargo says may not.
+        const QStringList cut{"request", "ai", "model", "link", "next", "afterNext", "listener"};
+        QStringList wrong;
+        QList<QImage> pictures;
+        Ui ui;
+        ui.settings.setShowsRequest(true);
+        ui.assistant.setDocked(true);
+        for (const Scene &scene : scenes()) {
+            playScene(ui, scene, width);
+            const QQuickItem *strip = item(ui.panel()->contentItem(), "strip");
+            QCOMPARE(ui.panel()->width(), width);
+            QCOMPARE(ui.panel()->height(), int(strip->implicitHeight()));
+            QList<QPair<QString, QRectF>> buttons;
+            walk(strip, [&](QQuickItem *one) {
+                const QRectF at = one->mapRectToScene(QRectF(0, 0, one->width(), one->height()));
+                const QString name = scene.name + ": " + one->objectName() + " " + one->property("text").toString();
+                if (one->inherits("QQuickText")) {
+                    const bool over = one->property("truncated").toBool() || one->property("contentWidth").toReal() > one->width() + 1;
+                    if (over && !cut.contains(one->objectName()))
+                        wrong << name + " is cut off";
+                    if (at.top() < 0 || at.bottom() > ui.panel()->height() + 1)
+                        wrong << name + " is too high";
+                }
+                if (one->inherits("QQuickAbstractButton"))
+                    buttons << qMakePair(name, at);
+                if ((one->inherits("QQuickText") || one->inherits("QQuickAbstractButton")) && (at.left() < -1 || at.right() > width + 1))
+                    wrong << name + QString(" is off the strip, from %1 to %2").arg(at.left()).arg(at.right());
+            });
+            for (int i = 0; i < buttons.size(); ++i)
+                for (int j = 0; j < i; ++j)
+                    if (buttons[i].second.adjusted(1, 1, -1, -1).intersects(buttons[j].second))
+                        wrong << buttons[i].first + " lies over " + buttons[j].first;
+            pictures << pictureOf(ui);
+        }
+        saveSheet(pictures, QString("strip-%1-%2").arg(how).arg(width));
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join('\n')));
+    }
+
+    // What fits on the line hangs under it as soon as it doesn't any more.
+    void whatNoLongerFitsHangsUnderTheStrip() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        playScene(ui, {"answer", "done", [](Ui &one) { one.set("answer", "Your next meeting is at half past three this afternoon."); }}, 2560);
+        const QQuickItem *strip = item(ui.panel()->contentItem(), "strip"), *hang = item(strip, "hang"), *answer = item(strip, "answerView");
+        QVERIFY(strip->property("briefly").toBool() && !hang->isVisible());
+        ui.panel()->setWidth(480);
+        QTRY_VERIFY(!strip->property("briefly").toBool());
+        QTRY_VERIFY(hang->isVisible() && answer->isVisible() && answer->height() > 10);
+        ui.panel()->setWidth(2560);
+        QTRY_VERIFY(!hang->isVisible());
+    }
+
+    // Why Omargo itself waits can be read to the end, on the line or under it.
+    void whyItWaitsCanBeReadToItsEnd() {
+        const QString why = "Omargo can't type safely right now: it could set off your own shortcuts. Restart Omargo and try again.";
+        Ui ui;
+        ui.assistant.setDocked(true);
+        for (const int width : {2560, 480}) {
+            playScene(ui, {"waits", "paused", [why](Ui &one) { one.set("waitsFor", why); }}, width);
+            QQuickItem *strip = item(ui.panel()->contentItem(), "strip");
+            QCOMPARE(strip->property("explains").toBool(), width == 480);
+            const QQuickItem *line = item(strip, "line"), *reason = item(strip, "reason");
+            QVERIFY(line && !line->property("truncated").toBool());
+            QCOMPARE(line->property("text").toString(), width == 480 ? QString("See below why") : why);
+            QCOMPARE(reason && reason->isVisible(), width == 480);
+            if (const QImage picture = pictureOf(ui); !picture.isNull())
+                saveSheet({picture}, QString("strip-waits-%1").arg(width));
+            if (width == 480)
+                QCOMPARE(reason->property("title").toString(), why);
+        }
+        // Taking over yourself needs no explanation.
+        playScene(ui, {"yours", "paused", [](Ui &one) { one.set("waitsFor", ""); }}, 480);
+        QVERIFY(!item(ui.panel()->contentItem(), "strip")->property("explains").toBool());
+    }
+
+    void theStripCanBeReadInEveryTheme_data() {
+        QTest::addColumn<QString>("colors");
+        QTest::newRow("light") << "accent = \"#1e66f5\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\nred = \"#d20f39\"\nyellow = \"#df8e1d\"\n";
+        QTest::newRow("pale") << "accent = \"#56949f\"\nbackground = \"#faf4ed\"\nforeground = \"#575279\"\nred = \"#eb6f92\"\nyellow = \"#f6c177\"\n";
+        QTest::newRow("faint") << "accent = \"#505050\"\nbackground = \"#404040\"\nforeground = \"#8a8a8a\"\n";
+    }
+    void theStripCanBeReadInEveryTheme() {
+        QFETCH(QString, colors);
+        Ui ui;
+        QVERIFY(QDir(ui.home.path()).mkpath("theme"));
+        const QColor before = ui.theme.background();
+        QVERIFY(write(ui.home.filePath("theme/colors.toml"), colors.toUtf8()));
+        QTRY_VERIFY(ui.theme.background() != before);
+        ui.settings.setShowsRequest(true);
+        ui.assistant.setDocked(true);
+        QStringList faint;
+        QList<QImage> pictures;
+        for (const Scene &scene : scenes()) {
+            playScene(ui, scene, 1440);
+            walk(item(ui.panel()->contentItem(), "strip"), [&](QQuickItem *one) {
+                const QQuickItem *button = one;
+                while (button && !button->inherits("QQuickAbstractButton"))
+                    button = button->parentItem();
+                // Words on the accent have a test of their own.
+                if (!one->inherits("QQuickText") || (button && button->property("look").toString() == "main"))
+                    return;
+                const double clear = contrast(one->property("color").value<QColor>(), ui.theme.background());
+                if (clear < 4.5)
+                    faint << QString("%1: %2 %3").arg(scene.name, one->property("text").toString()).arg(clear);
+            });
+            pictures << pictureOf(ui);
+        }
+        saveSheet(pictures, QString("strip-theme-") + QTest::currentDataTag());
+        QVERIFY2(faint.isEmpty(), qPrintable(faint.join('\n')));
+    }
+
+    void theStripHasOnePlaceOfItsOwn() {
+        Ui ui;
+        QVERIFY(ui.open());
+        const LayerShellQt::Window *layer = layerOf(ui.panel());
+        QCOMPARE(layer->scope(), QString("omargo-panel"));
+        QCOMPARE(layer->exclusionZone(), 0);
+        QCOMPARE(ui.panel()->width(), 560);
+        ui.assistant.hide();
+
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open());
+        QCOMPARE(layer->scope(), QString("omargo-bar"));
+        QCOMPARE(layer->layer(), LayerShellQt::Window::LayerOverlay);
+        QCOMPARE(layer->anchors(), LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft | LayerShellQt::Window::AnchorRight));
+        QCOMPARE(layer->margins(), QMargins());
+        QCOMPARE(layer->exclusionZone(), 56);
+        QCOMPARE(ui.panel()->size(), QSize(1920, 56));
+        QVERIFY(!ui.shows("box"));
+        // What hangs under it moves no window.
+        ui.set("answer", "One\n\nTwo\n\nThree");
+        ui.assistant.become("done");
+        QTRY_VERIFY(ui.panel()->height() > 100);
+        QCOMPARE(layer->exclusionZone(), 56);
+        // Beside it, clicks go to the window that is there.
+        const QQuickItem *hang = onStrip(ui, "hang");
+        QCOMPARE(ui.assistant.box, QRect(0, 0, 1920, 56));
+        QCOMPARE(ui.assistant.hanging, QRectF(hang->position(), hang->size()).toRect());
+        const QRegion input = ui.panel()->mask();
+        QVERIFY(input.contains(QPoint(5, 20)));
+        QVERIFY(input.contains(QPoint(hang->x() + 20, 80)));
+        QVERIFY(!input.contains(QPoint(hang->x() - 20, 80)));
+        QVERIFY(!input.contains(QPoint(hang->x() + hang->width() + 20, 80)));
+
+        ui.assistant.hide();
+        QCOMPARE(ui.assistant.box, QRect());
+        QVERIFY(ui.assistant.hanging.isEmpty());
+    }
+
+    // A window tells nothing of the size it gets while it is hidden, and going by the
+    // height of the small panel no label would come near what it is about.
+    void theStripComesBackAsHighAsItIs() {
+        Ui ui;
+        for (int time = 0; time < 3; ++time) {
+            ui.assistant.setDocked(true);
+            ui.panel()->setHeight(900);
+            QVERIFY(ui.open());
+            QCOMPARE(ui.panel()->property("taken").toInt(), 56);
+            QCOMPARE(ui.assistant.box, QRect(0, 0, 1920, 56));
+            ui.assistant.hide();
+            ui.assistant.setDocked(false);
+            QVERIFY(ui.open());
+            QCOMPARE(ui.panel()->property("boxTarget").toRect().width(), 560);
+            QCOMPARE(ui.assistant.box.x(), 680);
+            ui.assistant.hide();
+        }
+    }
+
+    // What the user goes on typing while Omargo thinks is no part of the task: it would be
+    // sent with their next Enter, from a field that they can't see.
+    void aFieldThatIsNotThereTakesNoKeys_data() {
+        QTest::addColumn<bool>("docked");
+        QTest::newRow("strip") << true;
+        QTest::newRow("small panel") << false;
+    }
+    void aFieldThatIsNotThereTakesNoKeys() {
+        QFETCH(bool, docked);
+        Ui ui;
+        ui.assistant.setDocked(docked);
+        const auto field = [&] { return docked ? onStrip(ui, "field") : ui.find("field"); };
+        QVERIFY(ui.open());
+        QTRY_VERIFY(field()->hasActiveFocus());
+        Ui::type(ui.panel(), "where is it");
+        // The keyboard is still here for a moment.
+        ui.assistant.asked = "thinking";
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), (QStringList{"prepare", "ask where is it"}));
+        QTRY_VERIFY(!field()->isVisible());
+        Ui::type(ui.panel(), "see you");
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList());
+        QCOMPARE(field()->property("text").toString(), QString());
+        // To add something it is there again, with the keyboard in it.
+        ui.panel()->setProperty("adding", true);
+        QMetaObject::invokeMethod(ui.panel(), "focusRight");
+        QTRY_VERIFY(field()->hasActiveFocus());
+        Ui::type(ui.panel(), "and");
+        QCOMPARE(field()->property("text").toString(), QString("and"));
+    }
+
+    // Somebody talks in the room, or a video does, right after they opened it to type. The
+    // field went, and what they typed then was gone, or went to the window behind.
+    void talkInTheRoomLeavesTheField_data() { aFieldThatIsNotThereTakesNoKeys_data(); }
+    void talkInTheRoomLeavesTheField() {
+        QFETCH(bool, docked);
+        Ui ui;
+        ui.assistant.setDocked(docked);
+        const auto field = [&] { return docked ? onStrip(ui, "field") : ui.find("field"); };
+        QVERIFY(ui.open());
+        QTRY_VERIFY(field()->hasActiveFocus());
+        ui.assistant.becomeHere("thinking");
+        QTest::qWait(50);
+        QVERIFY(field()->isVisible() && field()->hasActiveFocus());
+        Ui::type(ui.panel(), "write to alex");
+        ui.assistant.becomeHere("ready");
+        QTRY_VERIFY(field()->hasActiveFocus());
+        QCOMPARE(field()->property("text").toString(), QString("write to alex"));
+    }
+
+    void afterTheTaskTheFieldIsForANewOne() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        ui.set("request", "where is it");
+        QVERIFY(ui.open("thinking"));
+        ui.assistant.show();
+        QTRY_VERIFY(ui.panel()->property("adding").toBool());
+        QTRY_COMPARE(stripSays(ui, "placeholder"), QString("Add something to this"));
+        for (const char *after : {"done", "problem"}) {
+            ui.panel()->setProperty("adding", true);
+            ui.assistant.state = after;
+            emit ui.assistant.stateChanged();
+            QVERIFY(!ui.panel()->property("adding").toBool());
+            QTRY_COMPARE(stripSays(ui, "placeholder"), QString("Ask, or tell me what to do"));
+            QTest::keyClick(ui.panel(), Qt::Key_Up);
+            QCOMPARE(stripSays(ui, "field"), QString("where is it"));
+            onStrip(ui, "field")->setProperty("text", "");
+            ui.assistant.state = "thinking";
+            emit ui.assistant.stateChanged();
+        }
+    }
+
+    // Enter means "No", and that has to be seen, wherever the question is.
+    void theFocusOnNoIsSeen() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        const auto seen = [&] { return onStrip(ui, "no")->hasActiveFocus() && onStrip(ui, "no")->property("visualFocus").toBool(); };
+        const QVariantMap brief = yesOrNo("Delete 3 files?", "From Downloads"), lengthy = yesOrNo("Run this command?", QString("echo and some more ").repeated(30));
+        for (const QVariantMap &question : {brief, lengthy, brief}) {
+            QVERIFY(ui.open("acting"));
+            ui.set("confirmation", question);
+            QVERIFY(ui.open("confirming"));
+            QCOMPARE(stripShows(ui, "questionTitle"), question == lengthy);
+            QVERIFY(seen());
+            if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+                ui.panel()->grabWindow().save(path + (question == lengthy ? "/strip-no-hangs.png" : "/strip-no.png"));
+        }
+        // There is less room for it.
+        ui.panel()->setWidth(420);
+        QTRY_VERIFY(stripShows(ui, "questionTitle"));
+        QTRY_VERIFY(seen());
+
+        // The keyboard comes after the question, as it does on the desktop.
+        QVERIFY(ui.openSettings());
+        for (const QVariantMap &question : {lengthy, brief}) {
+            ui.assistant.become("acting");
+            ui.settingsWindow()->requestActivate();
+            QVERIFY(QTest::qWaitForWindowActive(ui.settingsWindow()));
+            ui.set("confirmation", question);
+            ui.assistant.become("confirming");
+            QTest::qWait(50);
+            QVERIFY(!onStrip(ui, "no")->hasActiveFocus());
+            ui.panel()->requestActivate();
+            QTRY_VERIFY(seen());
+        }
+    }
+
+    // It would cover what it points at, but the windows made room for it.
+    void theStripDoesNotDodge() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open());
+        QSignalSpy visibility(ui.panel(), &QWindow::visibleChanged);
+        ui.set("marks", QVariantList{mark("box", QRect(900, 20, 100, 30), "Here")});
+        QTest::qWait(50);
+        QCOMPARE(visibility.size(), 0);
+        QVERIFY(!ui.panel()->property("low").toBool());
+    }
+
+    void aDraftSurvivesTheOtherFace() {
+        Ui ui;
+        QVERIFY(ui.open());
+        QTRY_VERIFY(ui.find("field")->hasActiveFocus());
+        Ui::type(ui.panel(), "write to alex");
+        ui.taken();
+        // It turns out of sight: a surface keeps the name it was made with.
+        QList<QPair<bool, QString>> seen;
+        connect(ui.panel(), &QWindow::visibleChanged, this, [&](bool visible) { seen << qMakePair(visible, layerOf(ui.panel())->scope()); });
+        const auto done = qScopeGuard([&] { disconnect(ui.panel(), &QWindow::visibleChanged, this, nullptr); });
+        ui.assistant.setDocked(true);
+        QTRY_COMPARE(seen, (QList<QPair<bool, QString>>{{false, "omargo-panel"}, {true, "omargo-bar"}}));
+        QCOMPARE(stripSays(ui, "field"), QString("write to alex"));
+        QCOMPARE(ui.text("field"), QString());
+        QVERIFY(ui.assistant.draft);
+        QTRY_VERIFY(onStrip(ui, "field")->hasActiveFocus());
+        Ui::type(ui.panel(), "!");
+        // It was got ready for this request already.
+        QCOMPARE(ui.taken(), QStringList());
+
+        ui.assistant.setDocked(false);
+        QTRY_VERIFY(ui.panel()->isVisible());
+        QCOMPARE(ui.text("field"), QString("write to alex!"));
+        QCOMPARE(stripSays(ui, "field"), QString());
+        QTRY_VERIFY(ui.find("field")->hasActiveFocus());
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList{"ask write to alex!"});
+        QVERIFY(!ui.assistant.draft);
+    }
+
+    void warmingUpTakesNoPlace() {
+        Ui ui;
+        ui.assistant.docked = true;
+        QList<int> zones;
+        connect(ui.panel(), &QWindow::visibleChanged, this, [&](bool visible) { if (visible) zones << layerOf(ui.panel())->exclusionZone(); });
+        const auto done = qScopeGuard([&] { disconnect(ui.panel(), &QWindow::visibleChanged, this, nullptr); });
+        QSignalSpy drawn(ui.panel(), &QQuickWindow::frameSwapped);
+        QRegion input;
+        const auto stop = connect(ui.panel(), &QQuickWindow::frameSwapped, this, [&] { input = ui.panel()->mask(); });
+        const auto stopped = qScopeGuard([&] { disconnect(stop); });
+        QMetaObject::invokeMethod(ui.panel(), "warmUp");
+        QVERIFY(ui.panel()->isVisible());
+        QCOMPARE(layerOf(ui.panel())->keyboardInteractivity(), LayerShellQt::Window::KeyboardInteractivityNone);
+        QCOMPARE(ui.assistant.box, QRect());
+        // The strip is drawn along with it, too faint to see.
+        QVERIFY(stripShows(ui, "stripRow"));
+        QVERIFY(item(ui.panel()->contentItem(), "strip")->opacity() < .002);
+        QTRY_VERIFY(!ui.panel()->isVisible());
+        QVERIFY(!drawn.isEmpty());
+        // No click ends in it: the only spot that takes one is outside of it.
+        QCOMPARE(input, QRegion(-1, -1, 1, 1));
+        QCOMPARE(zones, QList<int>{0});
+        // And then it opens as itself.
+        QVERIFY(ui.open());
+        QCOMPARE(zones, (QList<int>{0, 56}));
+        QCOMPARE(item(ui.panel()->contentItem(), "strip")->opacity(), 1.0);
+    }
+
+    // Qt makes up a monitor without a size when the last one goes, and a surface as
+    // wide as that ends the connection to the compositor.
+    void withoutAMonitorThereIsNoSurface() {
+        Ui ui;
+        const auto chosen = [&](const QVariantList &screens) {
+            QVariant result;
+            QMetaObject::invokeMethod(ui.panel(), "choose", Q_RETURN_ARG(QVariant, result), Q_ARG(QVariant, QVariant(screens)));
+            return result;
+        };
+        const QVariantMap none{{"name", ""}, {"width", 0}, {"height", 0}}, real{{"name", "real"}, {"width", 1920}, {"height", 1080}};
+        QVERIFY(chosen({}).isNull());
+        QVERIFY(chosen({none}).isNull());
+        QCOMPARE(chosen({none, real}).toMap().value("name").toString(), QString("real"));
+        ui.panel()->setProperty("monitor", QVariant::fromValue(nullptr));
+        QMetaObject::invokeMethod(ui.panel(), "warmUp");
+        QVERIFY(!ui.panel()->isVisible());
+    }
+
+    void thePlaceComesFromTheCompositor() {
+        Compositor hyprland;
+        Ui ui;
+        auto *place = ui.engine.rootContext()->contextProperty("panelWindow").value<PanelWindow *>();
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open());
+        // Not there yet, or without a size while it is being made: then nobody is told a place.
+        QTRY_VERIFY(hyprland.asked > 0);
+        hyprland.put("omargo-bar", QRect(0, 0, 0, 0));
+        place->happened("openlayer", "omargo-bar");
+        QTRY_COMPARE(hyprland.asked, 2);
+        QTest::qWait(50);
+        QCOMPARE(ui.assistant.box, QRect());
+
+        hyprland.put("omargo-bar", QRect(0, 26, 1920, 56));
+        place->happened("openlayer", "omargo-bar");
+        QTRY_COMPARE(ui.assistant.box, QRect(0, 26, 1920, 56));
+
+        // The desktop's own bar goes, and comes back.
+        hyprland.put("omargo-bar", QRect(0, 0, 1920, 56));
+        place->happened("closelayer", "omarchy-bar");
+        QTRY_COMPARE(ui.assistant.box, QRect(0, 0, 1920, 56));
+        hyprland.put("omargo-bar", QRect(0, 30, 1920, 56));
+        place->happened("openlayer", "omarchy-bar");
+        QTRY_COMPARE(ui.assistant.box, QRect(0, 30, 1920, 56));
+        // The arrow of Omargo itself moves nothing, and comes with every task.
+        const int asked = hyprland.asked;
+        place->happened("openlayer", "omargo-overlay");
+        QTest::qWait(50);
+        QCOMPARE(hyprland.asked, asked);
+
+        // Another monitor, or another size of this one.
+        for (const char *event : {"monitoradded", "monitorremoved", "configreloaded"}) {
+            static int y = 40;
+            hyprland.put("omargo-bar", QRect(0, ++y, 1920, 56));
+            place->happened(event, "");
+            QTRY_COMPARE(ui.assistant.box, QRect(0, y, 1920, 56));
+        }
+
+        ui.assistant.hide();
+        QCOMPARE(ui.assistant.box, QRect());
+        const int hidden = hyprland.asked;
+        place->happened("closelayer", "omarchy-bar");
+        QTest::qWait(50);
+        QCOMPARE(hyprland.asked, hidden);
+        // Where it was last time is a guess; only the answer counts.
+        hyprland.layers = "{}";
+        QVERIFY(ui.open());
+        QTRY_VERIFY(hyprland.asked > hidden);
+        QTest::qWait(50);
+        QCOMPARE(ui.assistant.box, QRect());
+    }
+
+    void aQuestionOnTheStrip() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        ui.set("confirmation", yesOrNo("Delete 3 files?", "From Downloads"));
+        QVERIFY(ui.open("confirming"));
+        // All of it on the line, with nothing else to press.
+        QCOMPARE(ui.panel()->height(), 56);
+        QVERIFY(stripShows(ui, "flatTitle") && stripShows(ui, "flatDetail"));
+        QCOMPARE(stripSays(ui, "flatTitle"), QString("Delete 3 files?"));
+        QCOMPARE(stripSays(ui, "yes"), QString("Delete"));
+        for (const char *other : {"stop", "more", "gear", "close", "field"})
+            QVERIFY2(!stripShows(ui, other), other);
+        QTRY_VERIFY(onStrip(ui, "no")->hasActiveFocus());
+        // Too soon to be meant.
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        Ui::click(onStrip(ui, "yes"));
+        QCOMPARE(ui.taken(), QStringList());
+        onStrip(ui, "no")->forceActiveFocus();
+        QTest::qWait(700);
+
+        // It no longer fits, so it is somewhere else, and starts over there.
+        ui.panel()->setWidth(420);
+        QTRY_VERIFY(stripShows(ui, "questionTitle"));
+        QVERIFY(!stripShows(ui, "flatTitle"));
+        QVERIFY(ui.panel()->height() > 100);
+        onStrip(ui, "yes")->forceActiveFocus();
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList());
+        onStrip(ui, "no")->forceActiveFocus();
+        QTest::qWait(700);
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList{"confirm no"});
+        // Counting down is the same question, and Tab goes to the other answer.
+        ui.set("confirmation", yesOrNo("Delete 3 files?", "From Downloads", 29));
+        QTest::keyClick(ui.panel(), Qt::Key_Tab);
+        QVERIFY(onStrip(ui, "yes")->hasActiveFocus());
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList{"confirm yes"});
+        QTest::keyClick(ui.panel(), Qt::Key_Escape);
+        QCOMPARE(ui.taken(), QStringList{"stop"});
+    }
+
+    // A yes that doesn't count is told so on the spot, and the clock starts again.
+    void saysWhenAnAnswerDidntCount_data() {
+        QTest::addColumn<bool>("strip");
+        QTest::newRow("panel") << false;
+        QTest::newRow("strip") << true;
+    }
+    void saysWhenAnAnswerDidntCount() {
+        QFETCH(bool, strip);
+        Ui ui;
+        ui.assistant.setDocked(strip);
+        QVariantMap question = yesOrNo("Delete 3 files?", "From Downloads", 30);
+        question["note"] = "Click or press a key for this one.";
+        question["missed"] = 0;
+        ui.set("confirmation", question);
+        QVERIFY(ui.open("confirming"));
+        const auto note = [&] { return strip ? onStrip(ui, "questionNote") : ui.find("questionNoteBelow"); };
+        QTRY_VERIFY(note() && note()->isVisible());
+        QCOMPARE(note()->property("text").toString(), QString("Click or press a key for this one."));
+        const QColor before = note()->property("color").value<QColor>();
+        QTest::qWait(700);
+        question["seconds"] = 3;
+        ui.set("confirmation", question);
+        for (int time = 1; time <= 2; ++time) {
+            question["note"] = "I heard you, but this one takes a click or a key.";
+            question["missed"] = time;
+            question["seconds"] = 30;
+            ui.set("confirmation", question);
+            QCOMPARE(note()->property("text").toString(), QString("I heard you, but this one takes a click or a key."));
+            QVERIFY(note()->isVisible() && note()->property("color").value<QColor>() != before);
+            // Also the second time something happens there.
+            QVERIFY(note()->opacity() < 0.9);
+            QTRY_COMPARE(note()->opacity(), 1.0);
+            QVERIFY(!note()->property("truncated").toBool());
+            ui.panel()->grabWindow().save(QString("/tmp/claude-1000/s/124151902455/scratchpad/ask-proto/q-%1.png").arg(strip));
+        }
+        // It is still the same question, so a key does what it did.
+        QTRY_VERIFY((strip ? onStrip(ui, "no") : ui.find("no"))->hasActiveFocus());
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList{"confirm no"});
+    }
+
+    // Enter for what was being typed is no answer to what comes in its place.
+    void anEarlierEnterSaysNothingToTheStrip() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open());
+        QTRY_VERIFY(onStrip(ui, "field")->hasActiveFocus());
+        QTest::keyPress(ui.panel(), Qt::Key_Return);
+        ui.set("confirmation", yesOrNo("Delete 3 files?", "From Downloads"));
+        ui.assistant.become("confirming");
+        QTest::keyRelease(ui.panel(), Qt::Key_Return);
+        for (int i = 0; i < 5; ++i)
+            QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList());
+    }
+
+    void whatDoesNotFitTheLineHangsAsAWhole_data() {
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("detail");
+        QTest::newRow("long detail") << "Run this command?" << QString("tar --exclude=node_modules ").repeated(9);
+        QTest::newRow("long title") << QString("Send this message to everybody there is? ").repeated(6) << "";
+        QTest::newRow("two lines") << "Send this message?" << "To alex\nHello";
+        QTest::newRow("a line of another kind") << "Send this message?" << QString("To alex") + QChar(0x2028) + "And to all the others";
+        QTest::newRow("hundreds of lines") << "Run this command?" << QString("one more line\n").repeated(300);
+    }
+    void whatDoesNotFitTheLineHangsAsAWhole() {
+        QFETCH(QString, title);
+        QFETCH(QString, detail);
+        Ui ui;
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open("acting"));
+        ui.set("confirmation", yesOrNo(title, detail));
+        ui.assistant.become("confirming");
+        // From the first moment.
+        QVERIFY(!stripShows(ui, "flatTitle"));
+        QTRY_VERIFY(stripShows(ui, "questionTitle"));
+        QCOMPARE(stripSays(ui, "questionTitle"), title);
+        QCOMPARE(stripSays(ui, "questionDetail"), detail);
+        // As it is drawn, which is after the parts have got their places.
+        QTRY_VERIFY(!onStrip(ui, "questionTitle")->property("truncated").toBool());
+        QTRY_VERIFY(!onStrip(ui, "questionDetail")->property("truncated").toBool());
+        QTest::qWait(50);
+        const QQuickItem *reading = onStrip(ui, "questionReading"), *yes = onStrip(ui, "yes");
+        QVERIFY(yes->mapToScene(QPointF(0, yes->height())).y() < ui.panel()->height());
+        QVERIFY(ui.panel()->height() < 1080 - 56);
+        QTRY_VERIFY(onStrip(ui, "no")->hasActiveFocus());
+        for (int i = 0; i < 200; ++i)
+            QTest::keyClick(ui.panel(), Qt::Key_PageDown);
+        if (reading->isVisible())
+            QVERIFY(reading->property("contentY").toReal() + reading->height() >= reading->property("contentHeight").toReal() - 1);
+    }
+
+    void anAnswerIsOnTheLineOrHangs_data() {
+        QTest::addColumn<QString>("answer");
+        QTest::addColumn<bool>("onTheLine");
+        QTest::newRow("short") << "The calculator is open." << true;
+        QTest::newRow("a sum") << "That is 3 * 4 = 12." << false;
+        QTest::newRow("bold") << "It is under **Look**." << false;
+        QTest::newRow("link") << "See https://example.org/look" << false;
+        QTest::newRow("list") << "- One" << false;
+        QTest::newRow("numbered") << "1. One" << false;
+        QTest::newRow("two lines") << "One\nTwo" << false;
+        QTest::newRow("long") << QString("More to say. ").repeated(20) << false;
+    }
+    void anAnswerIsOnTheLineOrHangs() {
+        QFETCH(QString, answer);
+        QFETCH(bool, onTheLine);
+        Ui ui;
+        ui.assistant.setDocked(true);
+        ui.set("answer", answer);
+        QVERIFY(ui.open("done"));
+        QCOMPARE(stripShows(ui, "told"), onTheLine);
+        QCOMPARE(stripShows(ui, "answerView"), !onTheLine);
+        QCOMPARE(ui.panel()->height() == 56, onTheLine);
+        // Either way the next one can be typed at once, and this one copied.
+        QTRY_VERIFY(onStrip(ui, "field")->hasActiveFocus());
+        QGuiApplication::clipboard()->clear();
+        Ui::click(onStrip(ui, onTheLine ? "copyTold" : "copy"));
+        QVERIFY(QGuiApplication::clipboard()->text().contains(onTheLine ? answer : answer.left(3).remove(QRegularExpression("[-\\d.* ]")).left(1)));
+    }
+
+    void anAnswerBeingWrittenHangsAndMovesNothing() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open("thinking"));
+        QCOMPARE(ui.panel()->height(), 56);
+        const QPointF stop = onStrip(ui, "stop")->mapToScene(QPointF());
+        QString answer;
+        QSignalSpy visibility(ui.panel(), &QWindow::visibleChanged);
+        for (int i = 0; i < 30; ++i) {
+            answer += "Some more of it. ";
+            ui.set("answer", answer);
+            QCOMPARE(onStrip(ui, "stop")->mapToScene(QPointF()), stop);
+        }
+        QTRY_VERIFY(ui.panel()->height() > 80);
+        QVERIFY(!stripShows(ui, "told"));
+        QCOMPARE(stripSays(ui, "line"), QString("Answering…"));
+        QCOMPARE(layerOf(ui.panel())->exclusionZone(), 56);
+        QCOMPARE(visibility.size(), 0);
+    }
+
+    // What has hung there from its first word on doesn't move when it is finished.
+    void anAnswerStaysWhereItBegan_data() {
+        QTest::addColumn<bool>("reversed");
+        QTest::addColumn<bool>("request");
+        QTest::newRow("alone") << false << false;
+        QTest::newRow("after the request") << false << true;
+        QTest::newRow("reversed") << true << true;
+    }
+    void anAnswerStaysWhereItBegan() {
+        QFETCH(bool, reversed);
+        QFETCH(bool, request);
+        QGuiApplication::setLayoutDirection(reversed ? Qt::RightToLeft : Qt::LeftToRight);
+        const auto back = qScopeGuard([] { QGuiApplication::setLayoutDirection(Qt::LeftToRight); });
+        const auto edge = [&](const QQuickItem *of) { return of->mapToScene(QPointF(reversed ? of->width() : 0, 0)).x(); };
+        Ui ui;
+        ui.settings.setShowsRequest(request);
+        ui.set("request", "Where do I find the dark mode?");
+        ui.assistant.setDocked(true);
+        for (const int width : {2560, 1440, 1024}) {
+            ui.assistant.become("thinking");
+            QVERIFY(QTest::qWaitForWindowExposed(ui.panel()));
+            ui.panel()->setWidth(width);
+            ui.set("answer", "It is under **Look**, in the settings:\n\n1. Open Settings\n2. Choose *Look*");
+            QTRY_VERIFY(stripShows(ui, "answerView"));
+            QTest::qWait(40);
+            const QRectF hang(onStrip(ui, "hang")->x(), 0, onStrip(ui, "hang")->width(), 1);
+            const QPointF words = onStrip(ui, "answerView")->mapToScene(QPointF());
+            ui.assistant.become("done");
+            ui.panel()->setWidth(width);
+            QTRY_VERIFY(stripShows(ui, "field"));
+            QTest::qWait(40);
+            QCOMPARE(QRectF(onStrip(ui, "hang")->x(), 0, onStrip(ui, "hang")->width(), 1), hang);
+            QCOMPARE(onStrip(ui, "answerView")->mapToScene(QPointF()), words);
+            // Right under the field.
+            QCOMPARE(edge(onStrip(ui, "answerView")), edge(onStrip(ui, "frame")));
+            ui.assistant.hide();
+        }
+    }
+
+    void severalLinesHangUnderTheStrip() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open());
+        QTRY_VERIFY(onStrip(ui, "field")->hasActiveFocus());
+        Ui::type(ui.panel(), "one");
+        const QPointF before = onStrip(ui, "field")->mapToScene(QPointF());
+        QCOMPARE(ui.panel()->height(), 56);
+        for (const char *line : {"two", "three"}) {
+            QTest::keyClick(ui.panel(), Qt::Key_Return, Qt::ShiftModifier);
+            Ui::type(ui.panel(), line);
+        }
+        QTRY_VERIFY(ui.panel()->height() > 80);
+        QCOMPARE(onStrip(ui, "field")->mapToScene(QPointF()), before);
+        const QQuickItem *frame = onStrip(ui, "frame");
+        QVERIFY(frame->mapToScene(QPointF(0, frame->height())).y() < ui.panel()->height());
+        QVERIFY(ui.panel()->mask().contains(frame->mapToScene(QPointF(20, frame->height() - 2)).toPoint()));
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), (QStringList{"prepare", "ask one\ntwo\nthree"}));
+        QTRY_COMPARE(ui.panel()->height(), 56);
+    }
+
+    void theButtonsOfTheStrip() {
+        Ui ui;
+        ui.settings.setSidebar(true);
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open("hearing"));
+        ui.assistant.listening = true;
+        emit ui.assistant.listeningChanged();
+        // To stop hearing is not to stop a task.
+        QVERIFY(stripShows(ui, "deaf") && !stripShows(ui, "stop"));
+        QCOMPARE(stripSays(ui, "deaf"), QString("Stop listening"));
+        Ui::click(onStrip(ui, "pen"));
+        QCOMPARE(ui.taken(), QStringList{"show"});
+        QSignalSpy sidebar(ui.panel(), SIGNAL(sidebarWanted()));
+        Ui::click(onStrip(ui, "sidebar"));
+        QCOMPARE(sidebar.size(), 1);
+        Ui::click(onStrip(ui, "deaf"));
+        QCOMPARE(ui.taken(), QStringList{"don't listen"});
+
+        QVERIFY(ui.open("acting"));
+        QVERIFY(stripShows(ui, "stop") && !stripShows(ui, "deaf") && !stripShows(ui, "close"));
+        Ui::click(onStrip(ui, "stop"));
+        QCOMPARE(ui.taken(), QStringList{"stop"});
+        Ui::click(onStrip(ui, "more"));
+        QCOMPARE(ui.taken(), QStringList{"show"});
+        QTRY_VERIFY(onStrip(ui, "field")->hasActiveFocus());
+        QVERIFY(stripShows(ui, "stop"));
+        Ui::type(ui.panel(), "in blue");
+        ui.taken();
+        QTest::qWait(50);
+        Ui::click(onStrip(ui, "run"));
+        QCOMPARE(ui.taken(), QStringList{"ask in blue"});
+
+        QVERIFY(ui.open("paused"));
+        QCOMPARE(stripSays(ui, "line"), QString("You used the mouse or keyboard"));
+        Ui::click(onStrip(ui, "resume"));
+        QCOMPARE(ui.taken(), QStringList{"resume"});
+        ui.set("toldToWait", true);
+        emit ui.assistant.stateChanged();
+        QCOMPARE(stripSays(ui, "line"), QString("Waiting for you"));
+
+        QVERIFY(ui.open());
+        Ui::click(onStrip(ui, "close"));
+        QCOMPARE(ui.taken(), QStringList{"putAway"});
+        ui.settings.setSidebar(false);
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open());
+        QVERIFY(!stripShows(ui, "sidebar"));
+        Ui::click(onStrip(ui, "gear"));
+        QCOMPARE(ui.taken(), QStringList{"hide"});
+        QTRY_VERIFY(ui.settingsWindow() && ui.settingsWindow()->isVisible());
+    }
+
+    // Whoever wants to stop goes where "Stop" has been all the time.
+    void stopKeepsItsPlace() {
+        Ui ui;
+        ui.settings.setSidebar(true);
+        ui.assistant.setDocked(true);
+        for (const int width : {2560, 1440, 1024, 640}) {
+            playScene(ui, {"acting", "acting", [](Ui &one) { one.set("step", "Fill in the subject"); }}, width);
+            const QRectF stop = onStrip(ui, "stop")->mapRectToScene(QRectF(0, 0, onStrip(ui, "stop")->width(), 36));
+            QVERIFY(stop.right() > width - 40);
+            for (const char *state : {"acting", "paused"}) {
+                ui.assistant.become(state);
+                ui.panel()->setProperty("adding", true);
+                ui.panel()->setWidth(width);
+                QTest::qWait(40);
+                QVERIFY(stripShows(ui, "close"));
+                QCOMPARE(onStrip(ui, "stop")->mapRectToScene(QRectF(0, 0, onStrip(ui, "stop")->width(), 36)), stop);
+            }
+            ui.panel()->setProperty("adding", false);
+            ui.assistant.hide();
+        }
+    }
+
+    // With nothing to send it is there, and can be read, but it isn't what the eye goes to.
+    void runStandsOutOnceThereIsSomethingToSend() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open());
+        const QQuickItem *run = onStrip(ui, "run");
+        QCOMPARE(run->property("look").toString(), QString("plain"));
+        QCOMPARE(run->opacity(), 1.0);
+        QVERIFY(contrast(run->property("ink").value<QColor>(), ui.theme.background()) >= 4.5);
+        const qreal width = run->width();
+        QTRY_VERIFY(onStrip(ui, "field")->hasActiveFocus());
+        Ui::type(ui.panel(), "a");
+        QCOMPARE(run->property("look").toString(), QString("main"));
+        QCOMPARE(run->property("ink").value<QColor>(), ui.theme.property("accentForeground").value<QColor>());
+        QCOMPARE(run->width(), width);
+    }
+
+    // Between other small words nobody would see that these can be pressed.
+    void theButtonsOfTheDebugLogHaveAnEdgeOnTheStrip() {
+        Ui ui;
+        ui.fakes.debugLog.setProperty("path", "/nowhere/omargo-debug-1.log");
+        ui.fakes.debugLog.setProperty("on", true);
+        ui.assistant.setDocked(true);
+        playScene(ui, {"logged", "ready", [](Ui &) {}}, 2560);
+        for (const char *name : {"notRight", "readLog"}) {
+            QTRY_VERIFY(stripShows(ui, name));
+            QCOMPARE(onStrip(ui, name)->property("look").toString(), QString("plain"));
+        }
+    }
+
+    // On a wide monitor there is room for it beside the field.
+    void aHintIsOneLineWhereThereIsRoom() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        for (const int width : {2560, 1600}) {
+            playScene(ui, {"typing", "ready", [](Ui &one) { onStrip(one, "field")->setProperty("text", "Send Alex the sales report"); }}, width);
+            QTRY_VERIFY(stripShows(ui, "hint"));
+            QVERIFY(stripSays(ui, "hint").contains("Shift+Enter"));
+            QCOMPARE(onStrip(ui, "hint")->property("lineCount").toInt(), 1);
+        }
+    }
+
+    void withoutAnAiTheStripKeepsWhatWasWritten() {
+        Ui ui("");
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open());
+        QCOMPARE(stripSays(ui, "helping"), QString("Choose an AI"));
+        QVERIFY(stripShows(ui, "helping"));
+        QTRY_VERIFY(onStrip(ui, "field")->hasActiveFocus());
+        Ui::type(ui.panel(), "tidy up");
+        QTest::keyClick(ui.panel(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), (QStringList{"prepare", "hide"}));
+        QTRY_VERIFY(ui.settingsWindow() && ui.settingsWindow()->isVisible());
+        ui.settings.setProvider("ollama");
+        QVERIFY(ui.open());
+        QCOMPARE(stripSays(ui, "field"), QString("tidy up"));
+    }
+
+    void whatTheMicrophoneDoes() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        ui.assistant.listening = true;
+        emit ui.assistant.listeningChanged();
+        QVERIFY(ui.open("hearing"));
+        QCOMPARE(stripSays(ui, "hearing"), QString("Listening. Just say it."));
+        QCOMPARE(stripSays(ui, "listenerLabel"), QString("Your voice stays"));
+        QCOMPARE(stripSays(ui, "listener"), QString("on this PC"));
+        ui.set("nameFirst", true);
+        emit ui.assistant.stateChanged();
+        QCOMPARE(stripSays(ui, "hearing"), QString("Say “Omargo” first"));
+        const QHash<QString, QString> obstacles{{"muted", "I hear nothing. Is your microphone on?"}, {"taken", "Another app uses the microphone"}, {"gone", "No microphone. Is it connected?"}};
+        for (auto it = obstacles.begin(); it != obstacles.end(); ++it) {
+            ui.fakes.voice.setProperty("obstacle", it.key());
+            QCOMPARE(stripSays(ui, "hearing"), it.value());
+            QVERIFY(!onStrip(ui, "wave")->property("live").toBool());
+        }
+        // Until its name is said, nothing of it goes to an AI that understands speech itself.
+        ui.fakes.voice.setProperty("obstacle", "");
+        ui.settings.setHearing("ai");
+        ui.providers.change("ollama", {{"hears", true}});
+        QCOMPARE(stripSays(ui, "listenerLabel"), QString("Your voice stays"));
+        QCOMPARE(stripSays(ui, "listener"), QString("on this PC"));
+        ui.set("nameFirst", false);
+        emit ui.assistant.stateChanged();
+        QCOMPARE(stripSays(ui, "listener"), QString("on this PC, with Ollama"));
+    }
+
+    void whatTheStripLeavesOutFirst() {
+        Ui ui;
+        ui.settings.setShowsRequest(true);
+        ui.assistant.setDocked(true);
+        // Longer than the name above it, or it would take no room to leave out.
+        ui.providers.change("ollama", {{"model", "seer-vision:30b-long"}});
+        ui.set("request", "Send Alex the sales report");
+        QVERIFY(ui.open("acting"));
+        ui.set("step", "Fill in the subject");
+        ui.set("stepCount", 1);
+        ui.assistant.expect({"Type the message", "Click “Send”"});
+        const QStringList order{"request", "afterNext", "next", "model", "lineLabel"};
+        QSet<int> seen;
+        for (int width = 2560; width >= 380; width -= 10) {
+            ui.panel()->setWidth(width);
+            QCoreApplication::processEvents();
+            if (width == 2560)
+                QTRY_VERIFY(!onStrip(ui, "request")->property("truncated").toBool());
+            // Whatever is gone, all that goes before it is gone too.
+            int gone = 0;
+            while (gone < order.size() && !stripShows(ui, order[gone]))
+                ++gone;
+            for (int i = gone; i < order.size(); ++i)
+                QVERIFY2(stripShows(ui, order[i]), qPrintable(QString("%1 is gone too soon at %2").arg(order[i]).arg(width)));
+            seen << gone;
+            QVERIFY(stripShows(ui, "line") && stripShows(ui, "stop"));
+            QVERIFY(!onStrip(ui, "line")->property("truncated").toBool());
+            QVERIFY(onStrip(ui, "stop")->mapToScene(QPointF(onStrip(ui, "stop")->width(), 0)).x() <= width);
+        }
+        // One by one, and not all at the first pinch.
+        QCOMPARE(seen.size(), order.size() + 1);
+        // Without its words a button still has a name.
+        QCOMPARE(QAccessible::queryAccessibleInterface(onStrip(ui, "more"))->text(QAccessible::Name), QString("Add instruction"));
+
+        ui.panel()->setWidth(1920);
+        QTRY_VERIFY(stripShows(ui, "next") && stripShows(ui, "model") && stripShows(ui, "request"));
+        ui.settings.setShowsNext(false);
+        ui.settings.setShowsModel(false);
+        ui.settings.setShowsRequest(false);
+        QTRY_VERIFY(!stripShows(ui, "next") && !stripShows(ui, "afterNext") && !stripShows(ui, "model") && !stripShows(ui, "request"));
+        ui.assistant.listening = true;
+        emit ui.assistant.listeningChanged();
+        QVERIFY(stripShows(ui, "wave"));
+        ui.settings.setShowsLevels(false);
+        QVERIFY(!stripShows(ui, "wave"));
+    }
+
+    // The whole task on one line: what is done, what is in hand and what still comes.
+    void thePlanOnTheStrip_data() {
+        QTest::addColumn<int>("width");
+        QTest::addColumn<int>("done");
+        QTest::addColumn<int>("coming");
+        QTest::newRow("2560") << 2560 << 2 << 3;
+        QTest::newRow("1920") << 1920 << 2 << 3;
+        QTest::newRow("1440") << 1440 << 0 << 3;
+        QTest::newRow("1024") << 1024 << 0 << 1;
+        QTest::newRow("640") << 640 << 0 << 0;
+    }
+    void thePlanOnTheStrip() {
+        QFETCH(int, width);
+        QFETCH(int, done);
+        QFETCH(int, coming);
+        Ui ui;
+        ui.assistant.setDocked(true);
+        ui.providers.change("ollama", {{"model", "seer-vision:30b"}});
+        ui.assistant.follow({"Open the mail", "Find the report", "Write to Alex", "Add the report", "Check the address", "Ask before sending"}, 2);
+        ui.set("stepCount", 4);
+        ui.set("step", "Filling in who it is for");
+        QVERIFY(ui.open("acting"));
+        ui.panel()->setWidth(width);
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(stripSays(ui, "line"), QString("Write to Alex"));
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+            ui.panel()->grabWindow().save(path + QString("/plan-%1.png").arg(width));
+        int before = 0, after = stripShows(ui, "next") + stripShows(ui, "afterNext");
+        while (stripShows(ui, "done-" + QString::number(before)))
+            ++before;
+        while (stripShows(ui, "later-" + QString::number(after - 2)))
+            ++after;
+        qInfo("%d wide: %d done, %d to come", width, before, after);
+        QCOMPARE(before, done);
+        QCOMPARE(after, coming);
+        if (before > 0) {
+            QCOMPARE(stripSays(ui, "done-0Label"), QString("Done"));
+            QCOMPARE(stripSays(ui, "done-" + QString::number(before - 1)), QString("Find the report"));
+        }
+        if (after > 0)
+            QCOMPARE(stripSays(ui, "next"), QString("Add the report"));
+        QCOMPARE(stripShows(ui, "more-to-come"), after > 0 && after < 3);
+        if (after > 0 && after < 3)
+            QCOMPARE(stripSays(ui, "more-to-come"), QString("+%1").arg(3 - after));
+        // Nor is there "seer-visi…" with half a screen to spare.
+        QCOMPARE(stripShows(ui, "model"), width > 640);
+        for (const QString &name : {QString("line"), QString("next"), QString("afterNext"), QString("later-0"), QString("done-0"), QString("done-1"), QString("model")})
+            QVERIFY2(!stripShows(ui, name) || !onStrip(ui, name)->property("truncated").toBool(), qPrintable(name));
+        QVERIFY(onStrip(ui, "stop")->mapToScene(QPointF(onStrip(ui, "stop")->width(), 0)).x() <= width);
+        if (width >= 1024)
+            QVERIFY2(stripSays(ui, "lineLabel").startsWith("Now, 3 of 6 · Filling in"), qPrintable(stripSays(ui, "lineLabel")));
+
+        // It stays there while the AI thinks, and nothing moves: only the small words change.
+        const double at = onStrip(ui, "line")->mapToScene(QPointF()).x(), wide = onStrip(ui, "line")->width();
+        ui.assistant.become("thinking");
+        QCoreApplication::processEvents();
+        QCOMPARE(stripSays(ui, "line"), QString("Write to Alex"));
+        QCOMPARE(onStrip(ui, "line")->mapToScene(QPointF()).x(), at);
+        QCOMPARE(onStrip(ui, "line")->width(), wide);
+        if (width >= 1024) {
+            QCOMPARE(stripSays(ui, "lineLabel"), QString("Now, 3 of 6 · Looking at the screen…"));
+            ui.set("heardMore", true);
+            QCOMPARE(stripSays(ui, "lineLabel"), QString("I heard you, and take it along"));
+            ui.set("heardMore", false);
+        }
+        // Why it waits comes before how far it is.
+        ui.assistant.become("paused");
+        QTRY_COMPARE(stripSays(ui, "line"), QString("You used the mouse or keyboard"));
+        // And who doesn't want to see what comes next sees the step, as always.
+        ui.settings.setShowsNext(false);
+        ui.assistant.become("acting");
+        QTRY_COMPARE(stripSays(ui, "line"), QString("Filling in who it is for"));
+        QVERIFY(!stripShows(ui, "next") && !stripShows(ui, "done-0") && !stripShows(ui, "more-to-come"));
+    }
+
+    void alwaysThereOnTheStrip() {
+        Ui ui;
+        ui.fakes.debugLog.setProperty("path", "/nowhere/omargo-debug-1.log");
+        ui.fakes.debugLog.setProperty("on", true);
+        ui.set("marks", QVariantList{mark("box", QRect(10, 600, 50, 50), "Here")});
+        ui.set("awaited", "“Export complete”");
+        ui.set("confirmation", yesOrNo("Delete 3 files?", "From Downloads"));
+        ui.assistant.setDocked(true);
+        for (const char *state : {"ready", "hearing", "acting", "paused", "confirming", "done"}) {
+            QVERIFY(ui.open(state));
+            for (const int width : {2560, 1440, 1024, 800, 640, 480}) {
+                ui.panel()->setWidth(width);
+                QCoreApplication::processEvents();
+                QVERIFY2(stripShows(ui, "debugging"), qPrintable(QString("%1 at %2").arg(state).arg(width)));
+                const bool open = QString(state) == "ready" || QString(state) == "done";
+                QCOMPARE(stripShows(ui, "clearMarks"), open);
+                QCOMPARE(stripShows(ui, "stopAwaiting"), open);
+            }
+        }
+        QTest::qWait(50);
+        Ui::click(onStrip(ui, "clearMarks"));
+        Ui::click(onStrip(ui, "stopAwaiting"));
+        QCOMPARE(ui.taken(), (QStringList{"clearMarks", "stopAwaiting"}));
+    }
+
+    void aMicrophoneNobodySees() {
+        Ui ui;
+        QQuickWindow *mark = Ui::windows("unseenMark").value(0);
+        QVERIFY(mark && !mark->isVisible());
+        ui.set("screen", "right");
+        ui.set("unseen", true);
+        QVERIFY(mark->isVisible());
+        QCOMPARE(mark->screen()->name(), QString("right"));
+        const LayerShellQt::Window *layer = layerOf(mark);
+        QCOMPARE(layer->layer(), LayerShellQt::Window::LayerOverlay);
+        QCOMPARE(layer->exclusionZone(), 0);
+        QCOMPARE(layer->keyboardInteractivity(), LayerShellQt::Window::KeyboardInteractivityNone);
+        QVERIFY(mark->flags() & Qt::WindowTransparentForInput);
+        ui.set("screen", "left");
+        QCOMPARE(mark->screen()->name(), QString("left"));
+        ui.set("unseen", false);
+        QVERIFY(!mark->isVisible());
+    }
+
+    void theStripAtRestCostsNothing() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        QSignalSpy drawn(ui.panel(), &QQuickWindow::frameSwapped);
+        for (const char *state : {"ready", "hearing", "paused", "done"}) {
+            ui.set("answer", "One\n\nTwo");
+            QVERIFY(ui.open(state));
+            QTest::qWait(400);
+            drawn.clear();
+            QTest::qWait(600);
+            QVERIFY2(drawn.isEmpty(), qPrintable(QString("%1: %2 frames").arg(state).arg(drawn.size())));
+        }
+        // Only the line at the edge moves while it thinks.
+        ui.assistant.become("thinking");
+        QTest::qWait(400);
+        QVERIFY(drawn.size() > 5);
+    }
+
+    void theWaveMovesOnlyWithTheSound() {
+        Ui ui;
+        ui.assistant.setDocked(true);
+        ui.assistant.listening = true;
+        emit ui.assistant.listeningChanged();
+        ui.fakes.voice.setProperty("speaking", true);
+        QVERIFY(ui.open("hearing"));
+        QQuickItem *wave = onStrip(ui, "wave");
+        const qreal width = wave->width();
+        QTest::qWait(200);
+        QSignalSpy drawn(ui.panel(), &QQuickWindow::frameSwapped);
+        ui.fakes.voice.hear(.4);
+        QTRY_VERIFY(!drawn.isEmpty());
+        QCOMPARE(wave->property("heard").toList().size(), 1);
+        QTest::qWait(100);
+        drawn.clear();
+        QTest::qWait(300);
+        QCOMPARE(drawn.size(), 0);
+        QCOMPARE(wave->width(), width);
+        // Nobody sees it, so it does nothing.
+        ui.settings.setShowsLevels(false);
+        QTest::qWait(100);
+        const int before = wave->property("heard").toList().size();
+        drawn.clear();
+        for (int i = 0; i < 50; ++i)
+            ui.fakes.voice.hear(.01 * i);
+        QTest::qWait(50);
+        QCOMPARE(wave->property("heard").toList().size(), before);
+        QCOMPARE(drawn.size(), 0);
+    }
+
+    // Each step comes with other words, and each opening makes the same thing visible.
+    void theStripStaysQuick() {
+        Ui ui;
+        ui.settings.setShowsRequest(true);
+        ui.assistant.setDocked(true);
+        ui.set("request", "Send Alex the sales report");
+        QVERIFY(ui.open("acting"));
+        QElapsedTimer timer;
+        timer.start();
+        for (int i = 0; i < 200; ++i) {
+            ui.set("step", QString("Click “Field %1”").arg(i));
+            ui.assistant.expect({QString("Type text %1").arg(i), "Click “Send”"});
+            ui.panel()->contentItem()->polish();
+            QCoreApplication::sendPostedEvents();
+        }
+        const double each = timer.nsecsElapsed() / 1e6 / 200;
+        fprintf(stderr, "new words: %.2f ms\n", each);
+        QVERIFY2(each < 10, qPrintable(QString::number(each)));
+
+        const auto open = [&] {
+            ui.assistant.hide();
+            QTest::qWait(5);
+            QSignalSpy drawn(ui.panel(), &QQuickWindow::frameSwapped);
+            QElapsedTimer opening;
+            opening.start();
+            ui.assistant.become("ready");
+            while (drawn.isEmpty() && opening.elapsed() < 2000)
+                QCoreApplication::processEvents();
+            return opening.nsecsElapsed() / 1e6;
+        };
+        const auto things = [&] { return ui.panel()->findChildren<QObject *>().size(); };
+        open();
+        QList<double> early, late;
+        for (int i = 0; i < 10; ++i)
+            early << open();
+        const int before = things();
+        for (int i = 0; i < 80; ++i)
+            open();
+        for (int i = 0; i < 10; ++i)
+            late << open();
+        std::sort(early.begin(), early.end());
+        std::sort(late.begin(), late.end());
+        fprintf(stderr, "opening: %.1f ms at first, %.1f ms after a hundred\n", early[5], late[5]);
+        QCOMPARE(things(), before);
+        QVERIFY(late[5] < early[5] * 2 + 5);
+    }
+
+    // ---- The frame of Settings ----
+
+    // What is wrong with how a page looks now: something beside the window, words that
+    // are cut off, or two things on top of each other.
+    static QStringList faults(QQuickWindow *window) {
+        // Somebody's own text may be cut short.
+        const QStringList cut{"standing", "request", "came"};
+        const QQuickItem *page = item(window->contentItem(), "page"), *trouble = item(window->contentItem(), "trouble");
+        const auto box = [](const QQuickItem *of) { return of->mapRectToScene(QRectF(0, 0, of->width(), of->height())); };
+        const auto name = [](const QQuickItem *of) {
+            const QString text = of->property("text").toString().left(40);
+            return QString("%1 “%2”").arg(of->objectName().isEmpty() ? of->metaObject()->className() : of->objectName(), text);
+        };
+        const QRectF whole(QPointF(), window->size());
+        // Without what a list or a page that scrolls cuts off.
+        const auto seen = [&box](const QQuickItem *of) {
+            QRectF left = box(of);
+            for (const QQuickItem *up = of->parentItem(); up; up = up->parentItem())
+                if (up->clip())
+                    left &= box(up);
+            return left;
+        };
+        QStringList wrong;
+        QList<QQuickItem *> things;
+        walk(window->contentItem(), [&](QQuickItem *one) {
+            const bool text = one->inherits("QQuickText"), control = one->inherits("QQuickControl") || one->inherits("QQuickTextInput") || one->inherits("QQuickTextEdit");
+            if ((!text && !control) || one->inherits("QQuickScrollBar") || one->inherits("QQuickOverlay") || one->width() <= 0 || (text && one->property("text").toString().isEmpty()))
+                return;
+            const QRectF at = box(one);
+            const bool inPage = page->isAncestorOf(one);
+            const QRectF room = inPage ? box(page) : whole;
+            if (at.left() < room.left() || at.right() > room.right() + .5 || (!inPage && (at.top() < 0 || at.bottom() > room.bottom() + .5)))
+                wrong << name(one) + " sticks out";
+            if (text && !cut.contains(one->objectName())
+                && (one->property("truncated").toBool() || one->property("contentWidth").toReal() > one->width() + 1 || one->property("contentHeight").toReal() > one->height() + 1))
+                wrong << name(one) + " is cut off";
+            things << one;
+        });
+        for (int i = 0; i < things.size(); ++i)
+            for (int j = i + 1; j < things.size(); ++j) {
+                QQuickItem *one = things[i], *other = things[j];
+                if (one->isAncestorOf(other) || other->isAncestorOf(one) || page->isAncestorOf(one) != page->isAncestorOf(other))
+                    continue;
+                const QRectF both = seen(one).intersected(seen(other));
+                if (both.width() > 1 && both.height() > 1)
+                    wrong << name(one) + " lies over " + name(other);
+            }
+        if (trouble->isVisible() && box(trouble).intersects(box(page)))
+            wrong << "what went wrong lies over the page";
+        return wrong;
+    }
+
+    // For somebody to look at, if they said where to put it.
+    static void picture(QQuickWindow *window, const QString &name) {
+        const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES");
+        if (path.isEmpty())
+            return;
+        // Without a graphics card Qt leaves bits of icons behind where they scrolled past,
+        // unless everything is drawn again, as it is at another size.
+        const QSize size = window->size();
+        window->resize(size + QSize(0, 1));
+        QTest::qWait(100);
+        window->grabWindow();
+        window->resize(size);
+        QTest::qWait(100);
+        window->grabWindow().save(path + '/' + name + ".png");
+    }
+
+    static bool isInSight(const QQuickItem *one, const QQuickItem *page) {
+        const QRectF at = one->mapRectToScene(QRectF(0, 0, one->width(), one->height()));
+        const QRectF room = page->isAncestorOf(one) ? page->mapRectToScene(QRectF(0, 0, page->width(), page->height())) : QRectF(QPointF(), one->window()->size());
+        return at.top() >= room.top() - .5 && (at.bottom() <= room.bottom() + .5 || at.height() > room.height());
+    }
+
+    void theFrameFits_data() {
+        QTest::addColumn<QSize>("size");
+        for (const QSize &size : {QSize(2560, 1440), QSize(1270, 1440), QSize(1024, 575), QSize(700, 900), QSize(500, 950), QSize(420, 360),
+                                 // The lowest of each layout.
+                                 QSize(1500, 360), QSize(960, 360), QSize(640, 360)})
+            QTest::newRow(qPrintable(QString("%1x%2").arg(size.width()).arg(size.height()))) << size;
+    }
+    void theFrameFits() {
+        QFETCH(QSize, size);
+        const QString prefix = QString("frame-%1x%2-").arg(size.width()).arg(size.height());
+        Ui ui;
+        ui.fakes.history.fill();
+        ui.fakes.learned.learn("the notes", "org.example.Notes.desktop");
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->resize(size);
+        for (int section = 0; section < 4; ++section) {
+            window->setProperty("section", section);
+            const QString name = window->property("sections").value<QJSValue>().property(section).property("id").toString();
+            QTRY_VERIFY(ui.inSettings("section-" + name));
+            QTest::qWait(250);
+            QCOMPARE(faults(window).join('\n'), QString());
+            picture(window, prefix + name);
+
+            QCOMPARE(ui.inSettings("page")->property("item").value<QQuickItem *>()->property("contentY").toReal(), 0.);
+
+            // Tab goes past everything there is to use, and each of them is in sight then.
+            const auto *page = ui.inSettings("page");
+            QSet<QQuickItem *> wanted;
+            walk(window->contentItem(), [&](QQuickItem *one) {
+                if (one->activeFocusOnTab() && one->isEnabled() && !one->inherits("QQuickOverlay"))
+                    wanted << one;
+            });
+            QVERIFY(wanted.size() >= 6);
+            ui.inSettings("section-" + name)->forceActiveFocus(Qt::TabFocusReason);
+            const auto *first = window->activeFocusItem();
+            QSet<QQuickItem *> reached;
+            do {
+                QQuickItem *here = window->activeFocusItem();
+                // A list has it through the line that is current.
+                for (QQuickItem *up = here; up; up = up->parentItem())
+                    reached << up;
+                QTRY_VERIFY2(isInSight(here, page), qPrintable(name + ": " + here->objectName() + " is out of sight"));
+                // Out of the box with the instructions as well.
+                QTest::keyClick(window, Qt::Key_Tab);
+            } while (window->activeFocusItem() != first && reached.size() < 100);
+            QStringList missed;
+            for (const QQuickItem *one : wanted - reached)
+                missed << one->objectName() + " " + one->property("text").toString();
+            QCOMPARE(missed.join('\n'), QString());
+        }
+        emit ui.settings.saveFailed("No space left");
+        QTest::qWait(150);
+        QCOMPARE(faults(window).join('\n'), QString());
+        picture(window, prefix + "trouble");
+    }
+
+    // In a language with long words, and from right to left.
+    void theFrameFitsLongWords_data() { theFrameFits_data(); }
+    void theFrameFitsLongWords() {
+        QFETCH(QSize, size);
+        Longer longer;
+        QCoreApplication::installTranslator(&longer);
+        QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+        const auto usual = qScopeGuard([&] {
+            QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+            QCoreApplication::removeTranslator(&longer);
+        });
+        Ui ui;
+        ui.fakes.history.fill();
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->resize(size);
+        for (int section = 0; section < 4; ++section) {
+            window->setProperty("section", section);
+            QTest::qWait(250);
+            picture(window, QString("frame-%1x%2-%3-long").arg(size.width()).arg(size.height()).arg(section));
+            QCOMPARE(faults(window).join('\n'), QString());
+        }
+    }
+
+    void theFrameFollowsTheWindow() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("instructions"));
+        QQuickItem *words = ui.inSettings("instructions"), *page = ui.inSettings("page");
+        words->forceActiveFocus(Qt::TabFocusReason);
+        Ui::type(window, "Be brief");
+        QTest::qWait(250);
+        QPointer<QQuickItem> made(page->property("item").value<QQuickItem *>());
+        const QList<QSize> sizes{{2000, 1200}, {1100, 700}, {700, 500}, {420, 360}, {1100, 700}};
+        for (const QSize &size : sizes) {
+            window->resize(size);
+            QTest::qWait(300);
+            QVERIFY(made && ui.inSettings("instructions") == words);
+            QVERIFY(words->hasActiveFocus() && isInSight(words, page));
+            QCOMPARE(words->property("text").toString(), QString("Be brief"));
+        }
+
+        // Without the keyboard on the page it is what was at the top that stays.
+        ui.inSettings("section-general")->forceActiveFocus(Qt::TabFocusReason);
+        QQuickItem *landmark = nullptr;
+        walk(made, [&](QQuickItem *one) {
+            if (one->property("text").toString() == "What it sees")
+                landmark = one;
+        });
+        QVERIFY(landmark);
+        made->setProperty("contentY", made->property("contentY").toReal() + landmark->mapToItem(page, QPointF()).y() - 5);
+        QTest::qWait(50);
+        for (const QSize &size : sizes) {
+            window->resize(size);
+            QTest::qWait(300);
+            const double y = landmark->mapToItem(page, QPointF()).y();
+            const bool end = made->property("contentY").toReal() >= made->property("contentHeight").toReal() - made->height() - 1;
+            QVERIFY2(y >= 0 && (y < 40 || (end && size.width() == 2000)), qPrintable(QString("%1 at %2").arg(y).arg(size.width())));
+        }
+
+        // With icons alone, the one that has the keyboard says its name.
+        window->resize(700, 700);
+        QObject *name = ui.inSettings("section-general")->findChild<QObject *>("nameOf-general");
+        QTRY_VERIFY(name && name->property("visible").toBool());
+        QTest::qWait(100);
+        picture(window, "frame-name");
+
+        // The tabs on top go by the arrows that point along them.
+        window->resize(500, 700);
+        QTest::qWait(100);
+        QVERIFY(ui.inSettings("section-general")->y() < 10 && ui.inSettings("section-ai")->x() < ui.inSettings("section-general")->x());
+        QTest::keyClick(window, Qt::Key_Right);
+        QVERIFY(ui.inSettings("section-privacy")->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Left);
+        QTest::keyClick(window, Qt::Key_Left);
+        QVERIFY(ui.inSettings("section-ai")->hasActiveFocus());
+        QCOMPARE(window->property("section").toInt(), 0);
+    }
+
+    void theHelpGivesTheKeyboardBack() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("speaks"));
+        QObject *help = window->findChild<QObject *>("help");
+        for (const char *name : {"speaks", "showHelp"}) {
+            QQuickItem *before = ui.inSettings(name);
+            before->forceActiveFocus(Qt::TabFocusReason);
+            QTest::keyClick(window, '?');
+            QTRY_VERIFY(help->property("opened").toBool() && !before->hasActiveFocus());
+            picture(window, "frame-help");
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!help->property("visible").toBool());
+            QVERIFY(before->hasActiveFocus() && window->isVisible());
+        }
+    }
+
+    // Nothing is chosen for cookies until the user does, but the keyboard gets there.
+    void unsetCookiesReachableByTab() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("choice-risky"));
+        QCOMPARE(ui.settings.cookies(), QString());
+        ui.inSettings("choice-risky")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(Ui::focus(window), QString("choice-refuse"));
+        QCOMPARE(ui.settings.cookies(), QString());
+        QTest::keyClick(window, Qt::Key_Space);
+        QCOMPARE(ui.settings.cookies(), QString("refuse"));
+    }
+
+    // A row and its control, in a window of their own.
+    void aRowMakesRoomForItsControl() {
+        Ui ui;
+        QQmlComponent component(&ui.engine);
+        component.setData("import QtQuick\nimport QtQuick.Layouts\nWindow { id: probe; color: Look.surface; width: 700; height: 500; visible: true; property string chosen: 'b'\n"
+                          "Binding { target: Room; property: 'width'; value: 1200 }\n"
+                          "ColumnLayout { width: parent.width; spacing: 0\n"
+                          "SettingRow { objectName: 'small'; sign: 'window'; title: 'A switch'; about: 'With a few words that explain what it is for, and some more.'; end: OnOff { objectName: 'switch' } }\n"
+                          "SettingRow { objectName: 'joined'; sign: 'key'; title: 'A choice'; about: 'With a few words that explain what it is for.'\n"
+                          "end: Choice { objectName: 'pair'; Layout.fillWidth: true; look: 'joined'; label: 'A choice'; value: probe.chosen; onPicked: value => probe.chosen = value\n"
+                          "options: [{ value: 'a', text: 'Tap to toggle' }, { value: 'b', text: 'Hold to talk' }] } }\n"
+                          "SettingRow { whole: true; title: 'Cards'; Choice { objectName: 'cards'; Layout.fillWidth: true; look: 'cards'; label: 'Cards'; value: 'y'\n"
+                          "picture: Rectangle { objectName: 'drawing-' + parent.value; color: parent.chosen ? 'red' : 'blue' }\n"
+                          "options: [{ value: 'x', text: 'One' }, { value: 'y', text: 'Two' }, { value: 'z', text: 'Three' }] } } } }", QUrl("qrc:/Probe.qml"));
+        std::unique_ptr<QObject> made(component.create());
+        QVERIFY2(made != nullptr, qPrintable(component.errorString()));
+        auto *window = qobject_cast<QQuickWindow *>(made.get());
+        QVERIFY(QTest::qWaitForWindowExposed(window) && QTest::qWaitForWindowActive(window));
+        const auto part = [&](const char *name) { return item(window->contentItem(), name); };
+        const auto shown = [&](const char *name) { return part(name)->property("shown").toString(); };
+        QTRY_COMPARE(part("small")->width(), 700);
+        QVERIFY(!part("small")->property("line").toBool() && part("joined")->property("line").toBool());
+        QVERIFY(!part("small")->property("under").toBool() && !part("joined")->property("under").toBool());
+        QCOMPARE(part("switch")->mapToItem(part("small"), QPointF(40, 0)).x(), 700);
+        QCOMPARE(shown("cards"), QString("cards"));
+        QVERIFY(part("drawing-y")->isVisible() && part("drawing-y")->width() > 100);
+        QCOMPARE(part("drawing-y")->property("color").value<QColor>(), QColor("red"));
+        QCOMPARE(part("drawing-x")->property("color").value<QColor>(), QColor("blue"));
+        const QPointer<QQuickItem> held = part("choice-b");
+        picture(window, "row-roomy");
+
+        // The switch stays beside the words, the pair goes below them and takes the width.
+        window->resize(400, 500);
+        QTRY_VERIFY(part("joined")->property("under").toBool());
+        QVERIFY(!part("small")->property("under").toBool());
+        QTRY_VERIFY(part("pair")->width() > 300);
+        QCOMPARE(part("choice-a")->y(), part("choice-b")->y());
+        QCOMPARE(part("choice-a")->width(), part("choice-b")->width());
+        QCOMPARE(shown("cards"), QString("joined"));
+        QVERIFY(!part("drawing-y")->isVisible());
+        QTest::qWait(200);
+        picture(window, "row-small");
+        // And under each other where even that doesn't fit.
+        window->resize(200, 500);
+        QTRY_VERIFY(part("choice-a")->y() < part("choice-b")->y());
+
+        QVERIFY(held && held == part("choice-b"));
+        held->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(window->property("chosen").toString(), QString("a"));
+        QVERIFY(part("choice-a")->hasActiveFocus() && !part("choice-b")->property("checked").toBool());
+        QTest::keyClick(window, Qt::Key_Up);
+        QVERIFY(part("choice-b")->hasActiveFocus() && part("choice-b")->property("checked").toBool());
+    }
+    // ---- up to here ----
+
+    // ---- The page General ----
+
+    static QString aboutOf(const QQuickItem *control) {
+        for (const QQuickItem *up = control; up; up = up->parentItem())
+            if (up->property("about").isValid())
+                return up->property("about").toString();
+        return {};
+    }
+
+    void whereOmargoShowsItself() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->resize(1270, 1440);
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("presentation"));
+        QQuickItem *way = ui.inSettings("presentation");
+        QTRY_COMPARE(way->property("shown").toString(), QString("cards"));
+        QTest::qWait(250);
+        const auto about = [&] { return aboutOf(ui.inSettings("tryTyping")); };
+        QVERIFY(ui.inSettings("choice-bar")->property("checked").toBool());
+        QVERIFY(about().contains("windows move down"));
+        Ui::click(ui.inSettings("choice-compact"));
+        QCOMPARE(ui.settings.presentation(), QString("compact"));
+        QVERIFY(about().contains("lies over your windows"));
+        picture(window, "general-compact");
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(ui.settings.presentation(), QString("off"));
+        // What still comes then.
+        for (const char *what : {"question", "problem", "waits for you", "read", "microphone is on"})
+            QVERIFY2(about().contains(what), what);
+        picture(window, "general-off");
+        // Told to Omargo, it is the same setting.
+        ui.settings.setPresentation("bar");
+        QVERIFY(ui.inSettings("choice-bar")->property("checked").toBool() && !ui.inSettings("choice-off")->property("checked").toBool());
+
+        // Only the panel opens, and no AI hears of it.
+        ui.taken();
+        ui.providers.calls.clear();
+        Ui::click(ui.inSettings("tryTyping"));
+        QCOMPARE(ui.taken(), QStringList{"show"});
+        QCOMPARE(ui.providers.calls, QStringList());
+    }
+
+    void whatTheBarShows() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("barDetails"));
+        const QStringList details{"showsLevels", "showsModel", "showsNext", "showsRequest"};
+        for (const QString &name : details)
+            QVERIFY(!ui.inSettings(name)->isVisible());
+        QQuickItem *fold = ui.inSettings("barDetails");
+        fold->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Return);
+        for (const QString &name : details) {
+            QTRY_VERIFY(isInSight(ui.inSettings(name), ui.inSettings("page")));
+            const bool before = ui.settings.property(qPrintable(name)).toBool();
+            QCOMPARE(before, name != "showsRequest");
+            QCOMPARE(ui.inSettings(name)->property("checked").toBool(), before);
+            // Down the page is also the way of Tab.
+            QTest::keyClick(window, Qt::Key_Tab);
+            QCOMPARE(Ui::focus(window), name);
+            QTest::keyClick(window, Qt::Key_Space);
+            QCOMPARE(ui.settings.property(qPrintable(name)).toBool(), !before);
+            ui.settings.setProperty(qPrintable(name), before);
+            QCOMPARE(ui.inSettings(name)->property("checked").toBool(), before);
+        }
+        // It stays open when the window gets another size.
+        window->resize(500, 700);
+        QTest::qWait(300);
+        QVERIFY(ui.inSettings("showsNext")->isVisible());
+        QMetaObject::invokeMethod(fold, "click");
+        QVERIFY(!ui.inSettings("showsNext")->isVisible());
+    }
+
+    void theSidebarCanBeTried() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("previewSidebar"));
+        QSignalSpy wanted(window, SIGNAL(previewWanted()));
+        Ui::reach(ui.inSettings("previewSidebar"));
+        QCOMPARE(wanted.count(), 1);
+        QCOMPARE(ui.taken(), QStringList());
+        QVERIFY(ui.inSettings("sidebar")->property("checked").toBool());
+        Ui::reach(ui.inSettings("sidebar"));
+        QVERIFY(!ui.settings.sidebar() && !ui.inSettings("previewSidebar")->isEnabled());
+    }
+
+    void moreSettingsInASmallWindow() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("moreSettings"));
+        const QStringList lesser{"view", "confirm", "cookies", "speed", "speechLanguage", "browsers", "startAtLogin", "keepLog", "instructions"};
+        const auto there = [&] { return std::count_if(lesser.begin(), lesser.end(), [&](const QString &name) { return ui.inSettings(name)->isVisible(); }); };
+        const auto resize = [&](int width, int height) {
+            window->resize(width, height);
+            QTest::qWait(300);
+        };
+        QVERIFY(!ui.inSettings("moreSettings")->isVisible());
+        QCOMPARE(there(), lesser.size());
+        resize(500, 950);
+        QVERIFY(ui.inSettings("moreSettings")->isVisible());
+        QCOMPARE(there(), 0);
+        for (const char *name : {"presentation", "barIcon", "sidebar", "changeShortcut", "talking", "speaks"})
+            QVERIFY2(ui.inSettings(name)->isVisible(), name);
+        // What goes wrong in there shows all the same.
+        ui.fakes.browsers.fails = true;
+        ui.fakes.browsers.set(true);
+        QVERIFY(ui.inSettings("browsers")->isVisible() && aboutOf(ui.inSettings("browsers")) == "It can't be changed.");
+        QCOMPARE(there(), 1);
+        QTest::qWait(50);
+        QCOMPARE(faults(window).join('\n'), QString());
+        picture(window, "general-problem");
+        ui.fakes.browsers.fails = false;
+        ui.fakes.browsers.set(false);
+        QCOMPARE(there(), 0);
+
+        // Opened, it shows some of what there is, and stays open.
+        resize(500, 500);
+        ui.inSettings("moreSettings")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Space);
+        QCOMPARE(there(), lesser.size());
+        QTRY_VERIFY(isInSight(ui.inSettings("view"), ui.inSettings("page")));
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(Ui::focus(window), QString("choice-screen"));
+        resize(1100, 700);
+        resize(420, 360);
+        QCOMPARE(there(), lesser.size());
+        window->setProperty("section", 2);
+        QTRY_VERIFY(!ui.inSettings("moreSettings"));
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("moreSettings"));
+        QCOMPARE(there(), lesser.size());
+        QMetaObject::invokeMethod(ui.inSettings("moreSettings"), "click");
+        QCOMPARE(there(), 0);
+
+        // What somebody is busy with, or looks at, isn't folded away under their hands.
+        resize(1100, 700);
+        ui.inSettings("instructions")->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(isInSight(ui.inSettings("instructions"), ui.inSettings("page")));
+        QTest::qWait(200);
+        resize(500, 500);
+        QVERIFY(ui.inSettings("instructions")->hasActiveFocus() && isInSight(ui.inSettings("instructions"), ui.inSettings("page")));
+        QMetaObject::invokeMethod(ui.inSettings("moreSettings"), "click");
+        QCOMPARE(there(), 0);
+        ui.inSettings("section-general")->forceActiveFocus(Qt::TabFocusReason);
+        resize(1100, 700);
+        auto *page = ui.inSettings("page")->property("item").value<QQuickItem *>();
+        page->setProperty("contentY", page->property("contentY").toReal() + ui.inSettings("startAtLogin")->mapToItem(page, QPointF()).y() - 40);
+        QTest::qWait(50);
+        resize(500, 500);
+        QVERIFY(isInSight(ui.inSettings("startAtLogin"), page));
+    }
+
+    // One setting, on two pages.
+    void theHistoryIsKeptAsUnderPrivacy() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        ui.settingsWindow()->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("startAtLogin"));
+        QVERIFY(ui.settings.keepLog());
+        Ui::reach(ui.inSettings("keepLog"));
+        QVERIFY(!ui.settings.keepLog());
+        ui.settingsWindow()->setProperty("section", 2);
+        QTRY_VERIFY(ui.inSettings("privateApp"));
+        QVERIFY(!ui.inSettings("keepLog")->property("checked").toBool());
+    }
+
+    // With everything there can be on it, open.
+    void theGeneralPageFits_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<bool>("elsewhere");
+        for (const QSize &size : {QSize(2560, 1440), QSize(1270, 1440), QSize(1024, 575), QSize(700, 900), QSize(500, 950), QSize(420, 360)})
+            for (const bool elsewhere : {false, true})
+                QTest::newRow(qPrintable(QString("%1x%2%3").arg(size.width()).arg(size.height()).arg(elsewhere ? " in long words from right to left" : ""))) << size << elsewhere;
+    }
+    void theGeneralPageFits() {
+        QFETCH(QSize, size);
+        QFETCH(bool, elsewhere);
+        Longer longer;
+        if (elsewhere) {
+            QCoreApplication::installTranslator(&longer);
+            QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+        }
+        const auto usual = qScopeGuard([&] {
+            QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+            QCoreApplication::removeTranslator(&longer);
+        });
+        const QString prefix = QString("general-%1x%2%3-").arg(size.width()).arg(size.height()).arg(elsewhere ? "-long" : "");
+        QTemporaryDir home;
+        QVERIFY(write(home.filePath("settings.json"), "{ \"view\": \"window\", }"));
+        Ui ui("ollama", home.filePath("settings.json"));
+        QVERIFY(!ui.settings.setAside().isEmpty());
+        ui.set("needsRepair", true);
+        ui.fakes.speaker.voices = {QVariantMap{{"id", "marin"}, {"name", "ChatGPT: Marin"}}, QVariantMap{{"id", "here"}, {"name", made("A voice on this PC")}}};
+        ui.fakes.shortcut.taken = "SUPER + K";
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->resize(size);
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("setAside"));
+        QVERIFY(ui.inSettings("setAside")->isVisible() && ui.inSettings("repair")->isVisible());
+        QTest::qWait(250);
+        const QQuickItem *view = ui.inSettings("page");
+        auto *page = view->property("item").value<QQuickItem *>();
+        const auto pictures = [&](const QString &name) {
+            QTest::qWait(250);
+            QCOMPARE(faults(window).join('\n'), QString());
+            int part = 0;
+            for (qreal y = page->property("contentY").toReal();; y += page->height() * .9) {
+                page->setProperty("contentY", std::min(y, std::max(0., page->property("contentHeight").toReal() - page->height())));
+                picture(window, prefix + name + QString::number(part++));
+                if (qEnvironmentVariableIsEmpty("OMARGO_TEST_PICTURES") || y >= page->property("contentHeight").toReal() - page->height())
+                    break;
+            }
+        };
+        pictures("top");
+        if (ui.inSettings("moreSettings")->isVisible())
+            QMetaObject::invokeMethod(ui.inSettings("moreSettings"), "click");
+        QMetaObject::invokeMethod(ui.inSettings("barDetails"), "click");
+        QTest::qWait(250);
+        page->setProperty("contentY", 0);
+        pictures("open");
+
+        // Everything there is to set, at every size.
+        for (const char *name : {"noticeButton", "tryTyping", "choice-compact", "choice-bar", "choice-off", "barDetails", "showsLevels", "showsModel", "showsNext", "showsRequest",
+                                 "barIcon", "previewSidebar", "sidebar", "shortcutKeys", "changeShortcut", "choice-held", "speaks", "voice", "choice-screen", "choice-window",
+                                 "choice-risky", "choice-always", "choice-refuse", "choice-accept", "choice-ask", "choice-calm", "choice-balanced", "choice-fast",
+                                 "speechLanguage", "browsers", "startAtLogin", "keepLog", "instructions"}) {
+            QQuickItem *one = ui.inSettings(name);
+            QVERIFY2(one && one->isVisible() && one->width() > 20, name);
+            one->forceActiveFocus(Qt::TabFocusReason);
+            QTRY_VERIFY2(isInSight(one, view), name);
+        }
+
+        // While another shortcut is chosen, and when that one can't be had.
+        Ui::reach(ui.inSettings("changeShortcut"));
+        QTRY_VERIFY(ui.inSettings("shortcutCatcher")->hasActiveFocus());
+        QTest::qWait(250);
+        QCOMPARE(faults(window).join('\n'), QString());
+        picture(window, prefix + "recording");
+        QTest::keyClick(window, Qt::Key_K, Qt::MetaModifier);
+        QTest::qWait(250);
+        QVERIFY(ui.inSettings("shortcutProblem")->isVisible());
+        QCOMPARE(faults(window).join('\n'), QString());
+        picture(window, prefix + "taken");
+    }
+
+    // Somebody who goes on while the page is still on its way.
+    void thePageGoesWhereTheKeyboardIsNow() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->resize(1024, 575);
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("instructions"));
+        QTest::qWait(300);
+        const QQuickItem *view = ui.inSettings("page");
+        const auto *page = view->property("item").value<QQuickItem *>();
+        ui.inSettings("instructions")->forceActiveFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(page->property("contentY").toReal() > 0);
+        // One that is there to see right now, and that the page is about to pass.
+        QQuickItem *now = nullptr;
+        for (const char *name : {"barIcon", "sidebar", "changeShortcut", "choice-always", "speaks", "choice-screen", "choice-risky"}) {
+            const double y = ui.inSettings(name)->mapToItem(view, QPointF()).y();
+            if (!now && y > 40 && y < view->height() - 80)
+                now = ui.inSettings(name);
+        }
+        QVERIFY(now);
+        now->forceActiveFocus(Qt::TabFocusReason);
+        QTest::qWait(400);
+        QVERIFY2(isInSight(now, view), qPrintable(now->objectName()));
+    }
+
+    // Without a voice, a bar or a browser there is less, and no gaps for it.
+    void theGeneralPageWithLess() {
+        Ui ui;
+        ui.fakes.voice.available = false;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->resize(2560, 1440);
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("instructions"));
+        const auto row = [&](const char *name) {
+            QQuickItem *up = ui.inSettings(name);
+            while (up && !up->property("whole").isValid())
+                up = up->parentItem();
+            return up;
+        };
+        const auto beside = [&](const char *one, const char *other) { return row(one)->y() == row(other)->y() && row(one)->x() < row(other)->x(); };
+        QTest::qWait(250);
+        QVERIFY(!ui.inSettings("talking")->isVisible() && !ui.inSettings("speaks")->isVisible() && !ui.inSettings("speechLanguage")->isVisible());
+        QVERIFY(aboutOf(ui.inSettings("changeShortcut")).startsWith("Opens Omargo from anywhere"));
+        QVERIFY(beside("startAtLogin", "keepLog"));
+        QCOMPARE(row("instructions")->width(), ui.inSettings("presentation")->width());
+        picture(window, "general-less");
+        ui.fakes.voice.available = true;
+        emit ui.fakes.voice.availableChanged();
+        QTRY_VERIFY(beside("keepLog", "instructions"));
+        QVERIFY(beside("barIcon", "sidebar") && beside("changeShortcut", "talking") && beside("confirm", "cookies"));
+        ui.fakes.speaker.available = false;
+        emit ui.fakes.speaker.availableChanged();
+        QVERIFY(!ui.inSettings("speaks")->isEnabled() && aboutOf(ui.inSettings("speaks")).contains("sudo pacman -S espeak-ng"));
+        ui.fakes.barIcon.problem = "Omarchy's bar didn't answer.";
+        emit ui.fakes.barIcon.changed();
+        QCOMPARE(aboutOf(ui.inSettings("barIcon")), ui.fakes.barIcon.problem);
+        QTest::qWait(100);
+        QCOMPARE(faults(window).join('\n'), QString());
+    }
+    // ---- up to here: General ----
+
+    // ---- Privacy and History ----
+    // Something is written down now, or was some time ago.
+    static void happens(FakeHistory &history, const char *kind, const QString &text, const QString &app = {}, const QString &outcome = {}, const QDateTime &time = QDateTime::currentDateTime()) {
+        history.entries.prepend(QVariantMap{{"time", time}, {"kind", kind}, {"text", text}, {"app", app}, {"outcome", outcome}});
+    }
+    // As many requests of two steps as are asked for, a minute after each other.
+    static void fillWith(FakeHistory &history, int requests) {
+        const QDateTime begun = QDateTime(QDate::currentDate(), QTime(12, 0)).addDays(-2);
+        for (int i = 0; i < requests; ++i) {
+            happens(history, "request", QString("Request %1").arg(i), {}, {}, begun.addSecs(60 * i));
+            happens(history, "step", QString("Click “Button %1”").arg(i), "Mail", {}, begun.addSecs(60 * i + 5));
+            happens(history, "answer", QString("Answer %1").arg(i), {}, {}, begun.addSecs(60 * i + 9));
+        }
+    }
+    static QStringList texts(const QQuickItem *in) {
+        QStringList all;
+        walk(in, [&](const QQuickItem *one) {
+            if (one->inherits("QQuickText") && !one->property("text").toString().isEmpty())
+                all << one->property("text").toString();
+        });
+        return all;
+    }
+    static QQuickItem *goTo(Ui &ui, int section, const QSize &size) {
+        if (!ui.openSettings())
+            return nullptr;
+        ui.settingsWindow()->resize(size);
+        ui.settingsWindow()->setProperty("section", section);
+        QTest::qWait(250);
+        return ui.inSettings("page")->property("item").value<QQuickItem *>();
+    }
+
+    void privacyAndHistoryFit_data() {
+        QTest::addColumn<QSize>("size");
+        QTest::addColumn<bool>("longer");
+        for (const QSize &size : {QSize(2560, 1440), QSize(1270, 1440), QSize(1024, 575), QSize(500, 950), QSize(420, 360)})
+            for (const bool longer : {false, true})
+                QTest::newRow(qPrintable(QString("%1x%2%3").arg(size.width()).arg(size.height()).arg(longer ? "-long" : ""))) << size << longer;
+    }
+    // With everything there can be on them.
+    void privacyAndHistoryFit() {
+        QFETCH(QSize, size);
+        QFETCH(bool, longer);
+        Longer words;
+        if (longer) {
+            QCoreApplication::installTranslator(&words);
+            QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+        }
+        const auto usual = qScopeGuard([&] {
+            QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+            QCoreApplication::removeTranslator(&words);
+        });
+        const QString suffix = QString("-%1x%2%3").arg(size.width()).arg(size.height()).arg(longer ? "-long" : "");
+        Ui ui("chatgpt");
+        ui.providers.change("chatgpt", {{"hears", true}});
+        ui.fakes.speaker.voices = {QVariantMap{{"id", "marin"}, {"name", "ChatGPT: Marin"}}};
+        ui.fakes.debugLog.path = "~/.local/state/omargo/debug/omargo-debug-1.log";
+        ui.fakes.debugLog.on = true;
+        for (int i = 1; i < 10; ++i)
+            ui.fakes.learned.learn(QString("name %1").arg(i), QString("org.example.App%1.desktop").arg(i));
+        QQuickItem *page = goTo(ui, 2, size);
+        QVERIFY(page);
+        QQuickWindow *window = ui.settingsWindow();
+        const auto look = [&](const char *name, const char *at = nullptr) {
+            if (at) {
+                QMetaObject::invokeMethod(page, "reveal", Q_ARG(QQuickItem *, ui.inSettings(at)));
+                QTest::qWait(250);
+            }
+            picture(window, name + suffix);
+            return faults(window).join('\n');
+        };
+        QCOMPARE(look("privacy"), QString());
+        QMetaObject::invokeMethod(ui.inSettings("managePrivateApps"), "click");
+        QTest::qWait(100);
+        QCOMPARE(look("privacy-apps", "privateApps"), QString());
+        QMetaObject::invokeMethod(ui.inSettings("clearDebugLogs"), "click");
+        QMetaObject::invokeMethod(item(ui.inSettings("learnedNames"), "showAll"), "click");
+        QTest::qWait(100);
+        QCOMPARE(look("privacy-debug", "clearDebugLogs"), QString());
+
+        const QDateTime then = QDateTime(QDate::currentDate(), QTime(9, 0)).addDays(-1);
+        FakeHistory &history = ui.fakes.history;
+        happens(history, "step", "Go to workspace 3", {}, "ok", then);
+        happens(history, "answer", "That is done.", {}, {}, then.addSecs(4));
+        happens(history, "request", "Look through the invoices of this year, add up what each of the suppliers was paid, put that in a new sheet with the largest at the top, and tell me "
+                                    "which of them got more than last year. Leave the sheet open and don't send anything to anybody.", {}, {}, then.addSecs(100));
+        happens(history, "step", "Click “Invoices”", "Files", "ok", then.addSecs(110));
+        happens(history, "step", "Click “Totals”", "Calc", "It was gone", then.addSecs(120));
+        happens(history, "refused", "Omargo stays out of this window", "KeePassXC", "Click “Copy”", then.addSecs(130));
+        happens(history, "confirmed", "Save over “Totals.ods”?", "Calc", "Click “Save”", then.addSecs(140));
+        happens(history, "unanswered", "Send this message?", "Mail", "Click “Send”", then.addSecs(150));
+        happens(history, "declined", "Delete 14 files?", "Files", "Press Delete", then.addSecs(160));
+        happens(history, "stopped", "You used the mouse or keyboard", {}, {}, then.addSecs(170));
+        happens(history, "answer", "Three suppliers got more than last year:\n\n- North, 1,200 more\n- Quay, 340 more\n- Lamp & Son, 12 more\n\nThe sheet is open. Nothing was sent.", {}, {}, then.addSecs(180));
+        happens(history, "request", "Go to workspace 3");
+        happens(history, "step", "Go to workspace 3");
+        page = goTo(ui, 3, size);
+        QQuickItem *list = ui.inSettings("historyList"), *deeds = ui.inSettings("deeds");
+        QCOMPARE(list->property("count").toInt(), 3);
+        QCOMPARE(look("history"), QString());
+        list->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(deeds->hasActiveFocus() && deeds->isVisible());
+        QTest::qWait(100);
+        QCOMPARE(look("history-request"), QString());
+        // All of it can be read, also the end.
+        QTest::keyClick(window, Qt::Key_End);
+        QTest::qWait(100);
+        QVERIFY(deeds->property("atYEnd").toBool());
+        QVERIFY(texts(deeds).contains(history.entries[2].toMap()["text"].toString()));
+        QCOMPARE(look("history-end"), QString());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::keyClick(window, Qt::Key_End);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::qWait(100);
+        QCOMPARE(look("history-earlier"), QString());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(list->hasActiveFocus());
+        ui.settings.setKeepLog(false);
+        QMetaObject::invokeMethod(ui.inSettings("clearHistory"), "click");
+        QTest::qWait(100);
+        QCOMPARE(look("history-clear"), QString());
+        QMetaObject::invokeMethod(ui.inSettings("clearHistory"), "click");
+        QTest::qWait(100);
+        QCOMPARE(look("history-off"), QString());
+    }
+
+    // As high as everything else to press in Settings, on every page.
+    void theButtonsOfPrivacyAndHistoryAreNoSmaller() {
+        for (const auto &[size, height, small] : {std::tuple(QSize(2560, 1440), 40, 14), std::tuple(QSize(1270, 1440), 38, 13), std::tuple(QSize(1024, 720), 38, 13), std::tuple(QSize(500, 950), 36, 12)}) {
+            Ui ui;
+            fillWith(ui.fakes.history, 3);
+            ui.fakes.learned.learn("mail", "org.example.Mail.desktop");
+            ui.fakes.debugLog.path = "~/debug/omargo-debug-1.log";
+            QVERIFY(goTo(ui, 2, size));
+            QCOMPARE(ui.inSettings("page")->property("item").value<QObject *>()->property("controlHeight").toInt(), height);
+            for (const char *name : {"managePrivateApps", "forgetNames", "readDebugLog", "clearDebugLogs", "keepDebugLogs"})
+                QVERIFY2(ui.inSettings(name)->height() == height || !ui.inSettings(name)->isVisible(), name);
+            QMetaObject::invokeMethod(ui.inSettings("clearDebugLogs"), "click");
+            QTest::qWait(50);
+            QCOMPARE(ui.inSettings("keepDebugLogs")->height(), qreal(height));
+            QVERIFY(goTo(ui, 3, size));
+            for (const char *name : {"clearHistory", "keepHistory", "backToHistory"})
+                QVERIFY2(ui.inSettings(name)->height() == height, name);
+            // What came of a request grows along with the request, and its row ends where the button over it does.
+            const QQuickItem *title = item(ui.inSettings("historyList"), "request"), *clear = ui.inSettings("clearHistory");
+            QCOMPARE(item(title->parentItem(), "came")->property("font").value<QFont>().pixelSize(), small);
+            QCOMPARE(title->parentItem()->mapToScene(QPointF(title->parentItem()->width(), 0)).x(), clear->mapToScene(QPointF(clear->width(), 0)).x());
+        }
+    }
+
+    void privacySaysWhereThingsGo() {
+        Ui ui("");
+        QQuickItem *page = goTo(ui, 2, QSize(1270, 1440));
+        const auto about = [&](const char *name) {
+            for (QQuickItem *item = ui.inSettings(name); item; item = item->parentItem())
+                if (item->property("about").isValid())
+                    return item->property("about").toString();
+            return QString();
+        };
+        QVERIFY(about("whereScreenGoes").startsWith("Nowhere yet"));
+        // Nothing here promises that it stays on this PC when it doesn't.
+        ui.settings.setProvider("chatgpt");
+        QVERIFY(about("whereScreenGoes").startsWith("Your screen goes to OpenAI") && about("whereScreenGoes").endsWith("You chose ChatGPT, with the model Large."));
+        ui.settings.setProvider("custom");
+        QVERIFY(about("whereScreenGoes").endsWith("You chose Another server."));
+
+        // The same setting as under General.
+        QCOMPARE(ui.settings.view(), QString("screen"));
+        QVERIFY(about("view").contains("also gets the titles"));
+        Ui::click(item(ui.inSettings("view"), "choice-window"));
+        QCOMPARE(ui.settings.view(), QString("window"));
+        QVERIFY(about("view").contains("still gets the titles"));
+
+        // One that hears may still be at work after another was chosen.
+        QVERIFY(!ui.inSettings("hearing")->isVisible());
+        QVERIFY(about("hearing").contains("on this PC, and the AI gets only the text"));
+        ui.providers.setProperty("hearsNow", true);
+        QVERIFY(ui.inSettings("hearing")->isVisible());
+        QVERIFY(about("hearing").contains("still working gets the sound"));
+        ui.settings.setHearing("here");
+        QVERIFY(ui.inSettings("hearing")->isVisible());
+        QVERIFY(about("hearing").contains("on this PC, and the AI gets only the text"));
+
+        QVERIFY(ui.inSettings("wordsStayHere")->isVisible() && !ui.inSettings("whereWordsGo")->isVisible());
+        ui.fakes.speaker.setProperty("voices", QVariantList{QVariantMap{{"id", "marin"}, {"name", "ChatGPT: Marin"}}});
+        QVERIFY(!ui.inSettings("wordsStayHere")->isVisible() && ui.inSettings("whereWordsGo")->isVisible());
+        ui.settings.setSpeaks(false);
+        QVERIFY(!ui.inSettings("wordsStayHere")->isVisible() && !ui.inSettings("whereWordsGo")->isVisible());
+        QVERIFY(page->isVisible());
+    }
+
+    void privateAppsAreFoldedAway() {
+        Ui ui;
+        QQuickItem *page = goTo(ui, 2, QSize(1024, 700));
+        QVERIFY(page);
+        QQuickWindow *window = ui.settingsWindow();
+        // As people call them, and each of them once.
+        QCOMPARE(ui.inSettings("somePrivateApps")->property("text").toString(), QString("1password, KeePassXC, Bitwarden and 7 more"));
+        QVERIFY(!ui.inSettings("privateApp")->isVisible() && !ui.inSettings("privateApps")->isVisible());
+        ui.inSettings("managePrivateApps")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(ui.inSettings("privateApps")->isVisible() && !ui.inSettings("somePrivateApps")->isVisible());
+        // What opened is in sight.
+        QTest::qWait(300);
+        QVERIFY(isInSight(ui.inSettings("managePrivateApps"), page));
+        QVERIFY(isInSight(item(ui.inSettings("privateApps"), "remove-polkit-gnome-authentication-agent-1"), page));
+        QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(Ui::focus(window), QString("privateApp"));
+        Ui::type(window, "org.exam");
+        window->resize(500, 700);
+        QTest::qWait(250);
+        QCOMPARE(ui.inSettings("privateApp")->property("text").toString(), QString("org.exam"));
+        QVERIFY(ui.inSettings("privateApp")->hasActiveFocus() && ui.inSettings("privateApps")->isVisible());
+        QMetaObject::invokeMethod(ui.inSettings("privateApp"), "clear");
+
+        // The keyboard goes on through the list while things are taken away.
+        ui.settings.setPrivateApps({"one.One", "two.Two", "three.Three"});
+        ui.inSettings("remove-two.Two")->forceActiveFocus(Qt::TabFocusReason);
+        ui.settings.setSpeed("calm");
+        QCOMPARE(Ui::focus(window), QString("remove-two.Two"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(ui.settings.privateApps(), QStringList({"one.One", "three.Three"}));
+        QCOMPARE(Ui::focus(window), QString("remove-three.Three"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(Ui::focus(window), QString("remove-one.One"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(ui.settings.privateApps().isEmpty());
+        QCOMPARE(Ui::focus(window), QString("privateApp"));
+        QMetaObject::invokeMethod(ui.inSettings("managePrivateApps"), "click");
+        QVERIFY(ui.inSettings("somePrivateApps")->property("text").toString().startsWith("There are none"));
+    }
+
+    void manyLearnedNames() {
+        Ui ui;
+        for (int i = 1; i < 10; ++i)
+            ui.fakes.learned.learn(QString("name %1").arg(i), QString("org.example.App%1.desktop").arg(i));
+        QQuickItem *page = goTo(ui, 2, QSize(1024, 700));
+        QVERIFY(page);
+        QQuickWindow *window = ui.settingsWindow();
+        QQuickItem *names = ui.inSettings("learnedNames"), *all = item(names, "showAll");
+        QVERIFY(item(names, "remove-name 5") && !item(names, "remove-name 6"));
+        QCOMPARE(all->property("text").toString(), QString("Show all 9"));
+        Ui::reach(all);
+        QVERIFY(item(names, "remove-name 9") && all->property("text").toString() == "Show fewer");
+        // The right one goes, and the last of a few isn't hidden for one line less.
+        item(names, "remove-name 8")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(ui.fakes.learned.find("name 8").isEmpty());
+        QCOMPARE(Ui::focus(window), QString("remove-name 9"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(ui.fakes.learned.find("name 9").isEmpty() && !all->isVisible());
+        QCOMPARE(Ui::focus(window), QString("remove-name 7"));
+
+        QVERIFY(!ui.inSettings("namesRest")->isVisible());
+        ui.settings.setLearns(false);
+        QVERIFY(ui.inSettings("namesRest")->isVisible() && names->isVisible());
+        ui.inSettings("forgetNames")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(!ui.fakes.learned.any());
+        QCOMPARE(Ui::focus(window), QString("learns"));
+    }
+
+    void throwingAwayTheDebugLogsTakesAnAnswer() {
+        Ui ui;
+        ui.fakes.debugLog.setProperty("path", "~/debug/omargo-debug-1.log");
+        QVERIFY(goTo(ui, 2, QSize(1024, 700)));
+        QQuickWindow *window = ui.settingsWindow();
+        QQuickItem *clear = ui.inSettings("clearDebugLogs");
+        clear->forceActiveFocus();
+        QTest::qWait(250);
+        // Two quick clicks are one answer short.
+        QTest::mouseDClick(window, Qt::LeftButton, {}, Ui::middle(clear));
+        QVERIFY(!ui.fakes.debugLog.path.isEmpty());
+        QTRY_COMPARE(Ui::focus(window), QString("keepDebugLogs"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(Ui::focus(window), QString("clearDebugLogs"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(ui.fakes.debugLog.path.isEmpty());
+        QCOMPARE(Ui::focus(window), QString("debug"));
+
+        QVERIFY(!ui.inSettings("debugOn")->isVisible());
+        ui.fakes.debugLog.setProperty("path", "~/debug/omargo-debug-2.log");
+        ui.fakes.debugLog.setProperty("on", true);
+        QVERIFY(ui.inSettings("debugOn")->isVisible());
+        ui.fakes.debugLog.setProperty("problem", "There is no room to write");
+        QVERIFY(!ui.inSettings("debugOn")->isVisible());
+        QCOMPARE(ui.inSettings("debugPlace")->property("text").toString(), QString("There is no room to write"));
+    }
+
+    void historyByTheKeyboard() {
+        Ui ui;
+        ui.fakes.history.fill();
+        QQuickItem *page = goTo(ui, 3, QSize(1270, 900));
+        QVERIFY(page);
+        QQuickWindow *window = ui.settingsWindow();
+        QQuickItem *list = ui.inSettings("historyList"), *deeds = ui.inSettings("deeds");
+        // The newest is there already, with its steps in the order they happened.
+        const auto request = [&] { return ui.inSettings("chosenRequest")->property("text").toString(); };
+        QVERIFY(request().startsWith("Write to the printer"));
+        QCOMPARE(deeds->property("count").toInt(), 4);
+        QVERIFY(!ui.inSettings("backToHistory")->isVisible());
+        const QStringList told = texts(deeds);
+        QVERIFY(told.indexOf("Click “New message”") > 0 && told.indexOf("Click “New message”") < told.indexOf("The message is on its way."));
+        QVERIFY(told.contains("You said yes: Send this message?"));
+        QVERIFY(ui.inSettings("chosenTime")->property("text").toString().startsWith("Today at"));
+
+        ui.inSettings("clearHistory")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QVERIFY(list->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(request(), QString("Where do I turn on dark mode here?"));
+        // Who can't see the list hears which one it is, and what came of it.
+        const QString spoken = QAccessible::queryAccessibleInterface(window->activeFocusItem())->text(QAccessible::Name);
+        QVERIFY2(spoken.startsWith("Where do I turn on dark mode here?, Today") && spoken.endsWith("Ollama isn't running."), qPrintable(spoken));
+        QTest::keyClick(window, Qt::Key_End);
+        QCOMPARE(request(), QString("Clean up my downloads"));
+        QVERIFY(texts(deeds).contains("You said no: Delete 14 files?") && texts(deeds).contains("Stopped"));
+        QVERIFY(texts(list).contains("Yesterday"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(deeds->hasActiveFocus());
+        // Back to the list first, and only then out of the window.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(list->hasActiveFocus() && window->isVisible());
+        QPointer<QQuickWindow> closing(window);
+        QTest::keyPress(window, Qt::Key_Escape);
+        QTRY_VERIFY(!closing);
+    }
+
+    void historyGoesBackToItsPlace() {
+        Ui ui;
+        fillWith(ui.fakes.history, 40);
+        QQuickItem *page = goTo(ui, 3, QSize(500, 700));
+        QVERIFY(page);
+        QQuickWindow *window = ui.settingsWindow();
+        QQuickItem *list = ui.inSettings("historyList"), *deeds = ui.inSettings("deeds"), *back = ui.inSettings("backToHistory");
+        QVERIFY(list->isVisible() && !deeds->isVisible());
+        list->forceActiveFocus(Qt::TabFocusReason);
+        for (int i = 0; i < 20; ++i)
+            QTest::keyClick(window, Qt::Key_Down);
+        QTest::qWait(50);
+        const double place = list->property("contentY").toReal();
+        QVERIFY(place > 200);
+        const auto isBack = [&] {
+            QTest::qWait(100);
+            return list->isVisible() && list->hasActiveFocus() && !deeds->isVisible() && list->property("contentY").toReal() == place && list->property("currentIndex").toInt() == 20;
+        };
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(deeds->hasActiveFocus() && !list->isVisible() && back->isVisible());
+        QCOMPARE(ui.inSettings("chosenRequest")->property("text").toString(), QString("Request 19"));
+        // The arrows are for reading now.
+        QTest::keyClick(window, Qt::Key_Down);
+        QCOMPARE(ui.inSettings("chosenRequest")->property("text").toString(), QString("Request 19"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(isBack());
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QVERIFY(back->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(isBack());
+        // By the mouse as well.
+        Ui::click(list->property("currentItem").value<QQuickItem *>());
+        QTRY_VERIFY(deeds->isVisible());
+        QTest::qWait(100);
+        // What happens in the meantime doesn't take it elsewhere.
+        happens(ui.fakes.history, "request", "Another one");
+        emit ui.fakes.history.changed();
+        QCOMPARE(ui.inSettings("chosenRequest")->property("text").toString(), QString("Request 19"));
+        Ui::click(back);
+        QTRY_VERIFY(list->isVisible());
+        QTest::qWait(100);
+        QCOMPARE(list->property("currentIndex").toInt(), 21);
+        QVERIFY(isInSight(list->property("currentItem").value<QQuickItem *>(), list));
+
+        // A request that is read stays there in any size, and so does the list.
+        QTest::keyClick(window, Qt::Key_Return);
+        window->resize(1270, 700);
+        QTest::qWait(250);
+        QVERIFY(list->isVisible() && deeds->hasActiveFocus());
+        window->resize(500, 700);
+        QTest::qWait(250);
+        QVERIFY(!list->isVisible() && deeds->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        window->resize(1270, 700);
+        QTest::qWait(250);
+        window->resize(420, 360);
+        QTest::qWait(250);
+        QVERIFY(list->hasActiveFocus() && !deeds->isVisible());
+        QCOMPARE(list->property("currentIndex").toInt(), 21);
+        QVERIFY(isInSight(list->property("currentItem").value<QQuickItem *>(), list));
+    }
+
+    void whatHappensLeavesHistoryInItsPlace() {
+        Ui ui;
+        FakeHistory &history = ui.fakes.history;
+        fillWith(history, 70); // 210 entries, of which 200 are shown.
+        QQuickItem *page = goTo(ui, 3, QSize(1270, 700));
+        QVERIFY(page);
+        QQuickWindow *window = ui.settingsWindow();
+        QQuickItem *list = ui.inSettings("historyList"), *deeds = ui.inSettings("deeds");
+        // Of the oldest only the two that came after its request are left.
+        QCOMPARE(list->property("count").toInt(), 67);
+        list->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_End);
+        QTest::qWait(100);
+        QCOMPARE(ui.inSettings("chosenRequest")->property("text").toString(), QString("The rest of an earlier request"));
+        QCOMPARE(deeds->property("count").toInt(), 2);
+        QVERIFY(isInSight(list->property("currentItem").value<QQuickItem *>(), list));
+
+        // Only what is in sight is made, and a bit more.
+        int made = 0;
+        walk(list, [&](const QQuickItem *one) { made += one->objectName() == "request"; });
+        QVERIFY2(made > 5 && made < 30, qPrintable(QString::number(made)));
+
+        for (int i = 0; i < 30; ++i)
+            QTest::keyClick(window, Qt::Key_Up);
+        QTest::qWait(100);
+        const QString chosen = ui.inSettings("chosenRequest")->property("text").toString();
+        QPointer<QQuickItem> line(list->property("currentItem").value<QQuickItem *>());
+        const double where = line->mapToItem(list, QPointF()).y();
+        // One at a time, as when a task goes on while somebody reads.
+        happens(history, "request", "Write to the printer");
+        emit history.changed();
+        for (int i = 0; i < 12; ++i) {
+            happens(history, "step", QString("Press %1").arg(i), "Mail");
+            emit history.changed();
+            QTest::qWait(20);
+            QCOMPARE(ui.inSettings("chosenRequest")->property("text").toString(), chosen);
+            QVERIFY(line && line == list->property("currentItem").value<QQuickItem *>());
+            QCOMPARE(line->mapToItem(list, QPointF()).y(), where);
+        }
+        QVERIFY(list->hasActiveFocus());
+
+        // The one that is read grows at its end, and stays where it is.
+        QTest::keyClick(window, Qt::Key_Home);
+        QCOMPARE(ui.inSettings("chosenRequest")->property("text").toString(), QString("Write to the printer"));
+        QCOMPARE(deeds->property("count").toInt(), 12);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::qWait(50);
+        const double read = deeds->property("contentY").toReal();
+        happens(history, "problem", "The printer doesn't answer");
+        emit history.changed();
+        QTest::qWait(50);
+        QCOMPARE(deeds->property("count").toInt(), 13);
+        QVERIFY(qAbs(deeds->property("contentY").toReal() - read) < 1);
+        QVERIFY(texts(list).contains("The printer doesn't answer"));
+
+        // What is chosen may be the one that loses its request, and then goes.
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::keyClick(window, Qt::Key_End);
+        for (int i = 0; i < 4; ++i) {
+            happens(history, "step", QString("Press %1").arg(20 + i), "Mail");
+            emit history.changed();
+            QCOMPARE(list->property("currentIndex").toInt(), list->property("count").toInt() - 1);
+        }
+        // Emptied elsewhere it is simply empty.
+        history.clear();
+        QVERIFY(!list->isVisible() && !deeds->isVisible() && ui.inSettings("noHistory")->isVisible());
+        happens(history, "request", "Once more");
+        emit history.changed();
+        QVERIFY(list->isVisible() && !ui.inSettings("noHistory")->isVisible());
+        QCOMPARE(ui.inSettings("chosenRequest")->property("text").toString(), QString("Once more"));
+    }
+
+    void clearingHistoryTakesAnAnswer() {
+        Ui ui;
+        ui.fakes.history.fill();
+        ui.fakes.learned.learn("the notes", "org.example.Notes.desktop");
+        ui.fakes.debugLog.path = "~/debug/omargo-debug-1.log";
+        QQuickItem *page = goTo(ui, 3, QSize(1270, 700));
+        QVERIFY(page);
+        QQuickWindow *window = ui.settingsWindow();
+        QTest::mouseDClick(window, Qt::LeftButton, {}, Ui::middle(ui.inSettings("clearHistory")));
+        QTRY_COMPARE(Ui::focus(window), QString("keepHistory"));
+        QVERIFY(ui.inSettings("clearQuestion")->isVisible());
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(Ui::focus(window), QString("clearHistory"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(Ui::focus(window), QString("keepHistory"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(window->isVisible() && !ui.inSettings("clearQuestion")->isVisible());
+        QCOMPARE(Ui::focus(window), QString("clearHistory"));
+        QCOMPARE(ui.fakes.history.entries.size(), 10);
+
+        const auto notice = [&] { return ui.inSettings("noHistory")->isVisible() ? ui.inSettings("noHistory")->property("text").toString() : QString(); };
+        QCOMPARE(notice(), QString());
+        ui.settings.setKeepLog(false);
+        QVERIFY(notice().contains("nothing new comes here"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(ui.fakes.history.entries.isEmpty());
+        QVERIFY(ui.fakes.learned.any() && !ui.fakes.debugLog.path.isEmpty());
+        QVERIFY(notice().contains("The history is off"));
+        ui.settings.setKeepLog(true);
+        QVERIFY(notice().startsWith("Nothing yet"));
+    }
+    // ---- up to here ----
+    // — The window with the steps of a task —
+
+private:
+    static QQuickWindow *sidebar() { return Ui::windows("sidebar").value(0); }
+    static QQuickItem *inSidebar(const QString &name) { return sidebar() ? item(sidebar()->contentItem(), name) : nullptr; }
+    static bool sidebarShows(const QString &name) { return inSidebar(name) && inSidebar(name)->isVisible(); }
+    static QString sidebarText(const QString &name) { return inSidebar(name) ? inSidebar(name)->property("text").toString() : QString("nothing called " + name); }
+    // As the strip has it opened, or Settings with made-up steps.
+    static bool openSidebar(Ui &ui, bool sample = false) {
+        QMetaObject::invokeMethod(ui.engine.rootObjects().first(), "openSidebar", Q_ARG(bool, sample));
+        const bool there = sidebar() && QTest::qWaitForWindowExposed(sidebar()) && QTest::qWaitForWindowActive(sidebar());
+        QTest::qWait(30);
+        return there;
+    }
+    // The panel comes up for a task and has the keyboard, until somebody goes here.
+    static bool goToSidebar() {
+        sidebar()->requestActivate();
+        const bool there = QTest::qWaitForWindowActive(sidebar());
+        QTest::qWait(30);
+        return there;
+    }
+    static void someSteps(Ui &ui) {
+        Progress &done = ui.assistant.progress;
+        done.add("step", "Open Mail");
+        done.add("step", "Click “New message”", "Mail");
+        done.add("confirmed", "Send this message?", "Mail");
+        done.add("declined", "Delete 14 files?", "Files");
+        done.add("unanswered", "Pay this?", "browser");
+        done.add("refused", "Omargo stays out of this window");
+        done.add("stopped", "You used the mouse or keyboard");
+        ui.set("request", "Mail the printer that the posters can be collected on Friday, and ask whether they can hold them until Monday");
+        ui.set("step", "Type text");
+        ui.set("stepCount", 4);
+        ui.set("confirmation", QVariantMap{{"title", "Send this message?"}, {"detail", "To print@example.org"}, {"kind", "send"}, {"seconds", 30}});
+        ui.set("problem", QVariantMap{{"message", "Ollama isn't running."}, {"action", "settings"}});
+        ui.set("answer", "The posters are **ready** on Friday:\n\n- the shop is open until six\n- they hold them until Monday");
+    }
+
+private slots:
+    void theSidebarShowsTheTask() {
+        Ui ui;
+        QVERIFY(openSidebar(ui));
+        QCOMPARE(sidebar()->title(), QString("Omargo task"));
+        QCOMPARE(sidebar()->width(), 380);
+        sidebar()->resize(380, 1000);
+        QVERIFY(sidebarShows("nothing") && !sidebarShows("steps") && !sidebarShows("foot"));
+        QCOMPARE(sidebarText("heading"), QString("Task"));
+
+        someSteps(ui);
+        ui.assistant.expect({"Press Enter", "Wait a moment", "Click"});
+        ui.assistant.become("acting");
+        QTRY_VERIFY(sidebarShows("steps") && !sidebarShows("nothing"));
+        // What was asked is only there for who wants that.
+        QCOMPARE(sidebarText("heading"), QString("Task"));
+        ui.settings.setShowsRequest(true);
+        QCOMPARE(sidebarText("heading"), ui.assistant.request);
+        QCOMPARE(sidebarText("ai"), QString("Ollama · Seer 8B"));
+        ui.settings.setShowsModel(false);
+        QVERIFY(!sidebarShows("ai"));
+
+        // A check mark only for what was done.
+        const QList<std::pair<QString, QString>> expected{{"check", "Open Mail"}, {"check", "Click “New message”"}, {"person", "You said yes to: Send this message?"},
+            {"close", "You said no to: Delete 14 files?"}, {"question", "Not answered: Pay this?"}, {"shield", "Omargo stays out of this window"}, {"pause", "You used the mouse or keyboard"}};
+        for (int i = 0; i < expected.size(); ++i) {
+            QTRY_VERIFY(inSidebar(QString("step-%1").arg(i)));
+            const QQuickItem *step = inSidebar(QString("step-%1").arg(i));
+            QCOMPARE(step->property("sign").toString(), expected[i].first);
+            QCOMPARE(step->property("text").toString(), expected[i].second);
+        }
+        QVERIFY(inSidebar("step-1")->property("about").toString().startsWith("Mail · "));
+        // What was asked isn't told by the way it ended either.
+        ui.settings.setShowsRequest(false);
+        ui.assistant.progress.add("stopped", ui.assistant.request);
+        QTRY_VERIFY(inSidebar("step-7"));
+        QCOMPARE(sidebarText("step-7"), QString("Stopped"));
+
+        QCOMPARE(sidebarText("now"), QString("Type text"));
+        QCOMPARE(sidebarText("next-0"), QString("Press Enter"));
+        QCOMPARE(sidebarText("next-1"), QString("Wait a moment"));
+        QVERIFY(!inSidebar("next-2"));
+        ui.settings.setShowsNext(false);
+        QTRY_VERIFY(!inSidebar("next-0"));
+
+        ui.assistant.become("thinking");
+        QCOMPARE(sidebarText("now"), QString("Looking at the screen…"));
+        ui.set("slow", true);
+        QCOMPARE(sidebarText("now"), QString("Still looking at the screen…"));
+        // All of the task, when the AI said what its parts are.
+        ui.settings.setShowsNext(true);
+        ui.assistant.follow({"Open the mail", "Write it", "Add the report", "Ask before sending"}, 1);
+        QCOMPARE(sidebarText("now"), QString("Write it"));
+        QCOMPARE(inSidebar("now")->property("about").toString(), QString("Still looking at the screen…"));
+        QTRY_VERIFY(inSidebar("next-1"));
+        QCOMPARE(sidebarText("next-0"), QString("Add the report"));
+        QCOMPARE(sidebarText("next-1"), QString("Ask before sending"));
+        ui.assistant.follow({}, 0);
+        ui.assistant.become("confirming");
+        QCOMPARE(sidebarText("now"), QString("Needs your answer"));
+        QCOMPARE(inSidebar("now")->property("about").toString(), QString("Send this message?"));
+        // The one real question is in the panel.
+        for (const char *button : {"yes", "no"})
+            QVERIFY(!inSidebar(button));
+        ui.assistant.become("paused");
+        QCOMPARE(sidebarText("now"), QString("You used the mouse or keyboard"));
+        ui.assistant.toldToWait = true;
+        ui.assistant.become("paused");
+        QCOMPARE(sidebarText("now"), QString("Waiting for you"));
+        ui.assistant.become("done");
+        QTRY_VERIFY(sidebarShows("answerView"));
+        QVERIFY(!sidebarShows("now") && !sidebarShows("pause") && !sidebarShows("stop"));
+        ui.assistant.become("problem");
+        QCOMPARE(sidebarText("now"), QString("Ollama isn't running."));
+        ui.assistant.progress.clear();
+        ui.assistant.become("hidden");
+        QTRY_VERIFY(sidebarShows("nothing") && !sidebarShows("foot"));
+        QCOMPARE(ui.taken(), QStringList());
+    }
+
+    // The strip under the bar is over everything, so no label may be behind it.
+    void labelsKeepClearOfTheStrip() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left");
+        const QString words = "Press this one and wait until it is done";
+        const QVariantList marks{mark("circle", QRect(10, 60, 90, 30), words, 1), mark("box", QRect(700, 130, 90, 30), words, 2), mark("arrow", QRect(300, 150, 60, 30), words, 3),
+                                 mark("arrow", QRect(1850, 240, 60, 30), words, 4), mark("note", QRect(1100, 20, 0, 0), words), mark("box", QRect(960, 1040, 90, 30), words, 5)};
+        const auto plates = [&] {
+            QList<QRectF> found;
+            walk(left->contentItem(), [&](QQuickItem *one) {
+                if (one->objectName() == "plate" && one->parentItem()->opacity() > 0)
+                    found << QRectF(one->position(), one->size());
+            });
+            return found;
+        };
+        ui.set("marks", marks);
+        QTRY_COMPARE(plates().size(), marks.size());
+        const QList<QRectF> before = plates();
+        // The one below it leaves the most room, and the note is where it was put.
+        QCOMPARE(before[4].topLeft(), QPointF(1100, 20));
+
+        ui.assistant.setDocked(true);
+        QVERIFY(ui.open("listening"));
+        const int strip = ui.panel()->property("taken").toInt();
+        QVERIFY2(strip > 40 && strip < 400, qPrintable(QString::number(strip)));
+        QTRY_VERIFY(plates()[4].top() >= strip);
+        const QList<QRectF> after = plates();
+        for (int i = 0; i < after.size(); ++i) {
+            QVERIFY2(after[i].top() >= strip && after[i].bottom() <= 1080, qPrintable(QString("label %1").arg(i + 1)));
+            for (int j = 0; j < i; ++j)
+                QVERIFY2(!after[i].intersects(after[j]), qPrintable(QString("labels %1 and %2").arg(i + 1).arg(j + 1)));
+        }
+        // What wasn't in the way stays where it was, and all of them once it goes.
+        QCOMPARE(after[5], before[5]);
+        ui.assistant.hide();
+        QTRY_COMPARE(ui.panel()->property("taken").toInt(), 0);
+        QTest::qWait(50);
+        QCOMPARE(plates(), after);
+        // On another monitor there is nothing to stay clear of.
+        QCOMPARE(ui.overlay("right")->property("taken").toInt(), 0);
+        // The small panel gives way itself.
+        ui.assistant.setDocked(false);
+        QVERIFY(ui.open("listening"));
+        QCOMPARE(ui.panel()->property("taken").toInt(), 0);
+    }
+
+    void marksAreSeenOnEveryBackground() {
+        const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES");
+        for (const bool light : {false, true}) {
+            Ui ui;
+            QVERIFY(QDir(ui.home.path()).mkpath("theme"));
+            QVERIFY(write(ui.home.filePath("theme/colors.toml"), light ? "accent = \"#1e66f5\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\n" : "accent = \"#7aa2f7\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\n"));
+            QMetaObject::invokeMethod(&ui.theme, "reload");
+            QTRY_COMPARE(ui.theme.accent(), QColor(light ? "#1e66f5" : "#7aa2f7"));
+            QVariantMap red = mark("box", QRect(120, 330, 90, 30), "Not this one", 5), plain = mark("circle", QRect(100, 60, 60, 24), "The clock"), numbered = mark("box", QRect(800, 180, 120, 30), "", 6);
+            red["color"] = "red";
+            ui.set("marks", QVariantList{plain, mark("box", QRect(420, 120, 120, 30), "First press this one, and wait until it is done", 1), mark("arrow", QRect(700, 330, 80, 30), "Then this", 2),
+                                         mark("circle", QRect(420, 320, 90, 30), "And here", 3), mark("note", QRect(560, 40, 0, 0), "Only a note", 4), red, numbered});
+            ui.set("pointer", QPointF(300, 220));
+            ui.set("pointerVisible", true);
+            QTest::qWait(500);
+            QImage marks = ui.overlay("left")->grabWindow().copy(0, 0, 960, 440);
+            for (const QColor &ground : {QColor("#101014"), QColor("#fafafa"), QColor("#7f8791")}) {
+                QImage picture(marks.size(), QImage::Format_RGB32);
+                picture.fill(ground);
+                QPainter(&picture).drawImage(0, 0, marks);
+                // A line through the left side of each ring.
+                for (const QPoint &at : {QPoint(80, 72), QPoint(405, 135), QPoint(105, 345)}) {
+                    double most = 0;
+                    for (int x = 0; x < 30; ++x)
+                        most = std::max(most, contrast(picture.pixelColor(at.x() + x, at.y()), ground));
+                    QVERIFY2(most >= 2, qPrintable(QString("%1 on %2 at %3").arg(light ? "light" : "dark", ground.name()).arg(at.x()) + QString(": %1").arg(most)));
+                }
+                if (!path.isEmpty())
+                    picture.save(QString("%1/marks-%2-on-%3.png").arg(path, light ? "light" : "dark", ground.name().mid(1)));
+            }
+        }
+    }
+
+    void theSidebarFitsWhereItIsPut_data() {
+        QTest::addColumn<bool>("light");
+        QTest::addColumn<bool>("mirrored");
+        QTest::newRow("dark") << false << false;
+        QTest::newRow("light") << true << false;
+        QTest::newRow("dark, right to left") << false << true;
+        QTest::newRow("light, right to left") << true << true;
+    }
+    void theSidebarFitsWhereItIsPut() {
+        QFETCH(bool, light);
+        QFETCH(bool, mirrored);
+        // What the user asked and the name of a model may be cut short; the rest may not.
+        const QStringList cut{"heading", "ai"};
+        Longer longer;
+        if (mirrored)
+            QCoreApplication::installTranslator(&longer);
+        QGuiApplication::setLayoutDirection(mirrored ? Qt::RightToLeft : Qt::LeftToRight);
+        const auto back = qScopeGuard([&] {
+            QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+            QCoreApplication::removeTranslator(&longer);
+        });
+        QStringList wrong;
+        {
+            Ui ui;
+            QVERIFY(QDir(ui.home.path()).mkpath("theme"));
+            QVERIFY(write(ui.home.filePath("theme/colors.toml"), light ? "accent = \"#1e66f5\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\ngreen = \"#40a02b\"\nyellow = \"#df8e1d\"\n"
+                                                                       : "accent = \"#7aa2f7\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\n"));
+            QMetaObject::invokeMethod(&ui.theme, "reload");
+            QTRY_COMPARE(ui.theme.accent(), QColor(light ? "#1e66f5" : "#7aa2f7"));
+            ui.settings.setShowsRequest(true);
+            someSteps(ui);
+            ui.assistant.expect({"Press Enter", "Click “Send”"});
+            QVERIFY(openSidebar(ui));
+            const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES");
+            for (const QSize size : {QSize(320, 660), QSize(380, 660), QSize(440, 660), QSize(900, 660), QSize(320, 300), QSize(380, 300), QSize(900, 300)}) {
+                sidebar()->resize(size);
+                for (const QString state : {"hidden", "thinking", "acting", "confirming", "paused", "done", "problem"}) {
+                    ui.assistant.become(state);
+                    QTest::qWait(40);
+                    const QString where = QString("%1 at %2x%3: ").arg(state).arg(size.width()).arg(size.height());
+                    walk(sidebar()->contentItem(), [&](QQuickItem *one) {
+                        const QRectF at = one->mapRectToScene(QRectF(0, 0, one->width(), one->height()));
+                        const bool text = one->inherits("QQuickText"), button = one->inherits("QQuickAbstractButton");
+                        if (text && !cut.contains(one->objectName()) && (one->property("truncated").toBool() || one->property("contentWidth").toReal() > one->width() + 1))
+                            wrong << where + "cut off: " + one->property("text").toString();
+                        if ((text || button) && (at.left() < 0 || at.right() > size.width() + 1))
+                            wrong << where + "beside the window: " + one->property("text").toString();
+                        // The list scrolls; the rest has to be there.
+                        if (button && (at.top() < 0 || at.bottom() > size.height() + 1))
+                            wrong << where + "below the window: " + one->property("text").toString();
+                    });
+                    if (inSidebar("steps")->isVisible() && inSidebar("steps")->height() < 60)
+                        wrong << where + QString("only %1 for the steps").arg(inSidebar("steps")->height());
+                    if (!path.isEmpty())
+                        sidebar()->grabWindow().save(QString("%1/sidebar-%2x%3-%4%5-%6.png").arg(path).arg(size.width()).arg(size.height()).arg(light ? "light" : "dark", mirrored ? "-rtl" : "", state));
+                }
+            }
+        }
+        QVERIFY2(wrong.isEmpty(), qPrintable(wrong.join('\n')));
+    }
+
+    // The last step says so already. Only when there is more to say it is said below it too.
+    void beingStoppedIsSaidOnce() {
+        Ui ui;
+        QVERIFY(openSidebar(ui));
+        ui.assistant.progress.add("step", "Open Mail");
+        ui.assistant.become("acting");
+        ui.assistant.progress.add("stopped", ui.assistant.request);
+        ui.set("answer", "Stopped.");
+        ui.assistant.become("done");
+        QTRY_COMPARE(sidebarText("step-1"), QString("Stopped"));
+        QTRY_VERIFY(sidebarShows("step-1") && !sidebarShows("answerView"));
+        ui.set("answer", "Stopped.\n\nWhat you said meanwhile was lost.");
+        QTRY_VERIFY(sidebarShows("answerView"));
+        // An answer of the same word, to somebody who had something else stopped.
+        ui.assistant.progress.add("step", "Press Pause");
+        ui.set("answer", "Stopped.");
+        QTRY_VERIFY(sidebarShows("answerView"));
+    }
+
+    // What the user saw happen looks the same when they look it up.
+    void whatHappenedHasOneSign() {
+        const QList<std::pair<const char *, const char *>> kinds{{"step", "check"}, {"confirmed", "person"}, {"declined", "close"}, {"unanswered", "question"},
+                                                                 {"refused", "shield"}, {"problem", "warning"}, {"stopped", "pause"}};
+        Ui ui;
+        happens(ui.fakes.history, "request", "Tidy up");
+        for (const auto &[kind, sign] : kinds) {
+            happens(ui.fakes.history, kind, "This and that");
+            ui.assistant.progress.add(kind, "This and that");
+        }
+        happens(ui.fakes.history, "stopped", "Tidy up");
+        ui.set("request", "Tidy up");
+        ui.assistant.progress.add("stopped", "Tidy up");
+        QVERIFY(openSidebar(ui));
+        sidebar()->resize(380, 1000);
+        ui.assistant.become("acting");
+        ui.assistant.expect({"Press Enter"});
+        QStringList here, there, expected;
+        for (const auto &[kind, sign] : kinds)
+            expected << sign;
+        expected << "stop";
+        QTRY_VERIFY(inSidebar(QString("step-%1").arg(expected.size() - 1)) && inSidebar("next-0"));
+        for (int i = 0; i < expected.size(); ++i)
+            here << inSidebar(QString("step-%1").arg(i))->property("sign").toString();
+        QCOMPARE(here, expected);
+        // Nor does something that is still to come look like something that happened.
+        QVERIFY(!expected.contains(inSidebar("next-0")->property("sign").toString()));
+
+        QVERIFY(goTo(ui, 3, QSize(1270, 1000)));
+        walk(ui.inSettings("deeds"), [&](QQuickItem *one) {
+            if (one->property("kind").isValid() && one->property("sign").isValid())
+                there << one->property("sign").toString();
+        });
+        QCOMPARE(there, expected);
+    }
+
+    void theSidebarFollowsTheNewest() {
+        Ui ui;
+        for (int i = 0; i < Progress::most; ++i)
+            ui.assistant.progress.add("step", QString("Click “Button %1” in a list that is long enough to need more than one line").arg(i), "Mail");
+        ui.set("step", "Type text");
+        ui.set("stepCount", 100);
+        QVERIFY(openSidebar(ui));
+        ui.assistant.become("acting");
+        QQuickItem *list = inSidebar("steps");
+        const auto atEnd = [&] {
+            const QQuickItem *now = inSidebar("now");
+            return now && now->isVisible() && now->mapToItem(list, QPointF(0, now->height())).y() <= list->height() + 1 && now->mapToItem(list, QPointF()).y() > 0;
+        };
+        QTRY_VERIFY(atEnd());
+        ui.assistant.progress.add("step", "One more");
+        QTest::qWait(60);
+        QTRY_VERIFY(atEnd());
+        sidebar()->resize(320, 300);
+        QTest::qWait(60);
+        QTRY_VERIFY(atEnd());
+        // Only a few of them are there to be drawn.
+        QVERIFY(list->property("contentItem").value<QQuickItem *>()->childItems().size() < 40);
+
+        // Whoever reads back is left alone.
+        QVERIFY(goToSidebar());
+        list->forceActiveFocus();
+        QTest::keyClick(sidebar(), Qt::Key_PageUp);
+        QTest::keyClick(sidebar(), Qt::Key_PageUp);
+        QVERIFY(!atEnd());
+        const auto reading = [&] { return inSidebar("step-99") ? inSidebar("step-99")->mapToItem(list, QPointF()).y() : -1; };
+        const qreal before = reading();
+        QVERIFY(before > 0);
+        // The oldest goes for it, so that is one up.
+        ui.assistant.progress.add("step", "And another");
+        QTest::qWait(60);
+        QVERIFY(!atEnd());
+        QVERIFY(inSidebar("step-98"));
+        QCOMPARE(inSidebar("step-98")->mapToItem(list, QPointF()).y(), before);
+        QTest::keyClick(sidebar(), Qt::Key_End);
+        QTRY_VERIFY(atEnd());
+        ui.assistant.progress.add("step", "The last");
+        QTest::qWait(60);
+        QTRY_VERIFY(atEnd());
+    }
+
+    void theButtonsOfTheSidebar() {
+        Ui ui;
+        someSteps(ui);
+        QVERIFY(openSidebar(ui));
+        ui.assistant.become("acting");
+        QTRY_VERIFY(sidebarShows("pause"));
+        QCOMPARE(sidebarText("pause"), QString("Pause"));
+        QTest::qWait(50);
+        // The press is what counts: with the keyboard in the panel the compositor ends it
+        // before the button is let go. It is taking over as well, so by then it says
+        // "Continue" already. That isn't what was pressed.
+        const QPoint at = Ui::middle(inSidebar("pause"));
+        QTest::mousePress(sidebar(), Qt::LeftButton, {}, at);
+        QCOMPARE(ui.taken(), QStringList{"pause"});
+        ui.assistant.become("paused");
+        QCOMPARE(sidebarText("pause"), QString("Go on"));
+        QCOMPARE(inSidebar("pause")->property("sign").toString(), QString("play"));
+        QTest::mouseRelease(sidebar(), Qt::LeftButton, {}, at);
+        QVERIFY(!ui.taken().contains("resume"));
+        // The compositor may even tell it before the press gets here.
+        ui.assistant.become("acting");
+        ui.assistant.become("paused");
+        QTest::mouseClick(sidebar(), Qt::LeftButton, {}, at);
+        QCOMPARE(ui.taken(), QStringList{"pause"});
+        QTest::qWait(350);
+        Ui::click(inSidebar("pause"));
+        QCOMPARE(ui.taken(), QStringList{"resume"});
+        const QPoint there = Ui::middle(inSidebar("stop"));
+        QTest::mousePress(sidebar(), Qt::LeftButton, {}, there);
+        QCOMPARE(ui.taken(), QStringList{"stop"});
+        // And it is over then: another one would also end what Omargo looks out for.
+        ui.assistant.become("done");
+        QTest::mouseRelease(sidebar(), Qt::LeftButton, {}, there);
+        QCOMPARE(ui.taken(), QStringList());
+        QVERIFY(!sidebarShows("review"));
+        // The same button as the one on the strip.
+        QCOMPARE(inSidebar("stop")->property("ink"), onStrip(ui, "stop")->property("ink"));
+
+        // It answers nothing itself: the question is in the panel, with "No" first.
+        QVERIFY(ui.open("confirming"));
+        QTRY_VERIFY(ui.find("no")->hasActiveFocus());
+        QTest::keyClick(ui.panel(), Qt::Key_Tab);
+        QVERIFY(ui.find("yes")->hasActiveFocus());
+        QTRY_VERIFY(sidebarShows("review"));
+        QVERIFY(!inSidebar("pause")->isEnabled() && !inSidebar("instruction")->isEnabled());
+        Ui::click(inSidebar("review"));
+        QCOMPARE(ui.taken(), QStringList{"show"});
+        QTRY_COMPARE(Ui::focus(ui.panel()), QString("no"));
+        ui.assistant.hide();
+    }
+
+    void anInstructionFromTheSidebar() {
+        Ui ui;
+        QVERIFY(openSidebar(ui));
+        ui.assistant.become("thinking");
+        QTRY_VERIFY(sidebarShows("instruction"));
+        QVERIFY(!inSidebar("send")->isEnabled());
+        // Nothing has the keyboard, so what Omargo types can't press a button here.
+        QVERIFY(goToSidebar());
+        QCOMPARE(sidebar()->activeFocusItem(), sidebar()->contentItem());
+        QTest::keyClick(sidebar(), Qt::Key_Return);
+        QTest::keyClick(sidebar(), Qt::Key_Space);
+        QTest::keyClick(sidebar(), Qt::Key_Escape);
+        QCOMPARE(ui.taken(), QStringList());
+        QVERIFY(sidebar()->isVisible());
+
+        // The task waits for who writes, and a letter that was on its way to the app
+        // isn't theirs.
+        Ui::click(inSidebar("instruction"));
+        QCOMPARE(ui.taken(), QStringList{"pause"});
+        ui.assistant.become("paused");
+        QVERIFY(goToSidebar());
+        Ui::type(sidebar(), "stray");
+        QCOMPARE(sidebarText("instruction"), QString());
+        QTest::qWait(150);
+        Ui::type(sidebar(), "and hurry");
+        sidebar()->resize(320, 300);
+        QTest::qWait(60);
+        sidebar()->resize(900, 700);
+        QTest::qWait(60);
+        QCOMPARE(sidebarText("instruction"), QString("and hurry"));
+        QVERIFY(inSidebar("instruction")->hasActiveFocus());
+
+        // Told to go on in another way: the draft stays, without the keyboard.
+        ui.assistant.become("acting");
+        QVERIFY(goToSidebar());
+        QVERIFY(!inSidebar("instruction")->hasActiveFocus());
+        Ui::type(sidebar(), "typed by Omargo");
+        QCOMPARE(sidebarText("instruction"), QString("and hurry"));
+        ui.assistant.become("confirming");
+        ui.assistant.become("paused");
+        QVERIFY(goToSidebar());
+        ui.taken();
+        Ui::click(inSidebar("instruction"));
+        QTest::keyClick(sidebar(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList{"ask and hurry"});
+        QCOMPARE(sidebarText("instruction"), QString());
+        QVERIFY(!inSidebar("instruction")->hasActiveFocus());
+        QTest::keyClick(sidebar(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList());
+    }
+
+    void theSidebarByKeyboard() {
+        Ui ui;
+        someSteps(ui);
+        QVERIFY(openSidebar(ui));
+        ui.assistant.become("paused");
+        sidebar()->resize(380, 300);
+        QVERIFY(goToSidebar());
+        QTRY_VERIFY(sidebarShows("pause"));
+        QStringList reached;
+        for (int i = 0; i < 6; ++i) {
+            QTest::keyClick(sidebar(), Qt::Key_Tab);
+            reached << Ui::focus(sidebar());
+        }
+        QCOMPARE(reached, QStringList({"close", "steps", "pause", "stop", "instruction", "close"}));
+        QTest::keyClick(sidebar(), Qt::Key_Backtab);
+        QCOMPARE(Ui::focus(sidebar()), QString("instruction"));
+        QTest::keyClick(sidebar(), Qt::Key_Escape);
+        QCOMPARE(Ui::focus(sidebar()), QString());
+        QTest::qWait(350);
+        inSidebar("pause")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(sidebar(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList{"resume"});
+        ui.assistant.become("acting");
+        for (const char *button : {"pause", "stop"}) {
+            inSidebar(button)->forceActiveFocus(Qt::TabFocusReason);
+            QTest::keyClick(sidebar(), Qt::Key_Return);
+            QCOMPARE(ui.taken().value(0), QString(button));
+        }
+        ui.assistant.become("paused");
+        // Only the press: there is no window left to let go of the keys in.
+        QTest::keyPress(sidebar(), Qt::Key_W, Qt::ControlModifier);
+        QTRY_VERIFY(!sidebar());
+        // That is all that closing it does.
+        QCOMPARE(ui.taken(), QStringList());
+        QCOMPARE(ui.assistant.state, QString("paused"));
+    }
+
+    void thereIsOneSidebar() {
+        Ui ui;
+        QVERIFY(!sidebar());
+        QMetaObject::invokeMethod(ui.panel(), "sidebarWanted");
+        QTRY_VERIFY(sidebar() && sidebar()->isVisible());
+        const QPointer<QQuickWindow> first = sidebar();
+        QVERIFY(openSidebar(ui));
+        QCOMPARE(Ui::windows("sidebar").size(), 1);
+        QCOMPARE(sidebar(), first.data());
+        // Asked for once more, it keeps the size that the desktop gave it.
+        sidebar()->showMaximized();
+        QVERIFY(openSidebar(ui));
+        QCOMPARE(sidebar()->visibility(), QWindow::Maximized);
+        Ui::click(inSidebar("close"));
+        QTRY_VERIFY(!first && Ui::windows("sidebar").isEmpty());
+        QVERIFY(openSidebar(ui));
+        // Turned off, it goes, and it doesn't come any more.
+        ui.settings.setSidebar(false);
+        QTRY_VERIFY(!sidebar());
+        QMetaObject::invokeMethod(ui.panel(), "sidebarWanted");
+        QVERIFY(!sidebar());
+        ui.settings.setSidebar(true);
+        QVERIFY(!sidebar());
+        QCOMPARE(ui.taken(), QStringList());
+    }
+
+    void aLookAtTheSidebar() {
+        Ui ui;
+        QVERIFY(openSidebar(ui, true));
+        QVERIFY(sidebarShows("example") && sidebarShows("now") && sidebarShows("step-1") && sidebarShows("next-0"));
+        QCOMPARE(sidebarText("heading"), QString("Task"));
+        for (const char *button : {"pause", "stop"})
+            Ui::click(inSidebar(button));
+        Ui::click(inSidebar("instruction"));
+        QTest::qWait(150);
+        Ui::type(sidebar(), "abc");
+        QTest::keyClick(sidebar(), Qt::Key_Return);
+        QCOMPARE(ui.taken(), QStringList());
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+            sidebar()->grabWindow().save(path + "/sidebar-sample.png");
+        // Never over a task that is really going on, whose "Stop" has to work.
+        ui.set("step", "Click “Save”");
+        ui.assistant.become("acting");
+        QVERIFY(!sidebarShows("example"));
+        QCOMPARE(sidebarText("now"), QString("Click “Save”"));
+        QVERIFY(openSidebar(ui, true));
+        QVERIFY(!sidebarShows("example"));
+        Ui::click(inSidebar("stop"));
+        QVERIFY(ui.taken().contains("stop"));
+    }
+
+    // As at rest, it draws nothing by itself: no line that runs, and no clock.
+    void theSidebarCostsNothingAtRest() {
+        Ui ui;
+        someSteps(ui);
+        QVERIFY(openSidebar(ui));
+        ui.assistant.setAway(true);
+        ui.assistant.become("acting");
+        QTest::qWait(400);
+        QSignalSpy drawn(sidebar(), &QQuickWindow::frameSwapped);
+        QTest::qWait(500);
+        QCOMPARE(drawn.size(), 0);
+    }
+
+    // ---- The page with the AIs ----
+
+private:
+    static QVariantMap score(const char *name, int pointed, int chosen, int late, double seconds, int onCard = 78, int points = 6, int choices = 3) {
+        return {{"name", name}, {"pointed", pointed}, {"points", points}, {"chosen", chosen}, {"choices", choices}, {"missed", points + choices - pointed - chosen - late},
+                {"timedOut", late}, {"seconds", seconds}, {"onCard", onCard}};
+    }
+    static QVariantMap tuning(bool usual) {
+        return {{"direct", !usual}, {"canBeDirect", true}, {"context", usual ? 16384 : 8192}, {"compact", !usual}, {"normalized", !usual}, {"steady", false},
+                {"usual", usual}, {"suggested", !usual}, {"measured", true}};
+    }
+    static QVariantMap lessTuning() { return {{"compact", true}, {"normalized", false}, {"usual", false}, {"suggested", false}, {"measured", false}}; }
+    // Every one there is in the real list, so that the page has as much to find room for.
+    static void addTheRest(FakeProviders &providers) {
+        const QVariantMap server = providers.find("llamacpp"), company = providers.find("anthropic");
+        const auto add = [&](QVariantMap one, const QString &id, const QString &name, int at) {
+            one["id"] = id;
+            one["name"] = name;
+            one["preview"] = one["preview"].toBool() || id == "omarchy";
+            providers.list.insert(at, one);
+        };
+        add(server, "lmstudio", "LM Studio", 2);
+        add(server, "omarchy", "Omarchy", 3);
+        add(company, "openai", "OpenAI", 7);
+        add(company, "gemini", "Gemini", 9);
+        add(company, "mistral", "Mistral", 10);
+        emit providers.changed();
+    }
+
+    // What the page can look like.
+    struct CardScene {
+        QString name, ai;
+        std::function<void(Ui &)> set;
+        bool unfolded = false;
+        QString shows; // What has to be there, by its name.
+    };
+    static QList<CardScene> cardScenes() {
+        const auto change = [](const QString &ai, const QVariantMap &values) { return [ai, values](Ui &ui) { ui.providers.change(ai, values); }; };
+        return {
+            {"local", "ollama", {}, false, "test"},
+            {"tuning", "ollama", [](Ui &ui) {
+                 ui.providers.change("ollama", {{"tuning", tuning(false)}});
+                 ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8.4), score("usual", 0, 2, 3, 41)}, true, "");
+             }, true, "scores"},
+            {"comparing", "ollama", [](Ui &ui) {
+                 ui.providers.change("ollama", {{"tuning", tuning(true)}});
+                 ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8.4), score("suggested", 0, 0, 0, 0, -1, 0, 0)}, false, "");
+             }, true, "compare"},
+            {"missing", "llamacpp", change("llamacpp", {{"command", "llama-server -hf unsloth/Qwen3.5-4B-GGUF:UD-Q4_K_XL"}}), false, "copyCommand"},
+            {"elsewhere", "custom", change("custom", {{"address", "http://192.168.1.2:8000/v1"}, {"state", "ready"}, {"proof", "unsure"}, {"status", "This server doesn't say which models it has."},
+                                                      {"byName", true}, {"model", "some-vl"}, {"leavesPc", true},
+                                                      {"privacy", "Pictures of your screen leave this PC, and go to 192.168.1.2 on your own network."}}), true, "modelName"},
+            {"subscription", "chatgpt", {}, true, "signOut"},
+            {"tested", "chatgpt", [](Ui &ui) { emit ui.providers.tested("chatgpt", false, "The model answered in 4 seconds, but it missed the button. It would miss on your screen as well: pick another one."); }, false, "outcome"},
+            {"consent", "chatgpt", [](Ui &ui) { QMetaObject::invokeMethod(ui.inCard("chatgpt", "use"), "clicked"); }, false, "agree"},
+            // The longest one, for it gets something before the first request.
+            {"codex", "codex", [](Ui &ui) {
+                 ui.providers.change("codex", {{"state", "ready"}, {"proof", "found"}, {"command", ""}, {"hears", true}, {"model", "quick"}});
+                 QMetaObject::invokeMethod(ui.inCard("codex", "use"), "clicked");
+             }, false, "early"},
+            {"signin", "codex", {}, false, "command"},
+            {"key", "anthropic", {}, false, "key"},
+            {"many", "openrouter", change("openrouter", {{"hasKey", true}, {"proof", "saved"}}), true, "removeKey"},
+            {"limited", "mistral", change("mistral", {{"state", "ready"}, {"status", "Mistral gets too many requests with this key. Wait a moment."}, {"proof", "limited"}, {"hasKey", true}}), true, "proof"},
+            {"proven", "gemini", change("gemini", {{"state", "ready"}, {"status", "Ready."}, {"proof", "tested"}, {"testedOn", "2025-12-28"}, {"hasKey", true}}), false, "proof"},
+            // A server that can be asked less.
+            {"less", "lmstudio", change("lmstudio", {{"state", "ready"}, {"status", "Ready."}, {"proof", "failed"}, {"failedOn", "2025-12-28"}, {"tuning", lessTuning()}}), true, "tuning"},
+        };
+    }
+
+    // Everything it can look like at this size.
+    static void theAiPageFitsAt(const QSize &size, const QString &suffix, bool byTab) {
+        Ui ui;
+        addTheRest(ui.providers);
+        const QVariantList list = ui.providers.list;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        window->resize(size);
+        for (const CardScene &scene : cardScenes()) {
+            ui.providers.list = list;
+            emit ui.providers.changed();
+            // Back at the top, and nothing left of the one before.
+            for (const QString &ai : {QString("openai"), scene.ai})
+                QMetaObject::invokeMethod(ui.inSettings("header-" + ai), "clicked");
+            if (scene.set)
+                scene.set(ui);
+            ui.look(scene.ai, scene.unfolded);
+            QTest::qWait(100);
+            const QString name = QString("ai-%1x%2-%3%4").arg(size.width()).arg(size.height()).arg(scene.name, suffix);
+            picture(window, name);
+            QVERIFY2(ui.inCard(scene.ai, scene.shows) && ui.inCard(scene.ai, scene.shows)->isVisible(), qPrintable(name + " doesn't show " + scene.shows));
+            QCOMPARE(name + ": " + faults(window).join('\n'), name + ": ");
+            // Where the screen goes is always said, before the yes as what it is about.
+            const QString goes = ui.providers.find(scene.ai).value("privacy").toString();
+            int said = 0;
+            walk(ui.inSettings("card-" + scene.ai), [&](QQuickItem *one) { said += one->inherits("QQuickText") && one->property("text").toString() == goes; });
+            QCOMPARE(said, 1);
+            auto *page = ui.inSettings("page")->property("item").value<QQuickItem *>();
+            if (scene.name == "tuning") {
+                page->setProperty("contentY", std::max(0., page->property("contentHeight").toReal() - page->height()));
+                picture(window, name + "-end");
+            }
+
+            // Tab goes past everything there is to use, and each of them is in sight then.
+            if (!byTab)
+                continue;
+            QSet<QQuickItem *> wanted, reached;
+            walk(page, [&](QQuickItem *one) {
+                if (one->activeFocusOnTab() && one->isEnabled())
+                    wanted << one;
+            });
+            ui.inSettings("section-ai")->forceActiveFocus(Qt::TabFocusReason);
+            const auto *first = window->activeFocusItem();
+            do {
+                QQuickItem *here = window->activeFocusItem();
+                for (QQuickItem *up = here; up; up = up->parentItem())
+                    reached << up;
+                QTRY_VERIFY2(isInSight(here, ui.inSettings("page")), qPrintable(name + ": " + here->objectName() + " is out of sight"));
+                QTest::keyClick(window, Qt::Key_Tab);
+            } while (window->activeFocusItem() != first && reached.size() < 100);
+            QStringList missed;
+            for (const QQuickItem *one : wanted - reached)
+                missed << one->objectName() + " " + one->property("text").toString();
+            QCOMPARE(name + ": " + missed.join('\n'), name + ": ");
+        }
+    }
+
+private slots:
+    void theAiPageFits_data() {
+        QTest::addColumn<QSize>("size");
+        for (const QSize &size : {QSize(2560, 1440), QSize(1270, 1440), QSize(1024, 575), QSize(700, 900), QSize(500, 950), QSize(420, 360)})
+            QTest::newRow(qPrintable(QString("%1x%2").arg(size.width()).arg(size.height()))) << size;
+    }
+    void theAiPageFits() {
+        QFETCH(QSize, size);
+        theAiPageFitsAt(size, {}, true);
+    }
+
+    // In a language with long words, and from right to left.
+    void theAiPageFitsLongWords_data() { theAiPageFits_data(); }
+    void theAiPageFitsLongWords() {
+        QFETCH(QSize, size);
+        Longer longer;
+        QCoreApplication::installTranslator(&longer);
+        QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+        const auto usual = qScopeGuard([&] {
+            QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+            QCoreApplication::removeTranslator(&longer);
+        });
+        theAiPageFitsAt(size, "-long", false);
+    }
+
+    // Looking around chooses nothing, and asks nobody anything.
+    void lookingAtAnAiChoosesNothing() {
+        Ui ui("openrouter");
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        const auto shown = [&](const QString &ai) { return ui.inSettings("card-" + ai)->isVisible() && ui.inSettings("header-" + ai)->isVisible(); };
+        // It opens at the one in use.
+        QVERIFY(shown("openrouter") && ui.inSettings("choice-key")->property("checked").toBool());
+        QCOMPARE(ui.inSettings("current")->property("text").toString(), QString("OpenRouter needs your OK"));
+        QCOMPARE(ui.providers.calls, QStringList{"refresh"});
+        ui.providers.calls.clear();
+        Ui::reach(ui.inSettings("choice-local"));
+        QVERIFY(shown("ollama") && !shown("openrouter"));
+        Ui::reach(ui.inSettings("header-custom"));
+        QVERIFY(shown("custom") && !ui.inSettings("card-ollama")->isVisible());
+        // By the keys as well, and back to what was looked at last.
+        ui.inSettings("choice-local")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Right);
+        QVERIFY(shown("chatgpt") && ui.inSettings("choice-subscription")->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Left);
+        QVERIFY(shown("custom"));
+        // News of the list makes nothing again, so the keyboard stays.
+        ui.providers.change("ollama", {{"state", "missing"}});
+        QVERIFY(ui.inSettings("choice-local")->hasActiveFocus());
+        QCOMPARE(ui.standing("ollama"), QString("Not connected"));
+        QCOMPARE(ui.providers.calls, QStringList());
+        QCOMPARE(ui.settings.provider(), QString("openrouter"));
+
+        // Without any it says so, and shows the ones that cost nothing.
+        ui.settings.setProvider("");
+        QCOMPARE(ui.inSettings("current")->property("text").toString(), QString("No AI chosen yet"));
+        window->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("speaks"));
+        window->setProperty("section", 0);
+        QTRY_VERIFY(ui.inSettings("card-chatgpt"));
+        QVERIFY(ui.inSettings("choice-local")->property("checked").toBool());
+    }
+
+    // A few models are all in sight, and only a choice is a choice.
+    void aModelIsChosenInItsRow() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        const auto row = [&](const char *id) { return ui.inCard("ollama", QString("model-") + id); };
+        const auto about = [&](const char *id) { return row(id)->property("about").toString(); };
+        const auto chosen = [&](const char *id) { return row(id)->property("checked").toBool(); };
+        QVERIFY(row("seer:8b")->isVisible() && !ui.inCard("ollama", "model")->isVisible());
+        QVERIFY(chosen("seer:8b") && !chosen("seer:30b"));
+        QCOMPARE(about("seer:8b"), QString("In use · Installed · A good fit for this PC"));
+        QCOMPARE(about("seer:30b"), QString("Needs 20 GB of video memory; this PC has 12 GB"));
+        QCOMPARE(QAccessible::queryAccessibleInterface(row("seer:8b"))->text(QAccessible::Name), "Seer 8B, " + about("seer:8b"));
+        ui.providers.calls.clear();
+        Ui::reach(row("seer:8b"));
+        row("seer:8b")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Down);
+        QVERIFY(row("seer:30b")->hasActiveFocus());
+        QCOMPARE(ui.providers.calls, QStringList());
+        QTest::keyClick(window, Qt::Key_Space);
+        QCOMPARE(ui.providers.calls, QStringList{"setModel ollama seer:30b"});
+        QVERIFY(chosen("seer:30b") && !chosen("seer:8b"));
+        QCOMPARE(about("seer:8b"), QString("Installed · A good fit for this PC"));
+        // What is said to Omargo, or found out later, shows here too.
+        ui.providers.change("ollama", {{"model", "seer:8b"}, {"state", "missing"}});
+        QVERIFY(chosen("seer:8b") && !chosen("seer:30b"));
+        QCOMPARE(about("seer:8b"), QString("Chosen · Installed · A good fit for this PC"));
+        QVERIFY(row("seer:30b")->hasActiveFocus());
+
+        // More than fit in sight are in a list to search in.
+        const QVariantList few = ui.providers.find("chatgpt").value("models").toList(), many = ui.providers.find("openrouter").value("models").toList();
+        ui.look("chatgpt");
+        QVERIFY(ui.inCard("chatgpt", "model-large")->isVisible());
+        ui.providers.change("chatgpt", {{"models", many.mid(0, 6)}, {"model", "house/model-2"}});
+        QVERIFY(ui.inCard("chatgpt", "model-house/model-6")->isVisible() && !ui.inCard("chatgpt", "model")->isVisible());
+        ui.providers.change("chatgpt", {{"models", many.mid(0, 7)}});
+        QVERIFY(!ui.inCard("chatgpt", "model-house/model-6")->isVisible() && ui.inCard("chatgpt", "model")->isVisible());
+        QCOMPARE(ui.inCard("chatgpt", "model")->property("text").toString(), QString("Model 2"));
+        ui.providers.change("chatgpt", {{"models", few}, {"model", "small"}});
+        QVERIFY(ui.inCard("chatgpt", "model-small")->property("checked").toBool());
+    }
+
+    // Testing, right, wrong and once more: all of it in the same place.
+    void howATestWentHasItsPlace() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        const auto part = [&](const char *name) { return ui.inCard("ollama", name); };
+        const auto text = [&](const char *name) { return part(name)->property("text").toString(); };
+        QTest::qWait(250);
+        ui.providers.calls.clear();
+        const double below = part("performance")->mapToScene(QPointF()).y();
+        const auto stays = [&] {
+            QTest::qWait(250);
+            return qFuzzyCompare(part("performance")->mapToScene(QPointF()).y(), below);
+        };
+        QCOMPARE(text("test"), QString("Test model"));
+        QVERIFY(part("untested")->isVisible() && !part("outcome")->isVisible());
+        Ui::click(part("test"));
+        QCOMPARE(ui.providers.calls, QStringList{"test ollama"});
+        QVERIFY(!part("test")->isEnabled() && part("untested")->property("words").toString().contains("made-up picture"));
+        QVERIFY(stays());
+        emit ui.providers.tested("ollama", false, "It missed the button.");
+        QVERIFY(part("outcome")->isVisible() && !part("untested")->isVisible());
+        QCOMPARE(part("outcome")->property("sign").toString(), QString("warning"));
+        QCOMPARE(text("test"), QString("Test again"));
+        // It was, just now.
+        const auto known = [&] { return part("proof")->property("words").toString(); };
+        QCOMPARE(known(), QString("Model found"));
+        QVERIFY(stays());
+        Ui::click(part("test"));
+        ui.providers.testSays("ollama", true, "It works.");
+        QCOMPARE(part("outcome")->property("sign").toString(), QString("check"));
+        QCOMPARE(known(), "Tested on " + QLocale().toString(QDate::currentDate(), "d MMMM"));
+        QVERIFY(stays());
+        // It was about that model, also when another is chosen by voice.
+        ui.providers.change("ollama", {{"model", "seer:30b"}, {"proof", "found"}, {"testedOn", ""}});
+        QVERIFY(!part("outcome")->isVisible() && !known().contains("Tested on"));
+        QCOMPARE(text("test"), QString("Test model"));
+    }
+
+    // The program compares, and the page only shows it.
+    void aComparisonOutlivesThePage() {
+        Ui ui;
+        ui.providers.change("ollama", {{"tuning", tuning(true)}});
+        QVERIFY(ui.openSettings());
+        const auto part = [&](const char *name) { return ui.inCard("ollama", name); };
+        const auto text = [&](const char *name) { return part(name)->property("text").toString(); };
+        const auto away = [&] {
+            ui.settingsWindow()->setProperty("section", 1);
+            QTRY_VERIFY(ui.inSettings("speaks"));
+        };
+        const auto back = [&] {
+            ui.settingsWindow()->setProperty("section", 0);
+            QTRY_VERIFY(ui.inSettings("card-ollama"));
+            QTest::qWait(150);
+        };
+        ui.look("ollama", true);
+        Ui::reach(part("compare"));
+        away();
+        ui.providers.compareSays("ollama", {score("now", 2, 0, 0, 8, -1, 3, 0), score("suggested", 0, 0, 0, 0, -1, 0, 0)}, false, "");
+        back();
+        QVERIFY(part("compare")->isVisible());
+        QCOMPARE(text("compare"), QString("Cancel"));
+        QVERIFY(part("scores")->isVisible() && !part("verdict")->isVisible());
+        // Folded away it still says that it goes on.
+        QCOMPARE(text("performance"), QString("Performance & connection"));
+        QMetaObject::invokeMethod(part("performance"), "clicked");
+        QVERIFY(!part("tuning")->isVisible() && text("performance").contains("comparing"));
+
+        // Also after the whole window was gone.
+        ui.settingsWindow()->close();
+        QTRY_VERIFY(!ui.settingsWindow());
+        QVERIFY(ui.openSettings());
+        QTRY_COMPARE(text("compare"), QString("Cancel"));
+        ui.providers.compareSays("ollama", {score("now", 2, 3, 1, 12), score("suggested", 5, 3, 0, 8)}, true, "");
+        QCOMPARE(text("compare"), QString("Compare"));
+        QCOMPARE(text("verdict"), QString("“With the small-model settings” got more of these tasks right. “Use the measured settings” above sets it that way."));
+
+        // Beside each other where there is room, otherwise under each other, and still the same ones.
+        QList<QQuickItem *> setups;
+        walk(part("scores"), [&](QQuickItem *one) {
+            if (one->property("score").isValid())
+                setups << one;
+        });
+        QCOMPARE(setups.size(), 2);
+        const QPointer<QQuickItem> first = setups[0];
+        for (const int width : {2000, 1024, 500, 420, 1270}) {
+            ui.settingsWindow()->resize(width, 900);
+            QTest::qWait(250);
+            QVERIFY(first && first->isVisible() && setups[1]->isVisible());
+            QCOMPARE(setups[0]->y() == setups[1]->y(), width > 600);
+            QCOMPARE(setups[0]->x() == setups[1]->x(), width < 600);
+        }
+        // Right as often, the quicker one; and no word about which when it stopped halfway.
+        ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8), score("suggested", 5, 3, 0, 20)}, true, "");
+        QCOMPARE(text("verdict"), QString("Both got as many right, and “As it is set now” was quicker. You can leave it as it is."));
+        ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8), score("suggested", 5, 3, 0, 8.2)}, true, "");
+        QVERIFY(text("verdict").startsWith("Both did equally well"));
+        ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8), score("suggested", 1, 0, 0, 8, -1, 1, 0)}, true, "It stopped.");
+        QVERIFY(!part("verdict")->isVisible() && part("comparison")->isVisible());
+        QCOMPARE(text("comparison"), QString("It stopped."));
+    }
+
+    // Being ready to be used is one thing, and what is known of it another: only that is said.
+    void whatIsKnownIsWhatIsSaid() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        const auto known = [&](const char *ai) { return ui.inCard(ai, "proof")->property("words").toString(); };
+        const auto sign = [&](const char *ai) { return ui.inCard(ai, "proof")->property("sign").toString(); };
+        const auto shown = [&](const QString &text) {
+            int count = 0;
+            walk(ui.settingsWindow()->contentItem(), [&](QQuickItem *one) { count += one->isVisible() && one->inherits("QQuickText") && one->property("text").toString() == text; });
+            return count;
+        };
+        struct {
+            const char *proof, *on, *status, *word, *sign, *known;
+        } const cases[] = {
+            {"saved", "", "Your key is saved.", "Not checked yet", "", "Key saved, not checked yet"},
+            {"found", "", "Ready.", "Model found", "dot", "Model found, not tested yet"},
+            {"limited", "", "Ready.", "At its limit", "warning", "Too many requests right now, or the plan is used up"},
+            {"unsure", "", "Ready.", "Couldn't check", "warning", "Couldn't be checked: no connection, or no useful answer"},
+            {"tested", "2024-02-09", "Ready.", "Tested", "check", "Tested on 9 February 2024"},
+            {"failed", "2024-02-09", "Ready.", "Didn't pass", "warning", "Didn't pass the test on 9 February 2024"},
+            // Nothing said about it is nothing known.
+            {"", "", "Ready.", "Not checked yet", "", "Key saved, not checked yet"},
+        };
+        ui.look("anthropic");
+        QVERIFY(!ui.inCard("anthropic", "proof")->isVisible());
+        for (const auto &one : cases) {
+            ui.providers.change("anthropic", {{"state", "ready"}, {"proof", one.proof}, {"testedOn", one.on}, {"failedOn", one.on}, {"status", one.status}, {"hasKey", true}});
+            ui.look("anthropic", true);
+            QVERIFY(ui.inCard("anthropic", "proof")->isVisible());
+            QCOMPARE(ui.standing("anthropic"), QString(one.word));
+            QCOMPARE(known("anthropic"), QString(one.known));
+            QCOMPARE(sign("anthropic"), QString(one.sign));
+            QCOMPARE(shown("Ready") + shown("Ready."), 0);
+        }
+        // OpenAI answered, so nothing on the card says that it can't be reached.
+        ui.look("chatgpt", true);
+        QCOMPARE(shown("Using ChatGPT plan"), 1);
+        ui.providers.change("chatgpt", {{"proof", "limited"}, {"status", "OpenAI can't be reached right now."}});
+        QCOMPARE(shown("OpenAI can't be reached right now."), 0);
+        QCOMPARE(shown("Too many requests right now, or the plan is used up"), 2);
+        ui.providers.change("chatgpt", {{"proof", "found"}, {"status", "Using ChatGPT plan"}});
+
+        // The one in use says it on top as well, and is no less in use for it.
+        ui.look("ollama");
+        const auto current = [&] { return ui.inSettings("current")->property("text").toString(); };
+        QCOMPARE(current(), QString("Ollama connected"));
+        QCOMPARE(ui.standing("ollama"), QString("In use"));
+        ui.providers.change("ollama", {{"proof", "unsure"}, {"status", "Ready."}});
+        QCOMPARE(current(), QString("Ollama couldn't be checked"));
+        QCOMPARE(ui.standing("ollama"), QString("Couldn't check"));
+        QVERIFY(ui.inCard("ollama", "model-seer:8b")->property("about").toString().startsWith("In use"));
+        ui.providers.change("ollama", {{"proof", "limited"}});
+        QCOMPARE(current(), QString("Ollama is at its limit"));
+        ui.providers.change("ollama", {{"proof", "saved"}});
+        QCOMPARE(current(), QString("Ollama in use"));
+        QCOMPARE(known("ollama"), QString("Not checked yet"));
+
+        ui.providers.change("custom", {{"state", "ready"}, {"proof", "unsure"}, {"status", "This server doesn't say which models it has."}, {"byName", true}, {"model", "some-vl"}});
+        QCOMPARE(known("custom"), QString("Couldn't be checked: this server doesn't say which models it has"));
+
+        // What nobody could try says so, and what a test costs is said beside it.
+        const auto price = [&](const char *ai) { return ui.inCard(ai, "untested")->property("words").toString(); };
+        QVERIFY(!ui.inCard("ollama", "preview")->isVisible() && !price("ollama").contains("count towards"));
+        ui.look("chatgpt");
+        QVERIFY(ui.inCard("chatgpt", "preview")->isVisible() && price("chatgpt").endsWith("It can count towards your plan."));
+        QCOMPARE(shown("Nobody could try this with a real account yet, so something may not work."), 1);
+        // The user did, then.
+        ui.providers.testSays("chatgpt", true, "It works.");
+        QCOMPARE(shown("Nobody could try this with a real account yet, so something may not work."), 0);
+        QVERIFY(ui.inCard("chatgpt", "preview")->isVisible());
+        ui.look("codex");
+        QVERIFY(!ui.inCard("codex", "preview")->isVisible());
+        ui.look("anthropic");
+        QVERIFY(ui.inCard("anthropic", "preview")->isVisible() && price("anthropic").endsWith("It can count towards what you pay."));
+    }
+
+    // Another server can be asked less than Ollama, and shows only that.
+    void onlyWhatAServerCanBeAskedIsThere() {
+        Ui ui;
+        ui.providers.change("llamacpp", {{"state", "ready"}, {"proof", "found"}, {"model", "some-vl"}, {"tuning", QVariantMap()}});
+        QVERIFY(ui.openSettings());
+        const auto shows = [&](const char *name) { return ui.inCard("llamacpp", name)->isVisible(); };
+        ui.look("llamacpp", true);
+        QVERIFY(!shows("tuning") && shows("connection"));
+        ui.providers.change("llamacpp", {{"tuning", lessTuning()}});
+        QTest::qWait(100);
+        for (const char *there : {"tuning", "compact", "normalized", "preset", "resetTuning", "compare", "pressing"})
+            QVERIFY2(shows(there), there);
+        for (const char *missing : {"direct", "context", "steady"})
+            QVERIFY2(!shows(missing), missing);
+        ui.providers.calls.clear();
+        Ui::reach(ui.inCard("llamacpp", "normalized"));
+        QCOMPARE(ui.providers.calls, QStringList{"tune llamacpp normalized true"});
+        ui.providers.change("llamacpp", {{"tuning", tuning(false)}});
+        for (const char *there : {"direct", "context", "steady"})
+            QVERIFY2(shows(there), there);
+    }
+
+    // What it takes to get an AI going is in sight, and goes away once it goes, but not
+    // from under somebody's hands.
+    void whatIsTypedInStaysInSight() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        ui.look("llamacpp");
+        QQuickItem *address = ui.inCard("llamacpp", "address");
+        QVERIFY(address->isVisible() && !ui.inCard("llamacpp", "performance")->isVisible());
+        Ui::reach(address);
+        // A new address is looked up first.
+        for (const char *state : {"checking", "ready"}) {
+            ui.providers.change("llamacpp", {{"state", state}});
+            QVERIFY(address->isVisible() && address->hasActiveFocus());
+        }
+        QVERIFY(ui.inCard("llamacpp", "performance")->property("open").toBool());
+
+        ui.look("anthropic");
+        QVERIFY(ui.inCard("anthropic", "key")->isVisible());
+        QCOMPARE(ui.inCard("anthropic", "status")->property("words").toString(), QString("Needs a key"));
+        ui.providers.change("anthropic", {{"state", "ready"}, {"hasKey", true}});
+        QVERIFY(!ui.inCard("anthropic", "key")->isVisible() && !ui.inCard("anthropic", "needs")->isVisible());
+        ui.look("anthropic", true);
+        QVERIFY(ui.inCard("anthropic", "key")->isVisible() && ui.inCard("anthropic", "removeKey")->isVisible());
+        // With a key it counts as ready, also when nobody answers there.
+        ui.providers.change("anthropic", {{"proof", "unsure"}});
+        QVERIFY(ui.inCard("anthropic", "proof")->isVisible());
+        QVERIFY(ui.inCard("anthropic", "proof")->property("words").toString().startsWith("Couldn't be checked"));
+        ui.providers.calls.clear();
+        Ui::reach(ui.inCard("anthropic", "refresh"));
+        QCOMPARE(ui.providers.calls, QStringList{"refreshOne anthropic"});
+    }
+
+    // After the yes or the no the keyboard is somewhere that is still there.
+    void theKeyboardSurvivesTheChoice() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        ui.look("chatgpt");
+        for (const char *key : {"notNow", "agree"}) {
+            ui.inCard("chatgpt", "use")->forceActiveFocus(Qt::TabFocusReason);
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_VERIFY(ui.inCard("chatgpt", "notNow")->hasActiveFocus());
+            ui.inCard("chatgpt", key)->forceActiveFocus(Qt::TabFocusReason);
+            QTest::keyClick(window, Qt::Key_Return);
+            QVERIFY(window->activeFocusItem() && window->activeFocusItem()->isVisible());
+            QCOMPARE(Ui::focus(window), QString(key == QByteArray("agree") ? "header-chatgpt" : "use"));
+        }
+        QCOMPARE(ui.inSettings("current")->property("text").toString(), QString("ChatGPT in use"));
+        // In use already and nothing to test: then it is on its name.
+        ui.settings.setConsented("anthropic", false);
+        ui.settings.setProvider("anthropic");
+        ui.look("anthropic");
+        QVERIFY(!ui.inCard("anthropic", "notNow")->isVisible());
+        ui.inCard("anthropic", "agree")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(ui.settings.consented("anthropic") && ui.inSettings("header-anthropic")->hasActiveFocus());
+    }
+
+    // A test can count towards the plan or the bill, so one that wasn't asked for doesn't start.
+    void aSecondPressStartsNoTest_data() {
+        QTest::addColumn<QString>("button");
+        QTest::addColumn<QSize>("size");
+        for (const char *button : {"use", "agree"})
+            for (const QSize &size : {QSize(1024, 720), QSize(500, 950), QSize(420, 360)})
+                QTest::addRow("%s %d", button, size.width()) << button << size;
+    }
+    void aSecondPressStartsNoTest() {
+        QFETCH(QString, button);
+        QFETCH(QSize, size);
+        for (const bool mouse : {true, false}) {
+            Ui ui;
+            ui.settings.setConsented("chatgpt", button == "use");
+            QVERIFY(ui.openSettings());
+            QQuickWindow *window = ui.settingsWindow();
+            window->resize(size);
+            QTest::qWait(300);
+            ui.look("chatgpt");
+            if (button == "agree")
+                QMetaObject::invokeMethod(ui.inCard("chatgpt", "use"), "clicked");
+            QTest::qWait(300);
+            QQuickItem *one = ui.inCard("chatgpt", button);
+            one->forceActiveFocus(Qt::TabFocusReason);
+            QTest::qWait(300);
+            ui.providers.calls.clear();
+            const QPoint at = one->mapToScene(QPointF(one->width() / 2, one->height() / 2)).toPoint();
+            for (int time = 0; time < 2; ++time) {
+                if (mouse)
+                    QTest::mouseClick(window, Qt::LeftButton, {}, at);
+                else
+                    QTest::keyClick(window, Qt::Key_Return);
+                QTest::qWait(120);
+            }
+            QCOMPARE(ui.providers.calls, QStringList{"choose chatgpt"});
+            QCOMPARE(Ui::focus(window), QString("header-chatgpt"));
+            // Asked for, it does.
+            QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval());
+            Ui::reach(ui.inCard("chatgpt", "test"));
+            QCOMPARE(ui.providers.calls.last(), QString("test chatgpt"));
+        }
+    }
+
+    // While another address is looked up most of the card is gone, and what comes back pushes the field down.
+    void aNewAddressStaysInSight() {
+        for (const QSize &size : {QSize(1024, 720), QSize(1024, 575), QSize(700, 900), QSize(500, 950)}) {
+            Ui ui;
+            ui.providers.change("ollama", {{"tuning", tuning(true)}});
+            const QVariantMap found = ui.providers.find("ollama");
+            QVERIFY(ui.openSettings());
+            ui.settingsWindow()->resize(size);
+            QTest::qWait(300);
+            ui.look("ollama", true);
+            QTest::qWait(300);
+            QQuickItem *address = ui.inCard("ollama", "address");
+            address->forceActiveFocus(Qt::TabFocusReason);
+            QTest::qWait(300);
+            ui.providers.change("ollama", {{"state", "checking"}, {"proof", ""}, {"model", ""}, {"models", QVariantList()}, {"tuning", QVariantMap()}});
+            QTest::qWait(300);
+            QVERIFY(address->hasActiveFocus() && isInSight(address, ui.inSettings("page")));
+            ui.providers.change("ollama", {{"state", "ready"}, {"proof", "found"}, {"model", found["model"]}, {"models", found["models"]}, {"tuning", found["tuning"]}});
+            QTRY_VERIFY(isInSight(address, ui.inSettings("page")));
+            QTest::qWait(300);
+            QVERIFY(address->hasActiveFocus() && isInSight(address, ui.inSettings("page")));
+        }
+    }
+
+    // A button that goes away with what it was for doesn't take the keyboard with it.
+    void theKeyboardSurvivesWhatIsTakenAway() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        const auto press = [&](const char *ai, const char *button) {
+            ui.inCard(ai, button)->forceActiveFocus(Qt::TabFocusReason);
+            QTest::keyClick(window, Qt::Key_Space);
+        };
+        ui.providers.change("openrouter", {{"hasKey", true}});
+        ui.look("openrouter", true);
+        press("openrouter", "removeKey");
+        ui.providers.change("openrouter", {{"state", "signin"}, {"proof", ""}, {"hasKey", false}});
+        QCOMPARE(Ui::focus(window), QString("header-openrouter"));
+        ui.look("chatgpt", true);
+        press("chatgpt", "signOut");
+        ui.providers.change("chatgpt", {{"state", "signin"}, {"proof", ""}, {"account", ""}});
+        QCOMPARE(Ui::focus(window), QString("header-chatgpt"));
+        // A key that is no good is typed again.
+        ui.look("anthropic");
+        ui.inCard("anthropic", "key")->setProperty("text", "sk-1");
+        press("anthropic", "saveKey");
+        QCOMPARE(ui.providers.calls.last(), QString("setKey anthropic sk-1"));
+        QCOMPARE(Ui::focus(window), QString("key"));
+        ui.providers.change("anthropic", {{"state", "ready"}, {"proof", "found"}, {"hasKey", true}});
+        QCOMPARE(Ui::focus(window), QString("key"));
+        QVERIFY(ui.inCard("anthropic", "key")->isVisible());
+    }
+    // ---- up to here ----
 };
 
 // Two monitors side by side, which the offscreen platform makes from a file.

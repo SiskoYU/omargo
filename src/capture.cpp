@@ -1,12 +1,10 @@
 #include "capture.h"
 
 #include <algorithm>
-#include <QElapsedTimer>
 #include <QHash>
 #include <QSize>
 #include <QTransform>
 
-#include <poll.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -15,11 +13,9 @@
 #include "ext-foreign-toplevel-list-v1-client-protocol.h"
 #include "ext-image-capture-source-v1-client-protocol.h"
 #include "ext-image-copy-capture-v1-client-protocol.h"
+#include "waylandwait.h"
 
 namespace {
-
-// A frame normally takes one refresh of the monitor.
-constexpr int frameTimeout = 1500;
 
 // The formats Qt can read as they are, best first.
 const QList<QPair<uint32_t, QImage::Format>> &formats() {
@@ -63,6 +59,8 @@ struct Capture::Private {
         bool described = false, ready = false, failed = false;
     };
 
+    // Set from another thread when nobody needs a picture any more.
+    std::atomic<bool> stopped{false};
     wl_display *display = nullptr;
     wl_registry *registry = nullptr;
     wl_shm *shm = nullptr;
@@ -156,7 +154,7 @@ struct Capture::Private {
     // connection stays open, so all but the first time this is one round trip.
     bool ready() {
         error.clear();
-        if (!display || wl_display_roundtrip(display) < 0) {
+        if (!display || !roundTrip()) {
             disconnect();
             display = wl_display_connect(nullptr);
             if (!display) {
@@ -166,11 +164,15 @@ struct Capture::Private {
             static const wl_registry_listener listener{announce, withdraw};
             registry = wl_display_get_registry(display);
             wl_registry_add_listener(registry, &listener, this);
-            wl_display_roundtrip(display);
+            if (!roundTrip()) {
+                disconnect();
+                error = Capture::tr("The desktop doesn't answer, so there is no picture of it.");
+                return false;
+            }
         }
         // A new monitor says its name only after it was asked for.
         if (std::any_of(outputs.cbegin(), outputs.cend(), [](const Output *output) { return output->name.isEmpty(); }) || toplevels.isEmpty())
-            wl_display_roundtrip(display);
+            roundTrip();
         for (qsizetype i = toplevels.size() - 1; i >= 0; --i) {
             if (toplevels[i]->closed) {
                 ext_foreign_toplevel_handle_v1_destroy(toplevels[i]->handle);
@@ -183,24 +185,11 @@ struct Capture::Private {
         return false;
     }
 
+    bool roundTrip() { return WaylandWait::roundTrip(display, &stopped); }
+
+    // A frame normally takes one refresh of the monitor.
     bool wait(const bool &done, const bool &failed) {
-        QElapsedTimer clock;
-        clock.start();
-        while (!done && !failed) {
-            while (wl_display_prepare_read(display) != 0)
-                if (wl_display_dispatch_pending(display) < 0)
-                    return false;
-            wl_display_flush(display);
-            pollfd waiting{wl_display_get_fd(display), POLLIN, 0};
-            const int left = frameTimeout - int(clock.elapsed());
-            if (left <= 0 || ::poll(&waiting, 1, left) <= 0) {
-                wl_display_cancel_read(display);
-                return false;
-            }
-            if (wl_display_read_events(display) < 0 || wl_display_dispatch_pending(display) < 0)
-                return false;
-        }
-        return done && !failed;
+        return WaylandWait::until(display, [&] { return done || failed; }, &stopped) && !failed;
     }
 
     QImage take(ext_image_capture_source_v1 *source) {
@@ -285,6 +274,8 @@ Capture::Capture() : d(std::make_unique<Private>()) {}
 Capture::~Capture() { d->disconnect(); }
 
 QString Capture::error() const { return d->error; }
+
+void Capture::stop() { d->stopped = true; }
 
 QImage Capture::monitor(const QString &name) {
     if (!d->ready())

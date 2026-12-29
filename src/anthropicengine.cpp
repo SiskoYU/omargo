@@ -30,6 +30,18 @@ QJsonObject textBlock(const QString &text) {
 AnthropicEngine::AnthropicEngine(const Options &options, QObject *parent)
     : HttpEngine(options.address, parent), m_options(options) {}
 
+bool AnthropicEngine::goOnWith(const Choice &next) {
+    passOn([](Entry *answer) {
+        QJsonArray kept;
+        for (const QJsonValue &block : std::as_const(answer->raw))
+            if (!QStringList{"thinking", "redacted_thinking", "fallback"}.contains(block["type"].toString()))
+                kept.append(block);
+        answer->raw = kept;
+    });
+    m_options.model = next.model;
+    return true;
+}
+
 void AnthropicEngine::dress(QNetworkRequest *request, const QString &secret) const {
     request->setRawHeader("x-api-key", secret.toUtf8());
     request->setRawHeader("anthropic-version", "2026-10-21");
@@ -207,6 +219,8 @@ void AnthropicEngine::wrapUp() {
         return refuse(m_explanation);
     if (m_stopReason == "model_context_window_exceeded")
         return stumble({413, {}, {}, {}});
+    if (m_stopReason == "max_tokens")
+        cutShort();
     for (auto block = m_blocks.begin(); block != m_blocks.end(); ++block) {
         const QString kind = (*block)["type"].toString();
         // An empty text is what Claude sends and doesn't take back.
