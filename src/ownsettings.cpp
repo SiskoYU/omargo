@@ -85,7 +85,8 @@ struct Choice {
 const QList<Choice> &choices() {
     static const QList<Choice> all{
         {"listening", &Settings::talking, &Settings::setTalking, {{"always", "always"}, {"held", "held"}},
-         "always is until the user turns it off, and they are asked before that; held is only while they hold the shortcut down"},
+         "off is to stop listening for now, and leaves the rest as it is: take that for \"stop listening\"; always is until the user turns it off, and they are asked before that; "
+         "held is only while they hold the shortcut down, from now on"},
         {"pointer_speed", &Settings::speed, &Settings::setSpeed, {{"calm", "calm"}, {"balanced", "balanced"}, {"fast", "fast"}}, "how fast the pointer moves"},
         {"sees", &Settings::view, &Settings::setView, {{"window", "window"}, {"screen", "screen"}},
          "window is only the one in front; screen is all of the monitor in use, and the user is asked before that"},
@@ -222,6 +223,12 @@ OwnSettings::Change OwnSettings::change(const QString &setting, const QString &g
         if (setting != choice.setting)
             continue;
         Change change{setting};
+        // Not a choice that is kept, but what "you can stop listening" asks for.
+        if (setting == "listening" && (isSame(value, "off") || isSame(value, "stop"))) {
+            change.value = "off";
+            change.say = tr("I stopped listening. The shortcut turns it on again");
+            return change;
+        }
         QStringList names;
         for (const auto &[name, kept] : choice.values) {
             names << name;
@@ -283,6 +290,9 @@ OwnSettings::Change OwnSettings::ai(const QString &value) const {
         if (provider.value("state") == "ready")
             ready << provider.value("name").toString();
     }
+    // "Switch to Astra": that is a model of the AI in use, and no other AI.
+    if (wanted.isEmpty() && modelsCalled(value, modelsOf(d.providers->current())).size() == 1)
+        return model(value);
     const QString name = wanted.value("name").toString(), id = wanted.value("id").toString();
     change.value = id;
     change.already = !id.isEmpty() && id == d.settings->provider();
@@ -435,7 +445,7 @@ void OwnSettings::make(const Change &change) const {
     else if (change.setting == "mark" && d.debug)
         d.debug->mark(change.value, true);
     for (const Choice &choice : choices())
-        if (change.setting == choice.setting)
+        if (change.setting == choice.setting && std::any_of(choice.values.begin(), choice.values.end(), [&change](const auto &value) { return value.second == change.value; }))
             (d.settings->*choice.set)(change.value);
 }
 

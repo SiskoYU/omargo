@@ -36,6 +36,7 @@ public:
     void interrupt() override;
     void reset() override;
     bool busy() const override { return m_busy; }
+    qint64 idle() const override { return m_history.isEmpty() || !m_said.isValid() ? -1 : m_said.elapsed(); }
     void sendApart(const QString &instructions, const QJsonArray &tools, const Message &message) override;
     void remember(const QString &asked, const QString &outcome) override;
     int proposed() const override { return m_history.isEmpty() ? 0 : int(m_history.last().calls.size()); }
@@ -93,7 +94,7 @@ protected:
     // Of those on the user's own network, only one on this very PC.
     bool isHere() const;
     // How many pictures go along at most, and how many are left when there are
-    // more. A local model only gets the newest.
+    // more. For a local model that depends on the room there is, see trimPictures().
     virtual int mostPictures() const { return 6; }
     virtual int keptPictures() const { return 3; }
     // How many tokens a request may be, answer included, when that is known.
@@ -165,7 +166,14 @@ private:
     void fail(const Trouble &trouble);
     void handle(const Trouble &trouble);
     void letGo(bool abort);
+    // About how many tokens the next request is, with room for its answer.
+    qsizetype size() const;
+    static qsizetype sizeOf(const Entry &entry);
+    static qsizetype sizeOf(const Message &message);
     void trimPictures();
+    // All but the newest screen. Says whether there was any other.
+    bool leaveOutOldScreens();
+    static bool isTooLong(const ServerError &error);
     void trimTurns();
     void comeBack();
     static qsizetype listIn(const QString &text);
@@ -213,5 +221,5 @@ private:
     QTimer m_silence;
     // The next step of the turn: at once, or after a wait before trying again.
     QTimer m_next;
-    QElapsedTimer m_warm;
+    QElapsedTimer m_warm, m_said;
 };

@@ -96,6 +96,38 @@ private slots:
         QVERIFY(hands.pointerKnown() && !hands.busy());
     }
 
+    // A click, a key and a click at the same place are three steps, and to an app two
+    // quick clicks are something else than two.
+    void twoStepsAreNoDoubleClick() {
+        FakeHyprland desktop;
+        QStringList log;
+        Hands hands([&] { return std::make_unique<FakeInput>(&desktop, &log); }, desktop.directory.path());
+        QSignalSpy finished(&hands, &Hands::finished);
+        const auto took = [&](Action::Type type, const QPointF &where) {
+            Hands::Step step;
+            step.action.type = type;
+            step.position = where;
+            step.end = where + QPointF(0, 60);
+            step.hasPosition = true;
+            step.layout = QRect(0, 0, 2500, 1500);
+            step.speed = "fast";
+            const int before = int(finished.count());
+            QElapsedTimer clock;
+            clock.start();
+            hands.perform(step);
+            [&] { QTRY_COMPARE(finished.count(), before + 1); }();
+            return clock.elapsed();
+        };
+        took(Action::Click, {700, 300});
+        QVERIFY(took(Action::Click, {703, 302}) >= 480);
+        QVERIFY(took(Action::Drag, {700, 300}) >= 480);
+        // Elsewhere, or with another button, nothing has to wait.
+        took(Action::Click, {700, 300});
+        QVERIFY(took(Action::Click, {900, 300}) < 450);
+        QVERIFY(took(Action::RightClick, {900, 300}) < 450);
+        QCOMPARE(log.count("left down"), 5);
+    }
+
     void theUsersMouseWins() {
         FakeHyprland desktop;
         QStringList log;
@@ -165,6 +197,19 @@ private slots:
         desktop.answer("j/binds", someBinds);
         QCOMPARE(binds.listed(), QString("Close window; Toggle window floating/tiling; Move window to workspace 1-3; Omarchy menu; Browser; "
                                          "Close all windows; Focus on next window"));
+        // What has no keys goes with them, but isn't one of the user's own.
+        Binds more(&hyprland);
+        more.add({{"Stop the screen recording", {}, true, "record stop"}});
+        QVERIFY(more.listed().endsWith("; Stop the screen recording"));
+        QCOMPARE(more.find("stop the screen recording")->own, QString("record stop"));
+        QCOMPARE(more.introduction().value("count"), binds.introduction().value("count"));
+        desktop.answer("j/binds", R"([{"modmask":8,"submap":"","key":"PRINT","keycode":0,"description":"Screenrecording","dispatcher":"exec"}])");
+        Binds both(&hyprland);
+        QCOMPARE(both.listed(), QString("Screenrecording"));
+        both.add({{"Stop the screen recording", {}, true, "record stop"}});
+        QCOMPARE(both.listed(), QString("Stop the screen recording"));
+        QVERIFY(both.find("Screenrecording"));
+        desktop.answer("j/binds", someBinds);
         QVERIFY(binds.find("move window to Workspace 2"));
         QCOMPARE(binds.find("move window to Workspace 2")->keys, QStringList({"super", "shift", "code:11"}));
         QVERIFY(!binds.find("Move window to workspace 4") && !binds.find("Move window") && !binds.find(""));

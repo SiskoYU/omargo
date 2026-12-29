@@ -66,6 +66,10 @@ public:
         // There is a field for a password in that window, so what is flagged as signing
         // in is that, and no page that lets another site in.
         bool besidePassword = false;
+        // The user asked for this recording of the screen in their own words.
+        bool recordsAsAsked = false;
+        // And this very window to be closed. Its app asks about what isn't saved.
+        bool closesAsAsked = false;
     };
 
     static Verdict judge(const Step &step, const Rules &rules);
@@ -89,6 +93,9 @@ public:
     // Whether they named this app, or the site at this address, in what they said:
     // "log in to Folio", "log in bij de voorbeeld winkel" for www.voorbeeldwinkel.nl.
     static bool isNamed(const QString &said, const QString &place);
+    // Whether what they call a window is this one: "the browser", "that drawing in Pinta".
+    // Named says whether they called it anything, and not just "this".
+    static bool isMeant(const QString &called, const Window &window, bool *named);
     // An "OK" says nothing by itself: what it agrees to stands around it, and
     // has to be in Step.seen for judge() to know. So for a step that presses one.
     static bool needsContext(const Step &step);

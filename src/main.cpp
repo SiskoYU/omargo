@@ -33,6 +33,7 @@
 #include "pipewiremicrophone.h"
 #include "providers.h"
 #include "reader.h"
+#include "recorder.h"
 #include "secrets.h"
 #include "settings.h"
 #include "shortcut.h"
@@ -139,9 +140,12 @@ int main(int argc, char *argv[]) {
     Takeover takeover(&hyprland);
     Shortcut shortcut(&hyprland, &settings);
     Binds binds(&hyprland);
+    Recorder recorder;
+    binds.add(recorder.offers());
     DebugLog debugLog;
     Assistant::Parts parts{&settings, &providers, &hyprland, &eyes, &hands, &takeover, &apps, &reader, &voice, &history, &learned, &binds, &speaker};
     parts.debug = &debugLog;
+    parts.recorder = &recorder;
     Assistant assistant(parts);
 
     BarIcon barIcon;

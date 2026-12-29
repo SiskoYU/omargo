@@ -312,7 +312,20 @@ public:
         // What was compared before is about how it was.
         change(id, {{"tuning", tuning}, {"comparison", QVariantMap{{"running", false}, {"scores", QVariantList()}, {"message", ""}}}});
     }
-    Q_INVOKABLE void preset(const QString &id) { calls << "preset " + id; }
+    Q_INVOKABLE void setAutomatic(const QString &id, bool on) {
+        calls << "setAutomatic " + id + (on ? " true" : " false");
+        QVariantMap tuning = find(id).value("tuning").toMap();
+        tuning["automatic"] = on;
+        change(id, {{"tuning", tuning}});
+    }
+    Q_INVOKABLE void findBest(const QString &id) {
+        calls << "findBest " + id;
+        change(id, {{"search", QVariantMap{{"running", true}, {"message", ""}, {"stage", "loading"}, {"way", 0}, {"ways", 4}}}});
+    }
+    Q_INVOKABLE void stopFinding(const QString &id) {
+        calls << "stopFinding " + id;
+        change(id, {{"search", QVariantMap{{"running", false}, {"message", "You stopped this. Nothing was changed."}}}});
+    }
     Q_INVOKABLE void resetTuning(const QString &id) { calls << "resetTuning " + id; }
     Q_INVOKABLE void compare(const QString &id) {
         calls << "compare " + id;

@@ -26,6 +26,9 @@ public:
         // Asked before every request whether that may go to this model, and answered
         // with why not, or nothing.
         std::function<void(const QString &model, std::function<void(const QString &problem)> done)> check = {};
+        // The next larger context that the user could choose for a model that has this
+        // much, or 0 when there is none or when that isn't up to the user.
+        std::function<int(const QString &model, int context)> larger = {};
     };
     explicit ChatEngine(const Options &options, QObject *parent = nullptr);
 
@@ -41,7 +44,8 @@ protected:
     int mostPictures() const override { return m_options.local ? 1 : HttpEngine::mostPictures(); }
     int keptPictures() const override { return m_options.local ? 1 : HttpEngine::keptPictures(); }
     QString tooLong() const override;
-    int room() const override { return m_native ? m_options.profile.context : 0; }
+    // One that thinks first needs some of it for that.
+    int room() const override { return !m_native ? 0 : m_options.profile.direct ? m_options.profile.context : m_options.profile.context * 7 / 8; }
     void authorize(std::function<void(const QString &, const QString &)> done) override;
     // A server of the user's own says so itself when it wants one.
     bool needsKey() const override { return QStringList{"openrouter", "mistral", "gemini"}.contains(m_options.provider); }
@@ -68,6 +72,7 @@ private:
     // What every request to Ollama has in common. Were it to differ in one of
     // them, the model would be loaded all over again.
     QJsonObject native(const QJsonArray &messages) const;
+    bool isStuck() const;
     QString thoughtsField() const { return m_native ? "thinking" : "reasoning_content"; }
     QJsonArray messages() const;
     QJsonObject userMessage(const QString &text, const QList<Picture> &pictures) const;

@@ -120,9 +120,11 @@ public:
     Q_INVOKABLE QString providerOption(const QString &provider, const QString &option) const;
     Q_INVOKABLE void setProviderOption(const QString &provider, const QString &option, const QString &value);
     // How one model on one server is asked to work, and how well it did when that
-    // was tried out: see LocalProfile. Nothing kept means as usual.
+    // was tried out: see LocalProfile. Nothing kept means nothing was said about it.
     QJsonObject modelOption(const QString &provider, const QString &endpoint, const QString &model, const QString &option) const;
     void setModelOption(const QString &provider, const QString &endpoint, const QString &model, const QString &option, const QJsonObject &value);
+    // Several of them, by name, as one change. An empty one goes.
+    void setModelOptions(const QString &provider, const QString &endpoint, const QString &model, const QJsonObject &values);
     // For every model of this provider, wherever it is.
     void dropModelOption(const QString &provider, const QString &option);
     // The user has read where this provider's data goes, and agreed. Nothing is

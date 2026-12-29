@@ -22,9 +22,11 @@
 #include <optional>
 
 #include "anthropicengine.h"
+#include "bestsettings.h"
 #include "chatengine.h"
 #include "codexengine.h"
 #include "modellists.h"
+#include "modelloader.h"
 #include "modeltrial.h"
 #include "presstest.h"
 #include "responsesengine.h"
@@ -159,6 +161,7 @@ struct Found {
     // What this look says about the model, when that is something else than that it
     // is in the list: "saved", "limited" or "unsure", as in proof.
     QString proof = {};
+    QList<AiModel> leftOut = {}; // Those it has as well, that can't do the work.
 };
 
 struct Suggestion {
@@ -174,7 +177,7 @@ struct Entry {
     QString status;
     QString command;
     QString address;
-    QList<AiModel> models;
+    QList<AiModel> models, leftOut;
     bool listed = false;
     QString proof; // As the last look or request had it; proof() says what the user reads.
     // The model used while the user hasn't picked one. It stays the same while
@@ -202,7 +205,9 @@ struct Providers::Private {
     QHash<QString, QString> keys; // As the keyring gave them.
     QHash<QString, QList<std::function<void(const QString &)>>> reading;
     struct Ability {
-        bool press = false, direct = false;
+        QString lacks; // As in AiModel.
+        bool search = false, direct = false;
+        int most = 0; // Tokens, or 0 when Ollama didn't say.
     };
     QHash<QString, Ability> abilities; // Of Ollama's models, by digest: these never change.
     // Which version of a model Ollama had last, by server and name.
@@ -218,6 +223,17 @@ struct Providers::Private {
     // Those going on, each with what it was made from.
     QHash<QString, std::pair<PressTest *, ProviderPlaces::Recipe>> tests;
     QHash<QString, std::pair<ModelTrial *, ProviderPlaces::Recipe>> trials;
+    QHash<QString, std::pair<BestSettings *, ProviderPlaces::Recipe>> searches;
+    // Why the last search stopped, by provider.
+    QHash<QString, QString> searchNotes;
+    // Looks whether the user asks something of Omargo while a search is going on, and
+    // since when that is over.
+    QTimer *minding = nullptr;
+    QElapsedTimer sinceBusy;
+    // Has the model ready again after a search. Only the last one that wants that
+    // gets it, and nobody does once there is another search.
+    JsonRequests *leaving = nullptr;
+    int leaves = 0;
     // How the last one of each model went or is going, by server and name.
     struct Comparison {
         bool running = false;
@@ -259,6 +275,7 @@ struct Providers::Private {
     Found shown(const Entry &entry) const;
     QString proof(const Entry &entry) const;
     QString testedOn(const Entry &entry, const QString &how = "on") const;
+    static QJsonObject testRecord(const ProviderPlaces::Recipe &of, bool good);
     void keepTest(const ProviderPlaces::Recipe &of, bool good);
     void learn(const QString &id, const QString &proof);
     QVariantMap map(const Entry &entry) const;
@@ -277,6 +294,9 @@ struct Providers::Private {
     void saw(const QString &address, const QString &model, const Standing &now);
     void makeSure(const QString &address, const QString &model, const std::function<void(const QString &problem)> &done);
     void checkVersion(const Entry &entry);
+    const AiModel *leftOut(const Entry &entry) const;
+    static QString whyNot(const AiModel &model);
+    QStringList aboutLeftOut(const Entry &entry) const;
     static QString notThere(const QString &model) { return tr("%1 isn't there right now. Pick another model, or bring it back.").arg(model); }
     void askLlamaCpp(const QString &base, const QString &key, const Told &told);
     void askLmStudio(const QString &base, const QString &key, const Told &told);
@@ -305,15 +325,37 @@ struct Providers::Private {
     QString version(const Entry &entry) const;
     // Where Settings keeps what is about this model on this server.
     QString placeOf(const Entry &entry) const { return LocalProfile::endpoint(serviceOf(entry)); }
-    LocalProfile suggested(const Entry &entry, bool *measured = nullptr) const;
+    // How a model on a local server is asked to work. As long as that is up to
+    // Omargo, it is what a search found on this PC, or else what ships with Omargo,
+    // or else the standard settings. Otherwise it is the user's own.
+    QJsonObject kept(const Entry &entry, const char *option) const { return settings->modelOption(entry.id, placeOf(entry), chosen(entry), option); }
+    bool isAutomatic(const Entry &entry) const;
+    FoundSettings found(const Entry &entry) const { return FoundSettings::from(kept(entry, "found")); }
+    LocalProfile best(const Entry &entry) const;
     LocalProfile profile(const Entry &entry) const;
-    void setProfile(const Entry &entry, const LocalProfile &profile);
-    Calibration calibration(const Entry &entry) const;
-    LocalProfile inEffect(const Entry &entry) const;
-    // Pressing at a place is for who has shown to be good at it, once the user has
-    // asked for something else than the usual.
+    void setOwn(const Entry &entry, const LocalProfile &profile, bool startAfresh = false, const Calibration &known = {});
+    // Why the model of one server has to wait for that of another, or nothing.
+    QString elsewhere(const QString &id) const;
+    // Without what this version of the model can't do.
+    LocalProfile able(const Entry &entry, LocalProfile profile) const;
+    LocalProfile inEffect(const Entry &entry) const { return able(entry, profile(entry)); }
+    // Pressing at a place is for who has shown to be good at it, once it is asked to
+    // work in another way than the standard one.
     static bool hasToShow(const LocalProfile &profile) { return profile.compact || profile.normalized; }
-    bool mayPoint(const Entry &entry, const LocalProfile &profile) const { return !hasToShow(profile) || calibration(entry).covers(version(entry), profile); }
+    // What is known of that for these settings: from a search, or from a comparison.
+    Calibration tried(const Entry &entry, const LocalProfile &profile) const;
+    bool mayPoint(const Entry &entry, const LocalProfile &profile) const;
+    // What the settings in use are compared with: "best", which is what Omargo would
+    // choose, "usual" for the standard ones, or nothing when they are all the same.
+    QString against(const Entry &entry) const;
+    ModelLoader *loader(const Entry &entry);
+    QVariantMap search(const Entry &entry) const;
+    void endSearch(const QString &id, const QString &why);
+    void leaveModel(const QString &id, const ProviderPlaces::Recipe &of);
+    void stopLeaving();
+    bool isLocalBusy() const { return engine && engine->busy() && isKind(made.provider, "local"); }
+    void keepFound(const QString &id, const ProviderPlaces::Recipe &of, const BestSettings::Result &result);
+    void mind();
     void tellComparison(const ProviderPlaces::Recipe &of, const QVariantList &scores, bool over, const QString &message);
     QVariantMap tuning(const Entry &entry) const;
     QVariantMap comparison(const Entry &entry) const;
@@ -466,7 +508,17 @@ Found Providers::Private::shown(const Entry &entry) const {
     for (const AiModel &candidate : entry.models)
         if (candidate.id == model)
             return found;
-    return {"model", notThere(model), {}, {}, {}, false};
+    // It may well be there, and be of no use.
+    const AiModel *out = leftOut(entry);
+    const QString why = !out ? notThere(model) : tr("%1 can't be used now: %2.").arg(model, whyNot(*out)) + (out->lacks == "unsaid" ? QString() : ' ' + tr("Pick another model."));
+    return {"model", why, {}, {}, {}, false};
+}
+
+// The chosen model, when it is one of those that can't do the work.
+const AiModel *Providers::Private::leftOut(const Entry &entry) const {
+    const QString model = chosen(entry);
+    const auto out = std::find_if(entry.leftOut.cbegin(), entry.leftOut.cend(), [&](const AiModel &one) { return one.id == model; });
+    return out == entry.leftOut.cend() ? nullptr : &*out;
 }
 
 // What is really known about the chosen model. That is another matter than whether
@@ -494,11 +546,11 @@ QString Providers::Private::testedOn(const Entry &entry, const QString &how) con
     const QJsonObject kept = settings->modelOption(entry.id, placeOf(entry), now.model, "tested");
     const QString day = kept.value(how).toString();
     const bool same = kept.value("version").toString("0") == now.version && kept.value("fast").toBool() == now.fast
-        && LocalProfile::from(kept.value("profile").toObject()) == now.profile;
+        && LocalProfile::from(kept.value("profile").toObject()) == LocalProfile::from(now.profile.kept());
     return same && QDate::fromString(day, Qt::ISODate).isValid() ? day : QString();
 }
 
-void Providers::Private::keepTest(const ProviderPlaces::Recipe &of, bool good) {
+QJsonObject Providers::Private::testRecord(const ProviderPlaces::Recipe &of, bool good) {
     QJsonObject kept{{good ? "on" : "failedOn", QDate::currentDate().toString(Qt::ISODate)}};
     if (of.version != "0")
         kept["version"] = of.version;
@@ -506,7 +558,11 @@ void Providers::Private::keepTest(const ProviderPlaces::Recipe &of, bool good) {
         kept["profile"] = of.profile.kept();
     if (of.fast)
         kept["fast"] = true;
-    settings->setModelOption(of.provider, LocalProfile::endpoint(of.address), of.model, "tested", kept);
+    return kept;
+}
+
+void Providers::Private::keepTest(const ProviderPlaces::Recipe &of, bool good) {
+    settings->setModelOption(of.provider, LocalProfile::endpoint(of.address), of.model, "tested", testRecord(of, good));
 }
 
 // A request says as much as a list does. About how much is left of a plan it is
@@ -530,7 +586,7 @@ QVariantMap Providers::Private::map(const Entry &entry) const {
         models << QVariantMap{{"id", candidate.id}, {"name", candidate.name}, {"fits", true}, {"note", candidate.note}};
     }
     if (!there)
-        models.prepend(QVariantMap{{"id", model}, {"name", model}, {"fits", false}, {"note", tr("Not there right now")}});
+        models.prepend(QVariantMap{{"id", model}, {"name", model}, {"fits", false}, {"note", leftOut(entry) ? tr("Can't be used") : tr("Not there right now")}});
 
     const bool local = qstrcmp(kind.kind, "local") == 0;
     const QString known = proof(entry);
@@ -558,7 +614,9 @@ QVariantMap Providers::Private::map(const Entry &entry) const {
             {"hears", hears(entry)},
             {"canBeFast", canBeFast(entry)},
             {"fast", settings->providerOption(entry.id, "fast") == "yes"},
+            {"leftOut", aboutLeftOut(entry)},
             {"tuning", tuning(entry)},
+            {"search", search(entry)},
             {"comparison", comparison(entry)}};
 }
 
@@ -575,54 +633,144 @@ QString Providers::Private::version(const Entry &entry) const {
     return "0";
 }
 
+// One that was never asked about has Omargo choose, unless there are settings of
+// before that was possible. Those that Omargo suggested then count as its own.
+bool Providers::Private::isAutomatic(const Entry &entry) const {
+    if (const QJsonObject said = kept(entry, "automatic"); !said.isEmpty())
+        return said.value("on").toBool(true);
+    const QJsonObject own = kept(entry, "profile");
+    if (own.isEmpty())
+        return true;
+    LocalProfile before = LocalProfile::from(own);
+    before.context = LocalProfile::large;
+    return entry.id == "ollama" && LocalProfile::shipped(chosen(entry)) == before;
+}
+
 // Every other server only has what Omargo itself does in another way.
+LocalProfile Providers::Private::best(const Entry &entry) const {
+    const FoundSettings found = this->found(entry);
+    if (entry.id != "ollama")
+        return found.isThere() ? found.profile.elsewhere() : LocalProfile();
+    return found.isThere() ? found.profile : LocalProfile::shipped(chosen(entry)).value_or(LocalProfile());
+}
+
 LocalProfile Providers::Private::profile(const Entry &entry) const {
     if (!isKind(entry.id, "local"))
         return {};
-    const LocalProfile kept = LocalProfile::from(settings->modelOption(entry.id, placeOf(entry), chosen(entry), "profile"));
-    return entry.id == "ollama" ? kept : kept.elsewhere();
+    if (isAutomatic(entry))
+        return best(entry);
+    const LocalProfile own = LocalProfile::from(kept(entry, "profile"));
+    return entry.id == "ollama" ? own : own.elsewhere();
 }
 
-LocalProfile Providers::Private::suggested(const Entry &entry, bool *measured) const {
-    if (entry.id == "ollama")
-        return LocalProfile::suggested(chosen(entry), measured);
-    return LocalProfile::suggestedElsewhere(chosen(entry));
-}
-
-void Providers::Private::setProfile(const Entry &entry, const LocalProfile &profile) {
-    const QString place = placeOf(entry);
-    if (!isKind(entry.id, "local") || chosen(entry).isEmpty() || place.isEmpty())
+// From here on the user chooses, and "automatic" says so whatever they choose. It is
+// there once there are settings of their own, also when Omargo chooses again.
+// Starting afresh is also without what was found out
+// about the settings that were there.
+void Providers::Private::setOwn(const Entry &entry, const LocalProfile &profile, bool startAfresh, const Calibration &known) {
+    const QString place = placeOf(entry), model = chosen(entry);
+    if (!isKind(entry.id, "local") || model.isEmpty() || place.isEmpty())
         return;
     // What was compared before is about how it was. One that runs ends by itself then.
-    if (const QString name = comparisonKey(entry.id, place, chosen(entry)); !comparisons.value(name).running)
+    if (const QString name = comparisonKey(entry.id, place, model); !comparisons.value(name).running)
         comparisons.remove(name);
-    settings->setModelOption(entry.id, place, chosen(entry), "profile", (entry.id == "ollama" ? profile : profile.elsewhere()).kept());
+    QJsonObject next{{"automatic", QJsonObject{{"on", false}}}, {"profile", (entry.id == "ollama" ? profile : profile.elsewhere()).kept()}};
+    if (startAfresh)
+        next["calibration"] = QJsonObject();
+    else if (known.of > 0)
+        next["calibration"] = known.kept();
+    settings->setModelOptions(entry.id, place, model, next);
 }
 
-Calibration Providers::Private::calibration(const Entry &entry) const {
-    return Calibration::from(settings->modelOption(entry.id, placeOf(entry), chosen(entry), "calibration"));
+// Two servers on one PC share its graphics card, and would spoil what the other measures.
+QString Providers::Private::elsewhere(const QString &id) const {
+    for (const QString &other : searches.keys() + trials.keys() + tests.keys())
+        if (other != id && isKind(other, "local"))
+            return tr("Omargo is trying out a model of %1 now. Try this again when that is over.").arg(nameOf(other));
+    return {};
 }
 
-// Without what this version of the model can't do.
-LocalProfile Providers::Private::inEffect(const Entry &entry) const {
-    LocalProfile now = profile(entry);
-    now.direct = now.direct && abilities.value(version(entry)).direct;
-    return now;
+LocalProfile Providers::Private::able(const Entry &entry, LocalProfile profile) const {
+    const Ability can = abilities.value(version(entry));
+    profile.direct = profile.direct && can.direct;
+    if (can.most > 0)
+        profile.context = qMin(profile.context, can.most);
+    return profile;
+}
+
+Calibration Providers::Private::tried(const Entry &entry, const LocalProfile &profile) const {
+    const QString version = this->version(entry);
+    const FoundSettings found = this->found(entry);
+    const Calibration own = Calibration::from(kept(entry, "calibration")), searched = found.isThere() ? found.pointing() : Calibration();
+    // A search says it of the settings it came to, also when that were the standard ones
+    // because the model did nothing right.
+    const bool searchedNow = searched.isAbout(version, profile);
+    if (isAutomatic(entry) || !own.isAbout(version, profile))
+        return searchedNow ? searched : own;
+    return own;
+}
+
+bool Providers::Private::mayPoint(const Entry &entry, const LocalProfile &profile) const {
+    const Calibration known = tried(entry, profile);
+    if (known.covers(version(entry), profile))
+        return true;
+    // It was shown to be bad at it, by a search or a comparison, so not even the standard
+    // way is good enough. Who chooses for themselves may think otherwise.
+    const bool showedNot = isAutomatic(entry) && known.isAbout(version(entry), profile);
+    return !hasToShow(profile) && !showedNot;
+}
+
+QString Providers::Private::against(const Entry &entry) const {
+    const LocalProfile now = inEffect(entry), best = able(entry, this->best(entry)), usual = able(entry, {});
+    return best != now && best != usual ? "best" : usual != now ? "usual" : "";
+}
+
+ModelLoader *Providers::Private::loader(const Entry &entry) {
+    const QString address = serviceOf(entry), model = chosen(entry), key = keys.value(entry.id);
+    if (entry.id != "ollama")
+        return new ModelLoader(address, key, model, ModelLoader::Other);
+    return new ModelLoader(addressOf(entry), key, model, ModelLoader::Ollama, [this, guard = QPointer<Providers>(q), address = addressOf(entry), model](const auto &done) {
+        if (guard)
+            makeSure(address, model, done);
+    });
 }
 
 QVariantMap Providers::Private::tuning(const Entry &entry) const {
     if (!isKind(entry.id, "local") || chosen(entry).isEmpty() || placeOf(entry).isEmpty())
         return {};
-    const LocalProfile now = profile(entry);
-    bool measured = false;
-    const LocalProfile better = suggested(entry, &measured);
-    const Calibration tried = calibration(entry);
-    QVariantMap map{{"compact", now.compact}, {"normalized", now.normalized}, {"usual", now.isUsual()}, {"suggested", now == better}, {"measured", measured}};
-    if (entry.id == "ollama")
-        map.insert({{"direct", now.direct}, {"canBeDirect", abilities.value(version(entry)).direct}, {"context", now.context}, {"steady", now.steady}});
+    const LocalProfile now = profile(entry), real = inEffect(entry);
+    const FoundSettings found = this->found(entry);
+    const QString version = this->version(entry);
+    const bool automatic = isAutomatic(entry), shipped = entry.id == "ollama" && LocalProfile::shipped(chosen(entry));
+    QVariantMap map{{"automatic", automatic}, {"from", !automatic ? "own" : found.isThere() ? "found" : shipped ? "shipped" : "standard"},
+                    {"compact", now.compact}, {"normalized", now.normalized}, {"usual", now.isUsual()}, {"points", mayPoint(entry, real)}, {"against", against(entry)}};
+    if (entry.id == "ollama") {
+        const Ability can = abilities.value(version);
+        QVariantList contexts;
+        int context = LocalProfile::small; // Of those, the one that comes down to what it gets.
+        for (const int size : LocalProfile::sizes())
+            if (can.most <= 0 || size <= can.most || size == LocalProfile::small) {
+                contexts << size;
+                if (size <= real.context)
+                    context = qMax(context, size);
+            }
+        map.insert({{"direct", now.direct}, {"canBeDirect", can.direct}, {"context", context}, {"contexts", contexts}, {"steady", now.steady}});
+    }
+    if (found.isThere())
+        map["found"] = QVariantMap{{"on", found.on.toString(Qt::ISODate)}, {"right", found.right}, {"of", found.of}, {"late", found.late}, {"seconds", found.seconds},
+                                   {"old", !version.isEmpty() && found.digest != version}};
     // Of another version, or asked in another way, it says nothing.
-    if (tried.isAbout(version(entry), inEffect(entry)))
-        map["tried"] = QVariantMap{{"hits", tried.hits}, {"of", tried.of}, {"ok", tried.covers(version(entry), inEffect(entry))}};
+    if (const Calibration known = tried(entry, real); known.isAbout(version, real))
+        map["tried"] = QVariantMap{{"hits", known.hits}, {"of", known.of}, {"ok", known.covers(version, real)}};
+    return map;
+}
+
+QVariantMap Providers::Private::search(const Entry &entry) const {
+    if (!isKind(entry.id, "local"))
+        return {};
+    BestSettings *going = searches.value(entry.id).first;
+    QVariantMap map = going ? going->progress() : QVariantMap();
+    map.insert({{"running", going != nullptr}, {"message", searchNotes.value(entry.id)}});
     return map;
 }
 
@@ -709,6 +857,7 @@ void Providers::Private::finish(const QString &id, int round, const Found &found
     // A server that is off keeps the models it had, so the choice still shows.
     if (found.listed) {
         entry.models = found.models;
+        entry.leftOut = found.leftOut;
         entry.listed = true;
         // The first list may come after a conversation has begun.
         if (entry.automatic.isEmpty() && engine && made.provider == id)
@@ -855,11 +1004,15 @@ Found Providers::Private::trouble(const JsonAnswer &answer) {
     return {};
 }
 
-// A server that is there, with the models it has that can do the work.
+// A server that is there, with the models it has that can do the work, and apart
+// from those the ones that can't.
 Found Providers::Private::local(const QString &id, const QString &base, QList<AiModel> models) const {
     const double memory = videoMemory();
+    const auto rest = std::stable_partition(models.begin(), models.end(), [](const AiModel &model) { return model.lacks.isEmpty(); });
+    const QList<AiModel> leftOut(rest, models.end());
+    models.erase(rest, models.end());
     ModelLists::sortLocal(models, qint64(memory));
-    Found found{"ready", tr("Ready."), {}, base, models, true};
+    Found found{"ready", tr("Ready."), {}, base, models, true, {}, leftOut};
     if (!models.isEmpty())
         return found;
 
@@ -872,6 +1025,28 @@ Found Providers::Private::local(const QString &id, const QString &base, QList<Ai
         found.status += ' ' + orLarger(id);
     found.command = better.command;
     return found;
+}
+
+// Somebody who brought a model and doesn't see it wants to know why.
+QString Providers::Private::whyNot(const AiModel &model) {
+    return model.lacks == "pictures" ? tr("it can't see pictures")
+        : model.lacks == "tools" ? tr("it can't press buttons")
+        : model.lacks == "both" ? tr("it can't see pictures or press buttons")
+        : model.lacks == "cloud" ? tr("it runs in Ollama's cloud, so your screen would leave this PC")
+                                 : tr("the server didn't say what it can do. Omargo asks again the next time it looks");
+}
+
+// The chosen one has its reason above already.
+QStringList Providers::Private::aboutLeftOut(const Entry &entry) const {
+    constexpr qsizetype most = 3;
+    QList<AiModel> models = entry.leftOut;
+    models.removeIf([model = chosen(entry)](const AiModel &one) { return one.id == model; });
+    QStringList said;
+    for (const AiModel &model : models.first(qMin(most, models.size())))
+        said << tr("%1 isn't in the list: %2.").arg(model.name, whyNot(model));
+    if (models.size() > most)
+        said << tr("And %1 more.").arg(models.size() - most);
+    return said;
 }
 
 // For when it isn't known how much memory the graphics card has: the smaller
@@ -932,31 +1107,40 @@ void Providers::Private::askOllama(const QString &base, const QString &key, cons
         }
         // What each can do is another question, all asked at the same time, and
         // never again for the same version of a model.
-        auto able = std::make_shared<QSet<QString>>();
+        auto answers = std::make_shared<QList<Ability>>(all.size());
         auto left = std::make_shared<int>(all.size());
-        auto one = [this, base, told, all, able, left](const AiModel &model, bool can) {
-            if (can)
-                *able << model.id;
+        auto one = [this, base, told, all, answers, left](qsizetype which, const Ability &can) {
+            (*answers)[which] = can;
             if (--*left > 0)
                 return;
             QList<AiModel> models;
-            for (const AiModel &candidate : all)
-                if (able->contains(candidate.id))
-                    models << candidate;
+            for (qsizetype i = 0; i < all.size(); ++i)
+                if (AiModel model = all[i]; !answers->at(i).search) {
+                    model.lacks = answers->at(i).lacks;
+                    models << model;
+                }
             told(local("ollama", base, models));
         };
-        for (const AiModel &model : all) {
+        for (qsizetype i = 0; i < all.size(); ++i) {
+            const AiModel &model = all[i];
+            // One in Ollama's cloud has nothing to say that matters.
+            if (!model.lacks.isEmpty()) {
+                one(i, {model.lacks});
+                continue;
+            }
             saw(base, model.id, {true, false, true, model.digest});
             if (abilities.contains(model.digest)) {
-                one(model, abilities.value(model.digest).press);
+                one(i, abilities.value(model.digest));
                 continue;
             }
             web->postJson(base + "/api/show", {{"model", model.id}}, JsonRequests::bearer(key), kLocalTimeout,
-                          [this, model, one](const JsonAnswer &answer) {
-                const bool can = ModelLists::canPress(answer.body);
-                if (answer.ok() && !model.digest.isEmpty())
-                    abilities.insert(model.digest, {can, ModelLists::canAnswerDirectly(answer.body)});
-                one(model, can);
+                          [this, model, one, i](const JsonAnswer &answer) {
+                if (!answer.ok())
+                    return one(i, {"unsaid"});
+                const Ability can{ModelLists::lacks(answer.body), ModelLists::isForSearch(answer.body), ModelLists::canAnswerDirectly(answer.body), ModelLists::mostContext(answer.body)};
+                if (!model.digest.isEmpty() && can.lacks != "unsaid")
+                    abilities.insert(model.digest, can);
+                one(i, can);
             });
         }
     });
@@ -971,7 +1155,7 @@ void Providers::Private::askVersion(const QString &address, const QString &model
         // That is known at once, and a timer may be a little early.
         now.off = answer.status == 0 && waited.elapsed() < places.patience / 2;
         for (const AiModel &one : ModelLists::ollama(answer.body))
-            if (now.known && one.id == model) {
+            if (now.known && one.id == model && one.lacks.isEmpty()) {
                 now.here = true;
                 now.version = one.digest;
             }
@@ -1286,6 +1470,7 @@ double Providers::Private::videoMemory() const {
 
 void Providers::Private::dropModels(Entry &entry) {
     entry.models.clear();
+    entry.leftOut.clear();
     entry.listed = false;
     entry.automatic.clear();
     entry.address.clear();
@@ -1364,6 +1549,7 @@ ProviderPlaces::Recipe Providers::Private::recipe(const Entry &entry) const {
     recipe.profile = inEffect(entry);
     recipe.points = mayPoint(entry, recipe.profile);
     recipe.version = version(entry);
+    recipe.automatic = isKind(entry.id, "local") && isAutomatic(entry);
     return recipe;
 }
 
@@ -1418,11 +1604,22 @@ Engine *Providers::Private::build(const ProviderPlaces::Recipe &recipe) {
         return new CodexEngine({places.codex, recipe.model, recipe.fast, recipe.hears}, q);
     ChatEngine::Options options{address, recipe.model, recipe.key, recipe.provider, recipe.local, recipe.profile, recipe.points};
     // Its own API is beside the one that recipe() has the address of.
-    if (recipe.provider == "ollama")
+    if (recipe.provider == "ollama") {
+        options.larger = [this, guard = QPointer<Providers>(q)](const QString &model, int now) {
+            const Entry *entry = guard ? this->entry("ollama") : nullptr;
+            if (!entry || chosen(*entry) != model || isAutomatic(*entry))
+                return 0;
+            const int most = abilities.value(version(*entry)).most;
+            for (const int size : LocalProfile::sizes())
+                if (size > now && (most <= 0 || size <= most))
+                    return size;
+            return 0;
+        };
         options.check = [this, guard = QPointer<Providers>(q), base = recipe.address.chopped(3)](const QString &model, const auto &done) {
             if (guard)
                 makeSure(base, model, done);
         };
+    }
     return new ChatEngine(options, q);
 }
 
@@ -1432,6 +1629,7 @@ Engine *Providers::Private::build(const ProviderPlaces::Recipe &recipe) {
 bool Providers::Private::goesOn(const ProviderPlaces::Recipe &wanted, bool able) {
     if (made == wanted) {
         made.version = wanted.version;
+        made.automatic = wanted.automatic;
         // The next request finds out again.
         if (!engine->busy())
             engine->setPointing(made.points);
@@ -1443,6 +1641,13 @@ bool Providers::Private::goesOn(const ProviderPlaces::Recipe &wanted, bool able)
         // One that is stopped ends without a word, and who hears is another from then on.
         if (made.hears != wanted.hears && !ending->isActive())
             ending->start();
+        return true;
+    }
+    // Nobody asked for what Omargo found out by itself, so that waits until the
+    // conversation is over. It presses at a place only when it may both ways.
+    if (made.automatic && wanted.automatic && made.isSameModel(wanted) && engine->idle() >= 0 && engine->idle() < places.conversation) {
+        made.points = made.points && wanted.points;
+        engine->setPointing(made.points);
         return true;
     }
     if (!able || made.isSameModel(wanted) || !engine->goOnWith({wanted.model, wanted.fast, wanted.hears, wanted.profile, wanted.points}))
@@ -1535,6 +1740,105 @@ void Providers::Private::dropTests() {
         trial->deleteLater();
         tellComparison(then, {}, true, why);
     }
+    // Which settings are in use has nothing to do with which are best.
+    for (const QString &id : searches.keys()) {
+        const ProviderPlaces::Recipe now = recipe(*entry(id)), then = searches.value(id).second;
+        if (now.address != then.address || now.key != then.key)
+            endSearch(id, why);
+        else if (now.model != then.model)
+            endSearch(id, tr("Omargo stopped looking for the best settings for %1, because you chose another model. Nothing was changed.").arg(then.model));
+        else if (now.version != then.version)
+            endSearch(id, tr("This stopped, because %1 was updated in the meantime. Nothing was changed.").arg(then.model));
+    }
+}
+
+void Providers::Private::endSearch(const QString &id, const QString &why) {
+    const auto [search, of] = searches.take(id);
+    if (!search)
+        return;
+    search->cancel();
+    search->deleteLater();
+    searchNotes[id] = why;
+    leaveModel(id, of);
+    emit q->changed();
+}
+
+// The way the next request wants it, or out of the way when that is another AI's.
+void Providers::Private::leaveModel(const QString &id, const ProviderPlaces::Recipe &of) {
+    if (id != "ollama")
+        return;
+    stopLeaving();
+    askVersion(of.address.chopped(3), of.model, [this, id, of, mine = leaves](const Standing &now) {
+        // One that is in Ollama's cloud by now, or gone, is asked nothing at all.
+        if (mine != leaves || !now.here)
+            return;
+        const Entry &entry = *this->entry(id);
+        const bool used = engine && made.provider == id && made.model == of.model && made.address == of.address;
+        if (used && engine->busy())
+            return;
+        const bool stays = settings->provider() == id && chosen(entry) == of.model && serviceOf(entry) == of.address;
+        if (!stays)
+            return ModelLoader::leave(web, of.address.chopped(3), of.key, of.model, 0);
+        // A conversation that goes on has the room that it began with.
+        leaving = new JsonRequests(q);
+        ModelLoader::leave(leaving, of.address.chopped(3), of.key, of.model, used ? made.profile.context : inEffect(entry).context);
+    });
+}
+
+void Providers::Private::stopLeaving() {
+    ++leaves;
+    if (leaving)
+        std::exchange(leaving, nullptr)->deleteLater();
+}
+
+// The search is out of the way by now, so what is kept here can't stop it.
+void Providers::Private::keepFound(const QString &id, const ProviderPlaces::Recipe &of, const BestSettings::Result &result) {
+    const bool nothing = result.score.right() == 0;
+    FoundSettings found;
+    found.digest = of.version;
+    // Then it goes as it would without a search, which at least isn't slower.
+    found.profile = !nothing ? result.profile : id == "ollama" ? LocalProfile::shipped(of.model).value_or(LocalProfile()) : LocalProfile();
+    found.on = QDate::currentDate();
+    found.right = result.score.right();
+    found.of = ModelTrial::each;
+    found.late = result.score.timedOut;
+    found.seconds = result.score.seconds();
+    found.hits = result.hits;
+    found.pictures = result.pictures;
+    found.onCard = result.score.onCard;
+    QJsonObject next{{"found", found.kept()}};
+    const Entry &entry = *this->entry(id);
+    const Calibration pointing = found.pointing();
+    const bool good = pointing.covers(of.version, found.profile);
+    // The newest that is known of these settings, also for who chooses them.
+    if (Calibration::from(kept(entry, "calibration")).isAbout(of.version, found.profile))
+        next["calibration"] = pointing.kept();
+    // It is the same task as the test has. No answer in time says nothing there either.
+    if (isAutomatic(entry) && (good || !result.slow)) {
+        ProviderPlaces::Recipe now = of;
+        now.profile = found.profile;
+        next["tested"] = testRecord(now, good);
+    }
+    comparisons.remove(comparisonKey(id, of.address, of.model));
+    settings->setModelOptions(id, LocalProfile::endpoint(of.address), of.model, next);
+}
+
+// The user goes first. Both would have the model loaded in turns, and what the
+// search measures wouldn't be true.
+void Providers::Private::mind() {
+    if (searches.isEmpty())
+        return minding->stop();
+    // Something short may have come and gone since the last time.
+    const bool asked = isLocalBusy() || (engine && isKind(made.provider, "local") && engine->idle() >= 0 && engine->idle() <= minding->interval());
+    if (asked)
+        sinceBusy.start();
+    const bool quiet = !asked && (!sinceBusy.isValid() || sinceBusy.elapsed() >= places.quiet);
+    for (const auto &[search, of] : std::as_const(searches)) {
+        if (asked)
+            search->hold();
+        else if (quiet)
+            search->goOn();
+    }
 }
 
 QVariantMap Providers::Private::comparison(const Entry &entry) const {
@@ -1581,6 +1885,9 @@ Providers::Providers(Settings *settings, Secrets *secrets, const ProviderPlaces 
         else
             emit changed();
     });
+    d->minding = new QTimer(this);
+    d->minding->setInterval(qMin(250, d->places.quiet));
+    connect(d->minding, &QTimer::timeout, this, [this] { d->mind(); });
     d->chatGpt = new ChatGptLogin(settings, secrets, places.chatGpt, this);
     d->openRouter = new OpenRouterLogin(places.openRouterLogin, this);
     d->inUse = settings->provider();
@@ -1637,6 +1944,8 @@ Providers::~Providers() {
         delete test;
     for (const auto &[trial, recipe] : std::as_const(d->trials))
         delete trial;
+    for (const auto &[search, recipe] : std::as_const(d->searches))
+        delete search;
     delete d->engine;
     delete d->chatGpt;
     delete d->openRouter;
@@ -1673,8 +1982,12 @@ void Providers::choose(const QString &id) {
 }
 
 void Providers::setModel(const QString &id, const QString &model) {
-    if (!d->entry(id))
+    const Entry *entry = d->entry(id);
+    if (!entry)
         return;
+    // Why a search stopped was about the one before.
+    if (!d->searches.contains(id) && d->chosen(*entry) != model)
+        d->searchNotes.remove(id);
     m_settings->setProviderOption(id, "model", model);
     emit changed();
 }
@@ -1694,67 +2007,144 @@ void Providers::tune(const QString &id, const QString &option, const QVariant &v
     if (option == "direct")
         profile.direct = value.toBool();
     else if (option == "context")
-        profile.context = value.toInt() == LocalProfile::small ? LocalProfile::small : LocalProfile::large;
+        profile.context = LocalProfile::size(value.toInt());
     else if (option == "compact")
         profile.compact = value.toBool();
     else if (option == "normalized")
         profile.normalized = value.toBool();
     else if (option == "steady")
         profile.steady = value.toBool();
-    d->setProfile(*entry, profile);
+    d->setOwn(*entry, profile);
     emit changed();
 }
 
-void Providers::preset(const QString &id) {
+void Providers::setAutomatic(const QString &id, bool on) {
     const Entry *entry = d->entry(id);
-    if (!entry)
+    if (!entry || !isKind(id, "local") || d->chosen(*entry).isEmpty() || d->placeOf(*entry).isEmpty() || on == d->isAutomatic(*entry))
         return;
-    d->setProfile(*entry, d->suggested(*entry));
+    // Without settings of their own yet, the user begins with those that are in use, and
+    // with what is known about those.
+    if (!on && d->kept(*entry, "automatic").isEmpty()) {
+        // All at once, or the engine goes by a half of it.
+        d->setOwn(*entry, d->profile(*entry), false, d->tried(*entry, d->inEffect(*entry)));
+    } else {
+        // It would go on out of sight, and stand in the way of a search.
+        cancelComparing(id);
+        d->comparisons.remove(d->comparisonKey(id, d->serviceOf(*entry), d->chosen(*entry)));
+        m_settings->setModelOption(id, d->placeOf(*entry), d->chosen(*entry), "automatic", {{"on", on}});
+    }
     emit changed();
 }
 
 void Providers::resetTuning(const QString &id) {
     const Entry *entry = d->entry(id);
-    if (!entry || !isKind(id, "local"))
+    if (!entry)
         return;
-    d->setProfile(*entry, {});
-    m_settings->setModelOption(id, d->placeOf(*entry), d->chosen(*entry), "calibration", {});
+    d->setOwn(*entry, {}, true);
     emit changed();
 }
 
+void Providers::findBest(const QString &id) {
+    const Entry *entry = d->entry(id);
+    if (!entry || !isKind(id, "local") || d->searches.contains(id) || d->trials.contains(id) || d->tests.contains(id))
+        return;
+    QString why = d->elsewhere(id);
+    if (!why.isEmpty() || !d->ready(*entry, &why)) {
+        d->searchNotes[id] = why;
+        emit changed();
+        return;
+    }
+    d->stopLeaving();
+    const ProviderPlaces::Recipe of = d->recipe(*entry);
+    const Private::Ability can = d->abilities.value(of.version);
+    const bool ollama = id == "ollama";
+    const auto make = [this, of](const LocalProfile &profile, bool points) {
+        ProviderPlaces::Recipe recipe = of;
+        recipe.profile = profile;
+        recipe.points = points;
+        return d->build(recipe);
+    };
+    auto *search = new BestSettings({ollama, can.direct, can.most}, make, d->loader(*entry), this);
+    // What comes of it is for this very search, as long as nobody ended it.
+    const auto ended = [this, id, search] { return d->searches.value(id).first != search; };
+    connect(search, &BestSettings::progressed, this, &Providers::changed);
+    connect(search, &BestSettings::stopped, this, [this, id, ended](const QString &message) {
+        if (!ended())
+            d->endSearch(id, tr("This stopped halfway, and nothing was changed.") + ' ' + message);
+    });
+    connect(search, &BestSettings::cannotLoad, this, [this, id, ended, of](const QString &problem) {
+        if (!ended())
+            d->endSearch(id, tr("%1 couldn't load %2, so nothing was changed. Close what uses a lot of memory, and try again.").arg(d->nameOf(id), of.model)
+                             + (problem.isEmpty() ? QString() : ' ' + tr("It said: %1").arg(problem.simplified().left(200))));
+    });
+    connect(search, &BestSettings::found, this, [this, id, ended, of, search, ollama](const BestSettings::Result &result) {
+        const auto keep = [this, id, of, search, result] {
+            // It is over first, so that what it changes can't stop it.
+            d->searches.remove(id);
+            search->deleteLater();
+            d->keepFound(id, of, result);
+            d->leaveModel(id, of);
+            emit changed();
+        };
+        if (ended())
+            return;
+        // No other server has more to say about it than its last list did.
+        if (!ollama)
+            return keep();
+        d->askVersion(of.address.chopped(3), of.model, [this, id, ended, of, keep](const Private::Standing &now) {
+            if (ended())
+                return;
+            if (now.version == of.version)
+                return keep();
+            d->endSearch(id, now.here ? tr("This stopped, because %1 was updated in the meantime. Nothing was changed.").arg(of.model)
+                                      : tr("This stopped halfway, and nothing was changed.") + ' ' + d->notThere(of.model));
+            d->look(id, true);
+        });
+    });
+    d->searches.insert(id, {search, of});
+    d->searchNotes.remove(id);
+    d->minding->start();
+    search->start(d->places.limit);
+    // The user may be busy with it already.
+    d->mind();
+}
+
+void Providers::stopFinding(const QString &id) { d->endSearch(id, tr("You stopped this. Nothing was changed.")); }
+
+bool Providers::isTryingOut() const { return isKind(m_settings->provider(), "local") && !(d->searches.isEmpty() && d->trials.isEmpty()); }
+
 void Providers::compare(const QString &id) {
     const Entry *entry = d->entry(id);
-    if (!entry || !isKind(id, "local") || d->trials.contains(id))
+    if (!entry || !isKind(id, "local") || d->trials.contains(id) || d->searches.contains(id))
         return;
-    QString why;
+    QString why = d->elsewhere(id);
     const ProviderPlaces::Recipe now = d->recipe(*entry);
-    if (!d->ready(*entry, &why)) {
+    if (!why.isEmpty() || !d->ready(*entry, &why)) {
         d->tellComparison(now, {}, true, why);
         return;
     }
+    const QString against = d->against(*entry);
+    if (against.isEmpty())
+        return;
+    d->stopLeaving();
     const bool ollama = id == "ollama";
     const QString digest = now.version, endpoint = d->placeOf(*entry);
     ProviderPlaces::Recipe other = now;
-    const bool usual = now.profile.isUsual();
-    if (usual) {
-        other.profile = d->suggested(*entry);
-        other.profile.direct = other.profile.direct && d->abilities.value(digest).direct;
-    } else {
-        other.profile = {};
-    }
+    other.profile = d->able(*entry, against == "best" ? d->best(*entry) : LocalProfile());
     other.points = d->mayPoint(*entry, other.profile);
-    const auto placement = [this, base = d->addressOf(*entry), key = now.key, model = now.model](std::function<void(int)> done) {
-        d->web->get(base + "/api/ps", JsonRequests::bearer(key), kLocalTimeout, [model, done](const JsonAnswer &answer) {
-            for (const QJsonValue &value : answer.body.value("models").toArray()) {
-                const QJsonObject loaded = value.toObject();
-                const double size = loaded.value("size").toDouble();
-                if (size > 0 && (loaded.value("name") == model || loaded.value("model") == model))
-                    done(qRound(100 * loaded.value("size_vram").toDouble() / size));
-            }
-        });
+    // Neither side may have it easier with a picture that the model read before.
+    ModelLoader *loader = d->loader(*entry);
+    const auto afresh = [loader](int context) {
+        return [loader, context](const auto &done) {
+            loader->load(context, [done](const ModelLoader::Loaded &loaded) {
+                const QString said = loaded.problem.isEmpty() ? tr("The model couldn't be loaded.") : loaded.problem.simplified().left(200);
+                done(loaded.onCard, loaded.how == ModelLoader::Loaded::Yes ? QString() : said);
+            });
+        };
     };
-    auto *trial = new ModelTrial({{"now", [this, now] { return d->build(now); }}, {usual ? "suggested" : "usual", [this, other] { return d->build(other); }}},
-                                 ollama ? ModelTrial::Placement(placement) : ModelTrial::Placement(), this);
+    auto *trial = new ModelTrial({{"now", [this, now](const auto &) { return d->build(now); }, afresh(now.profile.context)},
+                                  {against, [this, other](const auto &) { return d->build(other); }, afresh(other.profile.context)}}, this);
+    loader->setParent(trial);
     d->trials.insert(id, {trial, now});
     const auto tell = [this, trial, now](bool over, const QString &message) {
         QVariantList scores;
@@ -1794,7 +2184,7 @@ void Providers::compare(const QString &id) {
     });
     d->comparisons[d->comparisonKey(id, now.address, now.model)] = {true, {}, {}};
     emit changed();
-    trial->start();
+    trial->start(d->places.limit);
 }
 
 void Providers::cancelComparing(const QString &id) {
@@ -1887,6 +2277,14 @@ void Providers::test(const QString &id) {
     Entry *entry = d->entry(id);
     if (!entry || d->tests.contains(id))
         return;
+    if (d->searches.contains(id) || d->trials.contains(id)) {
+        emit tested(id, false, tr("This model is busy with made-up tasks already. Try again when that is over."));
+        return;
+    }
+    if (const QString why = isKind(id, "local") ? d->elsewhere(id) : QString(); !why.isEmpty()) {
+        emit tested(id, false, why);
+        return;
+    }
     if (d->ready(*entry, nullptr)) {
         d->runTest(id);
         return;

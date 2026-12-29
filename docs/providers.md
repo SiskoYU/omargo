@@ -7,7 +7,7 @@ Omargo works with twelve kinds of AI. This page says for each of them what was r
 
 | AI in Settings | How | What was tried | What wasn't |
 |---|---|---|---|
-| **Ollama** | For real | `qwen3.5:4b` as it comes: digits and task right, button missed. With the [small-model settings](local-models.md): all three right. `bonsai-2:9b` with those settings: digits and task right, button missed | Other models |
+| **Ollama** | For real | `qwen3.5:4b` as it comes: digits and task right, button missed. With the [settings that ship for it](local-models.md): all three right. `bonsai-2:9b` with those settings: digits and task right, button missed | Other models |
 | **llama.cpp** | For real | The server that comes with Ollama 0.40.19, started by itself, with Qwen 3.5 4B: digits and task right, button missed | A release of llama.cpp itself, a key, several models behind one address |
 | **LM Studio** | For real | Its version without a window (0.1.6), with the same model: all three right | The app with a window, a key, loading a model when it is asked for, older versions |
 | **Omarchy** | Partly | Made-up files of `omarchy models`, with a real llama.cpp behind them: digits and task right, button missed | A model that Omarchy set up itself: starting and stopping it, and its key |

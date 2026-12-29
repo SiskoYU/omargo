@@ -162,7 +162,7 @@ struct Ui {
     // On the page with the AIs: this one, in its group, and also what is folded away under it.
     void look(const QString &ai, bool unfolded = false) {
         QMetaObject::invokeMethod(inSettings("header-" + ai), "clicked");
-        QQuickItem *fold = inCard(ai, "performance");
+        QQuickItem *fold = inCard(ai, "fold");
         if (unfolded && !fold->property("open").toBool())
             QMetaObject::invokeMethod(fold, "clicked");
         QTest::qWait(100);
@@ -1891,25 +1891,20 @@ private slots:
     // How a model on this PC is asked to work, and what that made of it.
     void howALocalModelWorks() {
         Ui ui;
-        const QVariantMap usual{{"direct", false}, {"canBeDirect", true}, {"context", 16384}, {"compact", false}, {"normalized", false}, {"usual", true}, {"suggested", false}, {"measured", true}};
-        ui.providers.change("ollama", {{"tuning", usual}});
+        ui.providers.change("ollama", {{"tuning", tuning(true)}});
         QVERIFY(ui.openSettings());
         const auto part = [&](const char *name) { return ui.inCard("ollama", name); };
-        // The one in use is shown by itself, and this is folded away under it.
-        QTRY_VERIFY(part("performance")->isVisible());
-        QVERIFY(!part("tuning")->isVisible());
-        Ui::reach(part("performance"));
+        // The one in use is shown by itself, with this under it.
         QTRY_VERIFY(part("tuning")->isVisible());
         QVERIFY(!ui.inCard("chatgpt", "tuning")->isVisible());
         QTest::qWait(400);
         ui.providers.calls.clear();
-        QCOMPARE(part("preset")->property("text").toString(), QString("Use the measured settings"));
+        QCOMPARE(part("resetTuning")->property("text").toString(), QString("Standard settings"));
         QVERIFY(!part("resetTuning")->isEnabled());
         QVERIFY(!part("pressing")->isVisible());
-        Ui::reach(part("preset"));
         for (const char *option : {"direct", "compact", "normalized"})
             Ui::reach(part(option));
-        QCOMPARE(ui.providers.calls, QStringList({"preset ollama", "tune ollama direct true", "tune ollama compact true", "tune ollama normalized true"}));
+        QCOMPARE(ui.providers.calls, QStringList({"tune ollama direct true", "tune ollama compact true", "tune ollama normalized true"}));
         ui.providers.calls.clear();
         part("context")->forceActiveFocus(Qt::TabFocusReason);
         QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
@@ -1919,17 +1914,17 @@ private slots:
         QCOMPARE(ui.providers.calls, QStringList{"tune ollama context 8192"});
         ui.providers.calls.clear();
 
-        QVariantMap tuned{{"direct", true}, {"canBeDirect", true}, {"context", 8192}, {"compact", true}, {"normalized", true}, {"usual", false}, {"suggested", true}, {"measured", true}};
+        QVariantMap tuned = tuning(false);
         ui.providers.change("ollama", {{"tuning", tuned}});
         QVERIFY(part("direct")->property("checked").toBool() && part("compact")->property("checked").toBool());
-        QVERIFY(!part("preset")->isEnabled() && part("resetTuning")->isEnabled());
+        QVERIFY(part("resetTuning")->isEnabled());
         QVERIFY(part("pressing")->property("text").toString().contains("only presses controls that the app names"));
         tuned["tried"] = QVariantMap{{"hits", 5}, {"of", 6}, {"ok", true}};
         ui.providers.change("ollama", {{"tuning", tuned}});
         QVERIFY(part("pressing")->property("text").toString().contains("hit 5 of 6 buttons"));
 
         const auto score = [](const char *name, int pointed, int chosen, int late, double seconds) {
-            return QVariantMap{{"name", name}, {"pointed", pointed}, {"points", 6}, {"chosen", chosen}, {"choices", 3}, {"missed", 9 - pointed - chosen - late}, {"timedOut", late}, {"seconds", seconds}, {"onCard", 78}};
+            return QVariantMap{{"name", name}, {"pointed", pointed}, {"points", 6}, {"chosen", chosen}, {"choices", 6}, {"missed", 12 - pointed - chosen - late}, {"timedOut", late}, {"seconds", seconds}, {"onCard", 78}};
         };
         Ui::reach(part("compare"));
         QCOMPARE(ui.providers.calls, QStringList{"compare ollama"});
@@ -5378,15 +5373,36 @@ private slots:
     // ---- The page with the AIs ----
 
 private:
-    static QVariantMap score(const char *name, int pointed, int chosen, int late, double seconds, int onCard = 78, int points = 6, int choices = 3) {
+    static QVariantMap score(const char *name, int pointed, int chosen, int late, double seconds, int onCard = 78, int points = 6, int choices = 6) {
         return {{"name", name}, {"pointed", pointed}, {"points", points}, {"chosen", chosen}, {"choices", choices}, {"missed", points + choices - pointed - chosen - late},
                 {"timedOut", late}, {"seconds", seconds}, {"onCard", onCard}};
     }
+    // Of the user's own.
     static QVariantMap tuning(bool usual) {
-        return {{"direct", !usual}, {"canBeDirect", true}, {"context", usual ? 16384 : 8192}, {"compact", !usual}, {"normalized", !usual}, {"steady", false},
-                {"usual", usual}, {"suggested", !usual}, {"measured", true}};
+        return {{"automatic", false}, {"from", "own"}, {"direct", !usual}, {"canBeDirect", true}, {"context", usual ? 16384 : 8192}, {"contexts", QVariantList{8192, 16384, 32768}},
+                {"compact", !usual}, {"normalized", !usual}, {"steady", false}, {"usual", usual}, {"points", usual}, {"against", "best"}};
     }
-    static QVariantMap lessTuning() { return {{"compact", true}, {"normalized", false}, {"usual", false}, {"suggested", false}, {"measured", false}}; }
+    // On a server that can be asked less.
+    static QVariantMap lessTuning() {
+        return {{"automatic", false}, {"from", "own"}, {"compact", true}, {"normalized", false}, {"usual", false}, {"points", false}, {"against", "usual"}};
+    }
+    // Up to Omargo, and where it has that from.
+    static QVariantMap automatic(const char *from, const QVariantMap &found = {}) {
+        QVariantMap all = tuning(false);
+        all.insert({{"automatic", true}, {"from", from}, {"against", "usual"}, {"points", false}});
+        if (!found.isEmpty())
+            all["found"] = found;
+        return all;
+    }
+    static QVariantMap found(int right, int late = 0, double seconds = 11, bool old = false) {
+        return {{"on", QDate::currentDate().toString(Qt::ISODate)}, {"right", right}, {"of", 12}, {"late", late}, {"seconds", seconds}, {"old", old}};
+    }
+    static QVariantMap searching(const char *stage, int way = 1, int ways = 4, const QVariantMap &best = {}) {
+        QVariantMap all{{"running", true}, {"message", ""}, {"stage", stage}, {"way", way}, {"ways", ways}};
+        if (!best.isEmpty())
+            all["best"] = best;
+        return all;
+    }
     // Every one there is in the real list, so that the page has as much to find room for.
     static void addTheRest(FakeProviders &providers) {
         const QVariantMap server = providers.find("llamacpp"), company = providers.find("anthropic");
@@ -5421,8 +5437,17 @@ private:
              }, true, "scores"},
             {"comparing", "ollama", [](Ui &ui) {
                  ui.providers.change("ollama", {{"tuning", tuning(true)}});
-                 ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8.4), score("suggested", 0, 0, 0, 0, -1, 0, 0)}, false, "");
+                 ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8.4), score("best", 0, 0, 0, 0, -1, 0, 0)}, false, "");
              }, true, "compare"},
+            {"automatic", "ollama", [](Ui &ui) {
+                 QVariantMap all = automatic("found", found(11));
+                 all["tried"] = QVariantMap{{"hits", 6}, {"of", 6}, {"ok", true}};
+                 ui.providers.change("ollama", {{"tuning", all}});
+             }, false, "findBest"},
+            {"searching", "ollama", [](Ui &ui) {
+                 ui.providers.change("ollama", {{"tuning", automatic("shipped")}, {"search", searching("trying", 2, 4, {{"right", 8}, {"of", 12}, {"seconds", 10.4}})},
+                                                {"leftOut", QStringList{"deepseek-r1:8b isn't in the list: it can't see pictures.", "And 1 more."}}});
+             }, false, "searchLine"},
             {"missing", "llamacpp", change("llamacpp", {{"command", "llama-server -hf unsloth/Qwen3.5-4B-GGUF:UD-Q4_K_XL"}}), false, "copyCommand"},
             {"elsewhere", "custom", change("custom", {{"address", "http://192.168.1.2:8000/v1"}, {"state", "ready"}, {"proof", "unsure"}, {"status", "This server doesn't say which models it has."},
                                                       {"byName", true}, {"model", "some-vl"}, {"leavesPc", true},
@@ -5615,10 +5640,10 @@ private slots:
         const auto text = [&](const char *name) { return part(name)->property("text").toString(); };
         QTest::qWait(250);
         ui.providers.calls.clear();
-        const double below = part("performance")->mapToScene(QPointF()).y();
+        const double below = part("fold")->mapToScene(QPointF()).y();
         const auto stays = [&] {
             QTest::qWait(250);
-            return qFuzzyCompare(part("performance")->mapToScene(QPointF()).y(), below);
+            return qFuzzyCompare(part("fold")->mapToScene(QPointF()).y(), below);
         };
         QCOMPARE(text("test"), QString("Test model"));
         QVERIFY(part("untested")->isVisible() && !part("outcome")->isVisible());
@@ -5661,27 +5686,23 @@ private slots:
             QTRY_VERIFY(ui.inSettings("card-ollama"));
             QTest::qWait(150);
         };
-        ui.look("ollama", true);
+        ui.look("ollama");
         Ui::reach(part("compare"));
+        QVERIFY(!part("test")->isEnabled());
         away();
-        ui.providers.compareSays("ollama", {score("now", 2, 0, 0, 8, -1, 3, 0), score("suggested", 0, 0, 0, 0, -1, 0, 0)}, false, "");
+        ui.providers.compareSays("ollama", {score("now", 2, 0, 0, 8, -1, 3, 0), score("best", 0, 0, 0, 0, -1, 0, 0)}, false, "");
         back();
         QVERIFY(part("compare")->isVisible());
         QCOMPARE(text("compare"), QString("Cancel"));
         QVERIFY(part("scores")->isVisible() && !part("verdict")->isVisible());
-        // Folded away it still says that it goes on.
-        QCOMPARE(text("performance"), QString("Performance & connection"));
-        QMetaObject::invokeMethod(part("performance"), "clicked");
-        QVERIFY(!part("tuning")->isVisible() && text("performance").contains("comparing"));
-
         // Also after the whole window was gone.
         ui.settingsWindow()->close();
         QTRY_VERIFY(!ui.settingsWindow());
         QVERIFY(ui.openSettings());
         QTRY_COMPARE(text("compare"), QString("Cancel"));
-        ui.providers.compareSays("ollama", {score("now", 2, 3, 1, 12), score("suggested", 5, 3, 0, 8)}, true, "");
+        ui.providers.compareSays("ollama", {score("now", 2, 3, 1, 12), score("best", 5, 3, 0, 8)}, true, "");
         QCOMPARE(text("compare"), QString("Compare"));
-        QCOMPARE(text("verdict"), QString("“With the small-model settings” got more of these tasks right. “Use the measured settings” above sets it that way."));
+        QCOMPARE(text("verdict"), QString("“What Omargo would choose” got more of these tasks right. Turn on “Choose the settings for me” to use it."));
 
         // Beside each other where there is room, otherwise under each other, and still the same ones.
         QList<QQuickItem *> setups;
@@ -5698,14 +5719,204 @@ private slots:
             QCOMPARE(setups[0]->y() == setups[1]->y(), width > 600);
             QCOMPARE(setups[0]->x() == setups[1]->x(), width < 600);
         }
+        ui.providers.compareSays("ollama", {score("now", 2, 3, 1, 12), score("usual", 5, 3, 0, 8)}, true, "");
+        QCOMPARE(text("verdict"), QString("“Standard settings” got more of these tasks right. The button “Standard settings” above sets it that way."));
         // Right as often, the quicker one; and no word about which when it stopped halfway.
-        ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8), score("suggested", 5, 3, 0, 20)}, true, "");
-        QCOMPARE(text("verdict"), QString("Both got as many right, and “As it is set now” was quicker. You can leave it as it is."));
-        ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8), score("suggested", 5, 3, 0, 8.2)}, true, "");
+        ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8), score("best", 5, 3, 0, 20)}, true, "");
+        QCOMPARE(text("verdict"), QString("Both got as many right, and “Your settings” was quicker. You can leave it as it is."));
+        ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8), score("best", 5, 3, 0, 8.2)}, true, "");
         QVERIFY(text("verdict").startsWith("Both did equally well"));
-        ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8), score("suggested", 1, 0, 0, 8, -1, 1, 0)}, true, "It stopped.");
+        ui.providers.compareSays("ollama", {score("now", 5, 3, 0, 8), score("best", 1, 0, 0, 8, -1, 1, 0)}, true, "It stopped.");
         QVERIFY(!part("verdict")->isVisible() && part("comparison")->isVisible());
         QCOMPARE(text("comparison"), QString("It stopped."));
+    }
+
+    // What is in use, where that comes from, and what can be done about it.
+    void omargoChoosesTheSettings_data() {
+        QTest::addColumn<QVariantMap>("tuning");
+        QTest::addColumn<QVariantMap>("search");
+        QTest::addColumn<QString>("says");
+        QTest::addColumn<QString>("button"); // Or nothing, without one.
+        QTest::addColumn<QString>("line");
+        const QVariantMap idle{{"running", false}, {"message", ""}}, best{{"right", 8}, {"of", 12}, {"seconds", 10.4}};
+        const QString day = QLocale().toString(QDate::currentDate(), "d MMMM"), find = "Find the best settings", again = "Find them again";
+        const QString takes = "This takes a few minutes, and on a slow PC half an hour or more. It only uses made-up tasks, nothing from your screen.";
+        QTest::newRow("standard") << automatic("standard") << idle << "This model wasn't tried out yet, so it works with the standard settings. Omargo can find out what works best." << find << takes;
+        QTest::newRow("shipped") << automatic("shipped") << idle
+            << "These worked best for this model on a PC with a 6 GB graphics card. Omargo can find out what works best on yours." << find << takes;
+        QTest::newRow("found") << automatic("found", found(12)) << idle << "Found on " + day + ": 12 of 12 made-up tasks right, about 11 seconds each." << again << takes;
+        QTest::newRow("found, quick") << automatic("found", found(7, 0, 0.8)) << idle << "Found on " + day + ": 7 of 12 made-up tasks right, about a second each." << again << takes;
+        QTest::newRow("found, poor") << automatic("found", found(6, 2)) << idle
+            << "The best that Omargo found on " + day + ", but only 6 of 12 made-up tasks were right. Another model may do better." << again << takes;
+        QTest::newRow("too slow") << automatic("found", found(0, 6)) << idle
+            << "On " + day + " this model was too slow to answer most of the made-up tasks within a minute, so it works with the usual settings for it. A smaller model may do better." << again << takes;
+        QTest::newRow("nothing right") << automatic("found", found(0, 5)) << idle
+            << "On " + day + " this model got none of the made-up tasks right, so it works with the usual settings for it. Another model may do better." << again << takes;
+        QTest::newRow("updated") << automatic("found", found(12, 0, 11, true)) << idle
+            << "This model was updated after its settings were found on " + day + ". It keeps them, but find them again to be sure." << find << takes;
+        QTest::newRow("loading") << automatic("standard") << searching("loading") << "This model wasn't tried out yet" << "Stop" << "Checking how much of the model fits on the graphics card…";
+        QTest::newRow("the first way") << automatic("standard") << searching("trying") << "This model wasn't tried out yet" << "Stop" << "Trying way 1 of at most 4. You can close this window.";
+        QTest::newRow("a later way") << automatic("standard") << searching("trying", 2, 2, best) << "This model wasn't tried out yet" << "Stop"
+                                     << "Trying way 2 of at most 2. Best so far: 8 of 12 right, about 10 seconds each. You can close this window.";
+        QTest::newRow("checking") << automatic("standard") << searching("checking", 2, 4, best) << "This model wasn't tried out yet" << "Stop" << "Checking the best one once more, with new pictures.";
+        QTest::newRow("waiting") << automatic("standard") << searching("waiting", 2, 4, best) << "This model wasn't tried out yet" << "Stop" << "Waiting until Omargo is done with your request.";
+        QTest::newRow("their own") << tuning(true) << idle << "You choose the settings. Turn this on to leave that to Omargo." << QString() << QString();
+        QVariantMap own = tuning(false);
+        QTest::newRow("their own, searching") << own << searching("trying")
+            << "You choose the settings. Omargo is still looking for the best ones, and uses those once you turn this on." << "Stop" << "Trying way 1 of at most 4. You can close this window.";
+        own["found"] = found(12);
+        QTest::newRow("their own, and found") << own << idle << "You choose the settings. Turn this on to use what Omargo found on " + day + "." << QString() << QString();
+    }
+    void omargoChoosesTheSettings() {
+        QFETCH(QVariantMap, tuning);
+        QFETCH(QVariantMap, search);
+        QFETCH(QString, says);
+        QFETCH(QString, button);
+        QFETCH(QString, line);
+        const bool on = tuning["automatic"].toBool(), searches = search["running"].toBool();
+        Ui ui;
+        ui.providers.change("ollama", {{"tuning", tuning}, {"search", search}});
+        QVERIFY(ui.openSettings());
+        const auto part = [&](const char *name) { return ui.inCard("ollama", name); };
+        QTRY_VERIFY(part("tuning")->isVisible());
+        QCOMPARE(part("automatic")->property("checked").toBool(), on);
+        QString standing;
+        walk(part("tuning"), [&](QQuickItem *one) {
+            if (one->property("title").toString() == "Choose the settings for me")
+                standing = one->property("about").toString();
+        });
+        QVERIFY2(standing.startsWith(says), qPrintable(standing));
+        QCOMPARE(part("findBest")->isVisible(), !button.isEmpty());
+        QCOMPARE(part("searchLine")->isVisible(), !button.isEmpty());
+        if (!button.isEmpty()) {
+            QCOMPARE(part("findBest")->property("text").toString(), button);
+            QCOMPARE(part("searchLine")->property("text").toString(), line);
+        }
+        // Only who chooses gets to see what there is to choose.
+        for (const char *own : {"ownSettings", "direct", "context", "compact", "normalized", "steady", "compare"})
+            QVERIFY2(part(own)->isVisible() == !on, own);
+        // The model does one thing at a time.
+        QCOMPARE(part("test")->isEnabled(), !searches);
+        if (!on)
+            QCOMPARE(part("compare")->isEnabled(), !searches);
+        for (const int width : {420, 1024, 1500, 2400}) {
+            ui.settingsWindow()->resize(width, 900);
+            QTest::qWait(150);
+            QCOMPARE(QString::number(width) + ": " + faults(ui.settingsWindow()).join('\n'), QString::number(width) + ": ");
+        }
+    }
+
+    // Turned on and off, begun and stopped, from the page and also when it was away.
+    void aSearchOutlivesThePage() {
+        Ui ui;
+        ui.providers.change("ollama", {{"tuning", automatic("shipped")}});
+        QVERIFY(ui.openSettings());
+        const auto part = [&](const char *name) { return ui.inCard("ollama", name); };
+        const auto text = [&](const char *name) { return part(name)->property("text").toString(); };
+        QTRY_VERIFY(part("tuning")->isVisible());
+        // It says what finds that out, and that is there.
+        QVERIFY(text("pressing").contains("“Find the best settings”") && !part("searchNote")->isVisible());
+        ui.providers.calls.clear();
+        Ui::reach(part("findBest"));
+        QCOMPARE(ui.providers.calls, QStringList{"findBest ollama"});
+        QCOMPARE(text("findBest"), QString("Stop"));
+        Ui::reach(part("automatic"));
+        QCOMPARE(ui.providers.calls.last(), QString("setAutomatic ollama false"));
+        QVERIFY(part("ownSettings")->isVisible() && part("findBest")->isVisible());
+        QVERIFY(text("pressing").contains("“Compare”"));
+        ui.settingsWindow()->close();
+        QTRY_VERIFY(!ui.settingsWindow());
+        ui.providers.change("ollama", {{"search", searching("checking", 2, 4)}});
+        QVERIFY(ui.openSettings());
+        QTRY_VERIFY(part("tuning")->isVisible());
+        QVERIFY(text("searchLine").startsWith("Checking"));
+        Ui::reach(part("automatic"));
+        Ui::reach(part("findBest"));
+        QCOMPARE(ui.providers.calls.last(), QString("stopFinding ollama"));
+        QCOMPARE(text("findBest"), QString("Find the best settings"));
+        QVERIFY(part("searchNote")->isVisible());
+        QCOMPARE(text("searchNote"), QString("You stopped this. Nothing was changed."));
+        // What is known of pressing at a place, in either case.
+        QVariantMap all = automatic("found", found(12));
+        all["tried"] = QVariantMap{{"hits", 3}, {"of", 6}, {"ok", false}};
+        ui.providers.change("ollama", {{"tuning", all}});
+        QCOMPARE(text("pressing"), QString("It hit only 3 of 6 buttons in a picture, so it only presses controls that the app names."));
+        all["tried"] = QVariantMap{{"hits", 6}, {"of", 6}, {"ok", true}};
+        ui.providers.change("ollama", {{"tuning", all}});
+        QCOMPARE(text("pressing"), QString("It hit 6 of 6 buttons in a picture, so it may also press at a place in one."));
+        // With settings of their own it may press all the same.
+        all["tried"] = QVariantMap{{"hits", 1}, {"of", 6}, {"ok", false}};
+        all["points"] = true;
+        ui.providers.change("ollama", {{"tuning", all}});
+        QCOMPARE(text("pressing"), QString("It hit only 1 of 6 buttons in a picture. With the settings you chose it may still press at a place in one, and miss."));
+        all.remove("tried");
+        ui.providers.change("ollama", {{"tuning", all}});
+        QVERIFY(!part("pressing")->isVisible());
+    }
+
+    // While the model is being tested there is nothing to begin, and what goes away
+    // takes no keys with it.
+    void nothingBeginsDuringATest() {
+        Ui ui;
+        ui.providers.change("ollama", {{"tuning", automatic("shipped")}});
+        QVERIFY(ui.openSettings());
+        const auto part = [&](const char *name) { return ui.inCard("ollama", name); };
+        QTRY_VERIFY(part("tuning")->isVisible());
+        QVERIFY(part("findBest")->isEnabled());
+        Ui::reach(part("test"));
+        QVERIFY(!part("findBest")->isEnabled());
+        emit ui.providers.tested("ollama", true, "");
+        QVERIFY(part("findBest")->isEnabled());
+        ui.providers.change("ollama", {{"tuning", tuning(true)}, {"search", searching("trying")}});
+        QTRY_VERIFY(part("findBest")->isVisible());
+        part("findBest")->forceActiveFocus(Qt::TabFocusReason);
+        ui.providers.calls.clear();
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
+        QCOMPARE(ui.providers.calls, QStringList{"stopFinding ollama"});
+        QVERIFY(!part("findBest")->isVisible() && !part("findBest")->hasActiveFocus());
+        QVERIFY(part("automatic")->hasActiveFocus());
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Return);
+        QVERIFY(!ui.providers.calls.contains("findBest ollama"));
+    }
+
+    // Beside what there is to compare with, it says so; and without anything it can't.
+    void thereHasToBeSomethingToCompareWith() {
+        Ui ui;
+        ui.providers.change("ollama", {{"tuning", tuning(true)}});
+        QVERIFY(ui.openSettings());
+        const auto part = [&](const char *name) { return ui.inCard("ollama", name); };
+        QTRY_VERIFY(part("compare")->isVisible());
+        const auto about = [&] {
+            QString said;
+            walk(part("tuning"), [&](QQuickItem *one) {
+                if (one->property("title").toString() == "Compare")
+                    said = one->property("about").toString();
+            });
+            return said;
+        };
+        QVERIFY(part("compare")->isEnabled() && about().contains("the ones Omargo would choose"));
+        QVariantMap other = tuning(false);
+        other["against"] = "usual";
+        ui.providers.change("ollama", {{"tuning", other}});
+        QVERIFY(part("compare")->isEnabled() && about().contains("with the standard settings"));
+        other["against"] = "";
+        ui.providers.change("ollama", {{"tuning", other}});
+        QVERIFY(!part("compare")->isEnabled() && about().contains("nothing to compare them with yet"));
+        ui.providers.compareSays("ollama", {score("now", 3, 0, 0, 8, -1, 3, 0), score("best", 0, 0, 0, 0, -1, 0, 0)}, false, "");
+        QVERIFY(part("compare")->isEnabled() && about().contains("3 of 24 are done"));
+    }
+
+    // Under the models, also when there is none that can do it.
+    void whatIsNotInTheListIsSaid() {
+        Ui ui;
+        ui.providers.change("ollama", {{"leftOut", QStringList{"deepseek-r1:8b isn't in the list: it can't see pictures.", "And 1 more."}}});
+        QVERIFY(ui.openSettings());
+        QTRY_VERIFY(ui.inCard("ollama", "leftOut")->isVisible());
+        QCOMPARE(ui.inCard("ollama", "leftOut")->property("text").toString(), QString("deepseek-r1:8b isn't in the list: it can't see pictures.\nAnd 1 more."));
+        ui.providers.change("ollama", {{"models", QVariantList()}, {"model", ""}, {"state", "model"}, {"tuning", QVariantMap()}});
+        QVERIFY(ui.inCard("ollama", "leftOut")->isVisible());
+        ui.providers.change("ollama", {{"leftOut", QStringList()}});
+        QVERIFY(!ui.inCard("ollama", "leftOut")->isVisible());
     }
 
     // Being ready to be used is one thing, and what is known of it another: only that is said.
@@ -5792,9 +6003,10 @@ private slots:
         const auto shows = [&](const char *name) { return ui.inCard("llamacpp", name)->isVisible(); };
         ui.look("llamacpp", true);
         QVERIFY(!shows("tuning") && shows("connection"));
+        QCOMPARE(ui.inCard("llamacpp", "fold")->property("text").toString(), QString("Connection"));
         ui.providers.change("llamacpp", {{"tuning", lessTuning()}});
         QTest::qWait(100);
-        for (const char *there : {"tuning", "compact", "normalized", "preset", "resetTuning", "compare", "pressing"})
+        for (const char *there : {"tuning", "automatic", "compact", "normalized", "resetTuning", "compare", "pressing"})
             QVERIFY2(shows(there), there);
         for (const char *missing : {"direct", "context", "steady"})
             QVERIFY2(!shows(missing), missing);
@@ -5813,14 +6025,14 @@ private slots:
         QVERIFY(ui.openSettings());
         ui.look("llamacpp");
         QQuickItem *address = ui.inCard("llamacpp", "address");
-        QVERIFY(address->isVisible() && !ui.inCard("llamacpp", "performance")->isVisible());
+        QVERIFY(address->isVisible() && !ui.inCard("llamacpp", "fold")->isVisible());
         Ui::reach(address);
         // A new address is looked up first.
         for (const char *state : {"checking", "ready"}) {
             ui.providers.change("llamacpp", {{"state", state}});
             QVERIFY(address->isVisible() && address->hasActiveFocus());
         }
-        QVERIFY(ui.inCard("llamacpp", "performance")->property("open").toBool());
+        QVERIFY(ui.inCard("llamacpp", "fold")->property("open").toBool());
 
         ui.look("anthropic");
         QVERIFY(ui.inCard("anthropic", "key")->isVisible());

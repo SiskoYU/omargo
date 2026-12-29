@@ -17,7 +17,7 @@ namespace {
 enum Wish {
     Stop, Hide, OpenSettings, Clear, BarAway, BarBack,
     CloseIt, FullScreen, LeaveFullScreen, NextWorkspace, PreviousWorkspace,
-    Louder, Quieter, Mute, Play, Pause, NextTrack, PreviousTrack, Brighter, Dimmer, Screenshot, Lock,
+    Louder, Quieter, Mute, Play, Pause, NextTrack, PreviousTrack, Brighter, Dimmer, Screenshot, Lock, RecordIt, RecordNoMore,
     ScrollDown, ScrollUp, ScrollDownFar, ScrollUpFar, ToTop, ToBottom, Copy, Paste, Cut, Undo, Redo, Save, SelectAll
 };
 
@@ -75,6 +75,13 @@ const Phrases phrases[] = {
                  "schermafbeelding|screenshot nemen"},
     {Lock, "lock|lock screen|lock computer|lock pc|lock laptop|vergrendel|vergrendelen|vergrendel scherm|scherm vergrendelen|vergrendel "
            "computer|vergrendel pc|vergrendel laptop|computer vergrendelen"},
+    // Always with the screen in it: "stop recording" can be about an app that records.
+    {RecordIt, "record screen|start screen recording|start recording screen|start recording of screen|begin screen recording|begin recording screen|screen recording on|start "
+               "schermopname|begin schermopname|begin met schermopname|start met schermopname|schermopname starten|schermopname beginnen|neem scherm op|scherm opnemen|start opname van "
+               "scherm|begin opname van scherm|begin met scherm opnemen|begin met opnemen van scherm|start opnemen van scherm|start scherm opname"},
+    {RecordNoMore, "stop screen recording|stop recording screen|stop recording of screen|end screen recording|finish screen recording|screen recording off|stop "
+                   "schermopname|stop met schermopname|schermopname stoppen|beëindig schermopname|stop opname van scherm|stop met scherm opnemen|stop met opnemen van "
+                   "scherm|stop opnemen van scherm|stop scherm opname"},
 
     {ScrollDown, "scroll down|scroll|page down|scroll bit down|scroll down bit|scroll down little|scroll naar beneden|scroll omlaag|scroll "
                  "beetje naar beneden|scroll beetje omlaag|scroll verder|naar beneden scrollen|omlaag scrollen|pagina omlaag"},
@@ -163,6 +170,7 @@ struct Switch {
     const char *setting;
     const char *called;
     const char *on, *off; // What says it without that name.
+    const char *isOn = "on", *isOff = "off"; // What OwnSettings calls the two.
 };
 
 const Switch switches[] = {
@@ -176,6 +184,11 @@ const Switch switches[] = {
     {"presentation", "command bar|commandbar|commandobalk", "use command bar|command bar back on|gebruik commandobalk", "stop using command bar|gebruik geen commandobalk"},
     // Not "debugging", which is also what somebody does in the app in front of them.
     {"debug_log", "debug log|debuglog|debug logging|debug logboek", "", ""},
+    // To stop listening for now is a word of its own: Word::Deaf.
+    {"listening", "always listening|permanent listening|constant listening|continuous listening|altijd luisteren|permanent luisteren|continu luisteren|constant luisteren",
+     "always listening|do permanent listening|do always listening|always listen|always listen to me|keep listening|keep listening to me|listen all time|listen permanently|listen continuously|"
+     "listen constantly|altijd luisteren|luister altijd|luister altijd naar me|blijf luisteren|blijf naar me luisteren|luister permanent|luister continu|luister constant|permanent luisteren",
+     "only listen while i hold key|only listen while i hold shortcut|luister alleen als ik toets vasthoud|luister alleen als ik toetsen vasthoud", "always", "held"},
 };
 
 const QHash<QString, Instant::Command> &ownSwitches() {
@@ -195,14 +208,14 @@ const QHash<QString, Instant::Command> &ownSwitches() {
                 names << "your " + name << "je " + name << "jouw " + name;
             for (const QString &name : std::as_const(names)) {
                 for (const char *way : {"%1 on", "on %1", "%1 aan", "enable %1", "activate %1", "switch %1 on", "switch on %1", "schakel %1 in", "%1 inschakelen", "%1 aanzetten", "activeer %1"})
-                    add(QString::fromUtf8(way).arg(name), "on");
+                    add(QString::fromUtf8(way).arg(name), one.isOn);
                 for (const char *way : {"%1 off", "off %1", "%1 uit", "disable %1", "deactivate %1", "switch %1 off", "switch off %1", "schakel %1 uit", "%1 uitschakelen", "%1 uitzetten", "deactiveer %1"})
-                    add(QString::fromUtf8(way).arg(name), "off");
+                    add(QString::fromUtf8(way).arg(name), one.isOff);
             }
             for (const QString &said : QString::fromUtf8(one.on).split('|'))
-                add(said, "on");
+                add(said, one.isOn);
             for (const QString &said : QString::fromUtf8(one.off).split('|'))
-                add(said, "off");
+                add(said, one.isOff);
         }
         return found;
     }();
@@ -423,16 +436,23 @@ QString Instant::pressed(const QString &request) {
     return match.capturedLength(1) > 0 && keys.match(name).hasMatch() ? QString() : name;
 }
 
-Instant::Command Instant::ahead(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned) {
-    static const QRegularExpression parts("^(.{3,80}?)(?:\\s*[,;]\\s*(?:(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+)?"
+Instant::Command Instant::ahead(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned, QString *rest) {
+    if (rest)
+        rest->clear();
+    // A greeting isn't the first part of anything.
+    static const QRegularExpression greeting("^(?:(?:hey|hi|hello|ok|okay|oké|so|well|now|hoi|hé|hee|nou|dus|omargo|please|alsjeblieft)\\b[\\s,.!]*)+", QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression parts("^(.{3,80}?)(?:(?:\\s*[,;]|[.!])\\s+(?:(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+)?"
                                           "|\\s+(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+)(?=\\S)",
                                           QRegularExpression::CaseInsensitiveOption);
-    const auto first = parts.match(request.simplified());
+    const QString whole = request.simplified().remove(greeting);
+    const auto first = parts.match(whole);
     if (!first.hasMatch())
         return {};
     Command command = match(first.captured(1), apps, windows, learned);
     if (command.actions.size() != 1 || command.actions[0].type != Action::Open)
         return {};
+    if (rest)
+        *rest = whole.mid(first.capturedEnd());
     for (const App &app : apps.all())
         if (app.id == command.actions[0].text)
             // One more terminal is safe, and one that is there may be busy.
@@ -468,6 +488,17 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
     }
 
     const QString plain = withoutFillers(said);
+    // Only where there is something that records.
+    const auto record = [binds](const QString &own) {
+        const QList<Binds::Bind> all = binds ? binds->all() : QList<Binds::Bind>();
+        const bool can = std::any_of(all.begin(), all.end(), [&own](const Binds::Bind &bind) { return bind.own == own; });
+        return can ? Command{{}, own == "record stop" ? tr("Stopping the recording") : tr("Recording the screen"), "record", {}, false, {}, own} : Command{};
+    };
+    static const QRegularExpression heard("^(.+?) (?:with|met) ((?:(?:sound|audio|geluid|microphone|mic|microfoon|and|en) ?)+)$");
+    if (const auto with = heard.match(plain); with.hasMatch() && wishes().value(with.captured(1), Stop) == RecordIt) {
+        static const QRegularExpression sound("sound|audio|geluid"), microphone("mic");
+        return record(QStringList{"record", sound.match(with.captured(2)).hasMatch() ? "sound" : "", microphone.match(with.captured(2)).hasMatch() ? "microphone" : ""}.join(' ').simplified());
+    }
     static const QRegularExpression pointing("\\b(this|dit|deze)\\b", QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression making("\\b(make|maak|maken)\\b", QRegularExpression::CaseInsensitiveOption);
     static const QSet<QString> bare{"hide", "verberg", "verbergen", "clear", "wis", "wissen", "leeg", "leegmaken", "lock", "vergrendel", "vergrendelen",
@@ -521,6 +552,8 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
         case Dimmer: return {{key("XF86MonBrightnessDown")}, tr("Dimmer"), {}};
         case Screenshot: return {{}, tr("Screenshot"), "screenshot"};
         case Lock: return {{}, tr("Locking the screen"), "lock"};
+        case RecordIt: return record("record");
+        case RecordNoMore: return record("record stop");
         case ScrollDown: return scroll(5, tr("Scrolling down"));
         case ScrollUp: return scroll(-5, tr("Scrolling up"));
         case ScrollDownFar: return scroll(15, tr("Scrolling down"));
@@ -552,6 +585,8 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
         if (!bind)
             return Command{};
         Action press;
+        if (!bind->own.isEmpty())
+            return record(bind->own);
         press.type = Action::Shortcut;
         press.text = bind->does;
         press.keys = bind->keys;
@@ -608,7 +643,7 @@ Instant::Word Instant::word(const QString &said) {
                   "op|houd op|hou maar op|ophouden|annuleer|annuleren|annuleer dat|halt|stopp|hör auf|abbrechen|arrête|arrête toi|para|detente|basta");
         add(Word::Deaf, "stop listening|don't listen|do not listen|quit listening|stop listening to me|microphone off|turn off the microphone|turn the microphone off|mute yourself|go to "
                   "sleep|stop met luisteren|stop maar met luisteren|niet meer luisteren|luister niet meer|luister niet|microfoon uit|zet de microfoon uit|zet je microfoon "
-                  "uit|doe de microfoon uit|ga maar slapen|ga slapen|hör auf zuzuhören|mikrofon aus|arrête d'écouter|deja de escuchar");
+                  "uit|doe de microfoon uit|stoppen met luisteren|ophouden met luisteren|hou op met luisteren|ga maar slapen|ga slapen|hör auf zuzuhören|mikrofon aus|arrête d'écouter|deja de escuchar");
         add(Word::Wait, "wait|wait a moment|wait a minute|wait a second|hold on|hang on|one moment|just a moment|pause|wacht|wacht even|wacht eens|wacht eens even|even wachten|momentje|een "
                   "momentje|ogenblikje|pauze|pauzeer|warte|warte mal|moment|einen moment|attends|un moment|espera|un momento");
         add(Word::Quiet, "quiet|be quiet|hush|shush|enough|that's enough|that is enough|stop talking|stop reading|stil|wees stil|wees eens stil|wees even stil|stil maar|still|be still|wees still|wees even still|hou je mond|hou even je mond|hou op met praten|stop met praten|stop met "
@@ -622,6 +657,13 @@ Instant::Word Instant::word(const QString &said) {
     QString plain = wordsOf(said);
     if (const auto found = all.constFind(plain); found != all.constEnd())
         return *found;
+    // "You can stop listening", "je mag nu stoppen met luisteren". A yes said like that
+    // is something else.
+    static const QRegularExpression may("^((ok|oke|oké|okay|nou|hey|hé|omargo|thanks|bedankt) )*(you (can|may|could)|(je|jij|u) (mag|kan|kunt)|(kun|kan|wil|wilt|kunt|mag) (je|jij|u)|(can|could|will|would) you) ((please|now|then|just|nu|even|eens|maar|dan|wel|weer) )*(?=\\S)");
+    static const QRegularExpression thanks("( (thanks|thank you|bedankt|dank je|dank je wel|dank u))+$");
+    if (may.match(plain).hasMatch())
+        if (const Word word = all.value(QString(plain).remove(may).remove(thanks).remove(please), Word::None); word == Word::Deaf || word == Word::Stop || word == Word::Wait || word == Word::Quiet || word == Word::GoOn)
+            return word;
     // "Ja maar" is the beginning of something else, and "nou ja" is a sigh.
     const bool unsure = hesitant.match(plain).hasMatch();
     plain = plain.remove(please).trimmed().replace(repeated, "\\1");
@@ -839,6 +881,51 @@ Instant::SignIn Instant::signIn(const QString &said) {
             else if (!onlyNamed && !about.match(before + ' ' + front).hasMatch() && !later.match(rest).hasMatch() && !other.match(front).hasMatch())
                 wish = SignIn::Asked;
         }
+    }
+    return wish;
+}
+
+Instant::Recording Instant::recording(const QString &said) {
+    static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    static const QRegularExpression records("\\b(record(ing)?|capture|screen ?cast|opnemen|opname|schermopname|filmen|aufnehmen|aufnahme|bildschirmaufnahme|enregistre\\w*|graba\\w*)\\b|\\bfilm (my |the |this |mijn |het |de |dit )?(whole |hele )?(screen|display|monitor|desktop|scherm|beeldscherm|bureaublad)\\b|\\bneem\\b.*\\bop\\b|\\bnimm\\b.*\\bauf\\b", loose),
+        screen("\\b(screen|display|monitor|desktop|video|screen ?cast|scherm|beeldscherm|bureaublad|schermopname|bildschirm\\w*|écran|pantalla)\\b", loose),
+        // To end one, or to leave it, is no wish for another.
+        no("\\b(no|not|never|stop|end|finish|without|\\w+n't|dont|nee|niet|nooit|geen|zonder|stoppen|beëindig|nein|nicht|kein\\w*|stopp\\w*|pas|arrête\\w*|para)\\b", loose),
+        voice("\\b(microphone|mic|voice|narrat\\w*|commentary|talk(ing)?|speak(ing)?|microfoon|stem|praat|praten|vertel\\w*|commentaar|mikrofon|stimme|micro|microphones?|micr[oó]fono|voix|voz)\\b", loose);
+    static const QRegularExpression pause("[.!?…;\\n]+");
+    Recording wish;
+    for (const QString &sentence : QString(said).replace(QChar(0x2019), '\'').split(pause, Qt::SkipEmptyParts)) {
+        wish.microphone |= voice.match(sentence).hasMatch() && !no.match(sentence).hasMatch();
+        if (!records.match(sentence).hasMatch() || !screen.match(sentence).hasMatch())
+            continue;
+        wish.denied = no.match(sentence).hasMatch();
+        wish.asked = !wish.denied;
+    }
+    return wish;
+}
+
+Instant::Closing Instant::closing(const QString &said) {
+    static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    static const QRegularExpression pause("[!?…;,:\\n]+|\\.(?=\\s|$)|\\s[-–—]+\\s|\\b(and|then|en|daarna|dan|und)\\b", loose),
+        closes("\\b(close|sluit(en)?|afsluiten|af te sluiten|te sluiten|dichtdoen|dicht (doen|maken)|schließen?|schliess(e|en)?|zumachen)\\b", loose),
+        shuts("\\bshut\\b(?=.* (window|app|program|browser)\\b)|\\b(doe|maak)\\b(?=.*\\bdicht\\b)|\\b(mag|kan)\\b(?=.* dicht\\b)|\\bmach\\b(?=.*\\bzu\\b)", loose),
+        no("\\b(no|not|never|cannot|without|\\w+n't|dont|nee|niet|nooit|geen|zonder|hoeft|nein|nicht|nie|kein\\w*)\\b", loose),
+        // More than one, a part of one, a question, or something they do themselves.
+        other("\\b(all|both|every\\w*|each|windows|apps|other|others|rest|tabs?|tabblad(en)?|(web ?)?(page|site|pagina|seite)s?|file|document|account|dialog|popup|menu|alle|alles|allebei|beide|vensters|andere|bestand|to|by|enough|up|friend|deal|call"
+              "|how|where|why|when|what|which|who|if|before|after|until|unless|once|while|did|does|i|i'll|i'm|we|he|she|they|is|are|was|were|hoe|waar|waarom|wanneer|wat|welke|wie|als|of|voordat|nadat|zodra|totdat|ik|hij|zij|wij"
+              "|wenn|bevor|nachdem|ich|wie|warum|later|straks|später|remind|write|type|say|search|schrijf|typ|zeg|zoek)\\b", loose),
+        filler("\\b(ok|okay|oke|oké|well|yes|yeah|ja|hey|hé|omargo|can|could|will|would|you|please|go ahead|just|as well|also|too|again|for me|for now|now|down|thanks|thank you|alright|right|so|great|excellent|perfect|good"
+               "|kun|kan|kunt|wil|wilt|mag|je|jij|u|even|eens|maar|ook|wel|gewoon|graag|alsjeblieft|alstublieft|voor mij|hoor|nu|goed|prima|bedankt|dicht|af|doe|maak|bitte|mal|du|kannst|jetzt|zu|mach|auch)\\b", loose),
+        shutting("\\bshut\\b", loose);
+    Closing wish;
+    for (const QString &sentence : QString(said).replace(QChar(0x2019), '\'').split(pause, Qt::SkipEmptyParts)) {
+        if (!closes.match(sentence).hasMatch() && !shuts.match(sentence).hasMatch())
+            continue;
+        const QString called = QString(sentence).remove(closes).remove(shutting).remove(filler).simplified();
+        if (no.match(sentence).hasMatch())
+            wish = {false, true, {}};
+        else if (!other.match(sentence).hasMatch() && called.count(' ') < 5)
+            wish = {true, false, called};
     }
     return wish;
 }

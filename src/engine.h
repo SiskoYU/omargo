@@ -93,6 +93,9 @@ public:
     // Forgets the conversation, and keeps what warmUp() did.
     virtual void reset() = 0;
     virtual bool busy() const = 0;
+    // How many milliseconds ago something was said or done in the conversation that it
+    // remembers, or -1 when there is none.
+    virtual qint64 idle() const { return -1; }
 
     // From the next request on another model of the same service answers, or the
     // same one at another speed, and the conversation goes on. Only for between

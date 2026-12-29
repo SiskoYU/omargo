@@ -77,6 +77,8 @@ public:
 
     // Every word of label is in text, give or take a letter misread.
     static bool isWithin(const QString &label, const QString &text);
+    // Two readings of one line, give or take a letter in five. Never when a number differs.
+    static bool readsTheSame(const QString &one, const QString &other);
     // The words of phrase are in text: whole, next to each other and in that order.
     static bool says(const QString &text, const QString &phrase);
     // The same, and it is so by now: "Export complete" is in "Export complete (3

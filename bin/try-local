@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+
+# Shows what a local model makes of requests of your own, on a made-up desktop:
+#   bin/try-local --model qwen3.5:4b "open YouTube and turn the sound up"
+# It needs an Ollama on this PC with the model installed.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+build="${OMARGO_BUILD:-$root/build/benchmark}"
+cmake -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release -DOMARGO_BENCHMARK=ON >/dev/null
+cmake --build "$build" -j"$(nproc)" --target try_local >/dev/null
+
+# Away from the real desktop, its settings, its keyring and its Omargo.
+away="$(mktemp -d)"
+trap 'rm -rf "${away:?}"' EXIT
+env -i PATH="$PATH" LANG=C.UTF-8 HOME="$away" TMPDIR="$away" XDG_CONFIG_HOME="$away/config" XDG_CACHE_HOME="$away/cache" XDG_DATA_HOME="$away/data" \
+    XDG_STATE_HOME="$away/state" XDG_RUNTIME_DIR="$away" DBUS_SESSION_BUS_ADDRESS="unix:path=$away/none" QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 \
+    "$build/try_local" "$@"

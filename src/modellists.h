@@ -17,6 +17,9 @@ struct AiModel {
     QString address; // Of its own server, when every model has one.
     bool fast = false; // Can answer in OpenAI's fast mode.
     bool hears = false; // Takes sound, by the way Omargo reaches it.
+    // Why it can't do Omargo's work, when that is worth a word: "pictures", "tools",
+    // "both", "cloud" (it runs somewhere else), or "unsaid". Empty for one that can.
+    QString lacks = {};
 };
 
 // The lists each service gives, down to the models that can do Omargo's work:
@@ -25,13 +28,18 @@ class ModelLists {
     Q_DECLARE_TR_FUNCTIONS(ModelLists)
 
 public:
-    // Everything in Ollama that runs on this PC. What each can do takes a second
-    // question: canPress() reads the answer.
+    // Everything in Ollama. What lacks nothing here runs on this PC, but what each
+    // can do takes a second question: lacks() reads the answer, as in AiModel.
     static QList<AiModel> ollama(const QJsonObject &tags);
-    static bool canPress(const QJsonObject &ollamaShow);
+    static QString lacks(const QJsonObject &ollamaShow);
+    // It only turns text into numbers, so nobody expects to talk to it.
+    static bool isForSearch(const QJsonObject &ollamaShow);
     // It thinks before it answers, and can be asked not to.
     static bool canAnswerDirectly(const QJsonObject &ollamaShow);
+    // How many tokens it takes at the most, or 0 when that isn't said.
+    static int mostContext(const QJsonObject &ollamaShow);
 
+    // These two also have what can't do the work, with what it lacks.
     static QList<AiModel> lmStudio(const QJsonObject &answer);
     static QList<AiModel> lmStudioOlder(const QJsonObject &answer);
     // With /props beside it, which says what the one loaded model can do.

@@ -18,6 +18,7 @@
 #include "learned.h"
 #include "providers.h"
 #include "reader.h"
+#include "recorder.h"
 #include "secrets.h"
 #include "settings.h"
 #include "speaker.h"
@@ -291,6 +292,7 @@ template <typename TheProviders> struct DeskWith {
     }
     Learned learned{directory.path() + "/learned.json"};
     Binds binds{&hyprland};
+    Recorder recorder{directory.path() + "/record", 3000}; // Which isn't there, unless records() puts it there.
     // Whether bash waits for a key in the terminal.
     bool atBashPrompt = false;
     // The shell that is busy there.
@@ -308,6 +310,7 @@ template <typename TheProviders> struct DeskWith {
               parts.busyIn = [this](qint64) { return shell; };
               parts.lookEvery = 20;
               parts.debug = &debugLog;
+              parts.recorder = &recorder;
               return parts;
           }()) {
         speaker.follow(&settings);
@@ -335,6 +338,15 @@ template <typename TheProviders> struct DeskWith {
         microphone.play(FakeMicrophone::hiss(0.2) + FakeMicrophone::voice(1) + FakeMicrophone::hiss(0.32));
         QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
         microphone.play(FakeMicrophone::hiss(1.6));
+    }
+    // Something that records the screen, as far as anybody can tell.
+    void records() {
+        program(directory, "record", "case \"$*\" in --status) [ -e recording ]; exit $? ;; --stop-recording) rm recording; echo film > film.mp4; echo \"$PWD/film.mp4\" ;; *) echo \"$*\" > recording ;; esac\n");
+        binds.add(recorder.offers());
+    }
+    QString recording() const {
+        QFile file(directory.path() + "/recording");
+        return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).trimmed() : QString();
     }
     // Gives answers aloud from now on; each takes as long as asked for.
     void speaks(const QByteArray &seconds = "0.05") {

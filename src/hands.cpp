@@ -202,7 +202,28 @@ struct Hands::Worker : QObject {
         return false;
     }
 
+    // Two clicks that belong to two steps are one double click to an app when they are
+    // quick and close: a cell opens for writing, a page zooms, or a name is selected
+    // instead of typed over. So the second one waits until that is over.
+    bool standsApart(Input::Button button) {
+        const bool close = clicked.isValid() && button == clickedWith && QLineF(at, clickedAt).length() < 12;
+        const qint64 rest = close ? doubleClickIs - clicked.elapsed() : 0;
+        return rest <= 0 || pause(int(rest));
+    }
+    void hasClicked(Input::Button button) {
+        clicked.start();
+        clickedWith = button;
+        clickedAt = at;
+    }
+    // Longer than any toolkit takes for one by itself: GTK 400, Qt 400, Chromium 500.
+    static constexpr int doubleClickIs = 550;
+    QElapsedTimer clicked;
+    Input::Button clickedWith = Input::Left;
+    QPointF clickedAt;
+
     bool click(Input::Button button, int times) {
+        if (!standsApart(button))
+            return false;
         for (int i = 0; i < times; ++i) {
             if ((i > 0 && !pause(60)) || !untouched() || isLocked())
                 return false;
@@ -212,6 +233,7 @@ struct Hands::Worker : QObject {
             // Let go even when stopped halfway: a button is never left down.
             const bool going = pause(18);
             input->button(button, false);
+            hasClicked(button);
             if (!going)
                 return false;
         }
@@ -234,7 +256,7 @@ struct Hands::Worker : QObject {
         case Action::MiddleClick: click(Input::Middle, 1); break;
         case Action::Hover: break;
         case Action::Drag:
-            if (!untouched() || isLocked())
+            if (!standsApart(Input::Left) || !untouched() || isLocked())
                 return lost;
             input->button(Input::Left, true);
             emit hands->pressed(at);

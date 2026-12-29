@@ -209,29 +209,30 @@ private:
 // The mouse and keyboard of that desktop.
 class StageInput : public FakeInput {
 public:
-    StageInput(FakeHyprland *desktop, QStringList *log, Stage *stage) : FakeInput(desktop, log), stage(stage) {}
-    Stage *stage;
+    // The window that is there at that moment: another one may have opened since.
+    StageInput(FakeHyprland *desktop, QStringList *log, std::function<Stage *()> stage) : FakeInput(desktop, log), stage(std::move(stage)) {}
+    std::function<Stage *()> stage;
     void button(Button button, bool pressed) override {
         FakeInput::button(button, pressed);
         const QPoint here(desktop->x, desktop->y);
         if (pressed)
             m_from = here;
         else if ((here - m_from).manhattanLength() > 4)
-            stage->did(QString("drag to %1,%2").arg(here.x()).arg(here.y()));
+            stage()->did(QString("drag to %1,%2").arg(here.x()).arg(here.y()));
         else
-            stage->clicked(here, button == Left ? "click" : button == Right ? "right-click" : "middle-click");
+            stage()->clicked(here, button == Left ? "click" : button == Right ? "right-click" : "middle-click");
     }
     void scroll(int horizontal, int vertical) override {
         FakeInput::scroll(horizontal, vertical);
-        stage->did(QString("scroll %1 %2").arg(horizontal).arg(vertical));
+        stage()->did(QString("scroll %1 %2").arg(horizontal).arg(vertical));
     }
     bool combination(const QStringList &keys) override {
-        stage->did("key " + keys.join('+'));
+        stage()->did("key " + keys.join('+'));
         return FakeInput::combination(keys);
     }
     bool type(const QString &text, const Going &going) override {
         const bool whole = FakeInput::type(text, going);
-        stage->typed(whole ? text : "part of a text");
+        stage()->typed(whole ? text : "part of a text");
         return whole;
     }
 

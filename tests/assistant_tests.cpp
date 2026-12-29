@@ -2366,6 +2366,42 @@ private slots:
         QVERIFY(desk.log.isEmpty());
     }
 
+    // Who asks for it has said yes to it, and the app asks about what isn't saved.
+    void theWindowTheyWantClosedIsClosed_data() {
+        QTest::addColumn<QString>("request");
+        QTest::addColumn<QString>("appClass");
+        QTest::addColumn<bool>("asks");
+        QTest::newRow("this one") << "Thanks, that is all. Okay, you can close this window." << "editor" << false;
+        QTest::newRow("by its name") << "Finish the letter and then close the editor" << "editor" << false;
+        QTest::newRow("another one") << "Close the browser if you please" << "editor" << true;
+        QTest::newRow("another one, named") << "Close Firefox for a moment please" << "editor" << true;
+        QTest::newRow("no wish") << "Tidy this up for me" << "editor" << true;
+        QTest::newRow("a no") << "Tidy this up for me, but don't close this window" << "editor" << true;
+        QTest::newRow("a terminal") << "Thanks, that is all. Okay, you can close this window." << "foot" << true;
+    }
+    void theWindowTheyWantClosedIsClosed() {
+        QFETCH(QString, request);
+        QFETCH(QString, appClass);
+        QFETCH(bool, asks);
+        Desk desk;
+        desk.desktop.answer("j/binds", someBinds);
+        desk.desktop.answers["j/clients"].replace("\"browser\"", '"' + appClass.toLatin1() + '"');
+        ASKED(desk, request);
+        desk.ai.act(R"([{"do":"shortcut","text":"Close window","risk":"other"}])");
+        if (asks) {
+            QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+            QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString("Close this window?"));
+            QVERIFY(desk.log.isEmpty());
+            return;
+        }
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok && desk.log.filter("key super+").size() == 1, qPrintable(desk.ai.answers[0].text));
+        // It was about one window.
+        desk.ai.act(R"([{"do":"shortcut","text":"Close window"}])", "2");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QCOMPARE(desk.log.filter("key super+").size(), 1);
+    }
+
     void whatIsChosenInAMenuIsAskedAbout() {
         Desk desk;
         ASKED(desk, "turn the pc off");
@@ -2553,6 +2589,7 @@ private slots:
         QFETCH(QString, says);
         QFETCH(bool, asked);
         Desk desk;
+        desk.terminal(); // Something may be running in it, so that is asked about.
         desk.assistant.ask("close this window");
         QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
         desk.assistant.ask(says);
@@ -3250,12 +3287,22 @@ private slots:
         }
     }
 
+    void plainCommandsNeedNoAi_data() {
+        QTest::addColumn<bool>("terminal");
+        QTest::newRow("as asked") << false;
+        QTest::newRow("a terminal") << true;
+    }
     void plainCommandsNeedNoAi() {
+        QFETCH(bool, terminal);
         Desk desk;
         desk.providers.ready = false;
+        if (terminal)
+            desk.terminal();
         desk.assistant.ask("close this window");
-        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
-        desk.assistant.confirm(true);
+        if (terminal) {
+            QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+            desk.assistant.confirm(true);
+        }
         QTRY_COMPARE(desk.assistant.state(), QString("done"));
         QVERIFY(desk.ai.sent.isEmpty());
         QMutexLocker locker(&desk.desktop.lock);
@@ -3314,11 +3361,12 @@ private slots:
         QCOMPARE(desk.eyes.looks, 0);
     }
 
-    void aModelInCirclesIsStopped() {
+    // Also when all of it makes sense by itself. One that is stuck stops sooner.
+    void thereIsAnEndToWhatOneRequestTakes() {
         Desk desk;
         ASKED(desk, "go");
         for (int i = 0; i < 70 && desk.assistant.busy(); ++i)
-            emit desk.ai.toolCall(QString::number(i), "nonsense", {});
+            emit desk.ai.toolCall(QString::number(i), "look", {});
         QCOMPARE(desk.assistant.state(), QString("problem"));
         QCOMPARE(desk.ai.interrupted, 1);
         // It may well have been on its way: then the user lets it go on.
@@ -3327,7 +3375,7 @@ private slots:
         desk.assistant.retry();
         QTRY_COMPARE(desk.ai.sent.size(), 2);
         for (int i = 0; i < 50; ++i)
-            emit desk.ai.toolCall("again" + QString::number(i), "nonsense", {});
+            emit desk.ai.toolCall("again" + QString::number(i), "look", {});
         QCOMPARE(desk.assistant.state(), QString("thinking"));
     }
 
@@ -3992,6 +4040,396 @@ private slots:
         QTRY_COMPARE(desk.ai.answers.size(), 4);
         QVERIFY2(!desk.ai.answers[3].ok && desk.ai.answers[3].text.contains("came up over the windows"), qPrintable(desk.ai.answers[3].text));
         QVERIFY(!desk.pressed());
+    }
+
+    // The line is lit up once the pointer is on it, and reads a little differently then.
+    void aLineInAMenuIsAskedAboutOnce_data() {
+        QTest::addColumn<QByteArray>("then");
+        QTest::addColumn<bool>("once");
+        QTest::newRow("the same") << QByteArray("Monitors only") << true;
+        QTest::newRow("a letter misread") << QByteArray("Monitars only") << true;
+        QTest::newRow("unreadable") << QByteArray("") << true;
+        QTest::newRow("something else") << QByteArray("Restart now") << false;
+        QTest::newRow("another number") << QByteArray("Monitors only 2") << false;
+    }
+    void aLineInAMenuIsAskedAboutOnce() {
+        QFETCH(QByteArray, then);
+        QFETCH(bool, once);
+        Desk desk;
+        desk.desktop.answer("j/layers", R"({"A":{"levels":{"3":[{"namespace":"omarchy-menu"}]}}})");
+        desk.reads("Monitors only");
+        ASKED(desk, "choose what I said in this menu");
+        desk.ai.act(R"([{"do":"click","x":570,"y":60,"target":"Monitors only"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QVERIFY2(desk.assistant.confirmation().value("detail").toString().contains("Monitors"), qPrintable(desk.assistant.confirmation().value("detail").toString()));
+        desk.reads(then);
+        desk.assistant.confirm(true);
+        if (once) {
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+            QVERIFY2(desk.ai.answers[0].ok && desk.pressed(), qPrintable(desk.ai.answers[0].text));
+            return;
+        }
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QVERIFY(!desk.pressed() && desk.ai.answers.isEmpty());
+    }
+
+    // What they said yes to then is what the AI calls it.
+    void aLineThatCanBeReadAfterAllHasToBeTheSame_data() {
+        QTest::addColumn<QByteArray>("then");
+        QTest::addColumn<bool>("once");
+        QTest::newRow("it is") << QByteArray("Suspend") << true;
+        QTest::newRow("it isn't") << QByteArray("Restart") << false;
+        QTest::newRow("still not") << QByteArray("") << true;
+    }
+    void aLineThatCanBeReadAfterAllHasToBeTheSame() {
+        QFETCH(QByteArray, then);
+        QFETCH(bool, once);
+        Desk desk;
+        desk.desktop.answer("j/layers", R"({"A":{"levels":{"3":[{"namespace":"omarchy-menu"}]}}})");
+        desk.reads("");
+        ASKED(desk, "choose what I said in this menu");
+        desk.ai.act(R"([{"do":"click","x":570,"y":60,"target":"Suspend"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        desk.reads(then);
+        desk.assistant.confirm(true);
+        if (once) {
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+            QVERIFY2(desk.ai.answers[0].ok && desk.pressed(), qPrintable(desk.ai.answers[0].text));
+            return;
+        }
+        QTRY_VERIFY(desk.assistant.confirmation().value("detail").toString().contains("Restart"));
+        QVERIFY(!desk.pressed() && desk.ai.answers.isEmpty());
+    }
+
+    // A click on the button that says yes is one beside the menu, which closes it.
+    void aMenuThatAShortcutOpenedOpensAgain_data() {
+        QTest::addColumn<QByteArray>("then");
+        QTest::addColumn<bool>("comes");
+        QTest::newRow("as it was") << QByteArray("Monitors only") << true;
+        QTest::newRow("with something else there") << QByteArray("Restart now") << true;
+        QTest::newRow("it stays away") << QByteArray("Monitors only") << false;
+    }
+    void aMenuThatAShortcutOpenedOpensAgain() {
+        QFETCH(QByteArray, then);
+        QFETCH(bool, comes);
+        Desk desk;
+        desk.desktop.answer("j/binds", someBinds);
+        desk.reads("Monitors only");
+        const auto menu = [&](bool open) { desk.desktop.answer("j/layers", open ? R"({"A":{"levels":{"3":[{"namespace":"omarchy-menu"}]}}})" : "{}"); };
+        QTimer opens;
+        qsizetype wanted = 1;
+        connect(&opens, &QTimer::timeout, &opens, [&] {
+            if (desk.log.count("key super+SPACE") >= wanted)
+                menu(true);
+        });
+        opens.start(20);
+        ASKED(desk, "choose what I said in the menu");
+        desk.ai.act(R"([{"do":"shortcut","text":"Omarchy menu"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok, qPrintable(desk.ai.answers[0].text));
+        desk.ai.act(R"([{"do":"click","x":570,"y":60,"target":"Monitors only"}])", "2");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        wanted = comes ? 2 : 100;
+        menu(false);
+        desk.reads(then);
+        desk.assistant.confirm(true);
+        QTRY_COMPARE_WITH_TIMEOUT(desk.ai.answers.size(), 2, 8000);
+        QCOMPARE(desk.log.count("key super+SPACE"), 2);
+        const bool chosen = comes && then.startsWith("Monitors");
+        QVERIFY2(desk.pressed() == chosen && desk.ai.answers[1].ok == chosen, qPrintable(desk.ai.answers[1].text));
+        QVERIFY(chosen || desk.ai.answers[1].text.contains("a menu closes when they are asked"));
+    }
+
+    // F2 in a cell, and an arrow in a drawing: which control has the keyboard doesn't
+    // matter for those, and these apps don't tell.
+    void aKeyThatWritesNothingNeedsNoField() {
+        Desk desk;
+        desk.eyes.elements = {Desk::field("Cell A1")};
+        desk.eyes.holder = Element();
+        ASKED(desk, "make something of this drawing");
+        desk.ai.act(R"([{"do":"key","keys":"Escape"},{"do":"key","keys":"Shift+Tab"},{"do":"key","keys":"Down","amount":3},{"do":"key","keys":"F2"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok, qPrintable(desk.ai.answers[0].text));
+        QVERIFY(desk.log.contains("key F2") && desk.log.count("key Down") == 3);
+        // What is written, taken away or agreed to does.
+        int asked = 1;
+        for (const QByteArray &step : {QByteArray(R"({"do":"type","text":"hello"})"), QByteArray(R"({"do":"key","keys":"Delete"})"), QByteArray(R"({"do":"key","keys":"Enter"})"), QByteArray(R"({"do":"key","keys":"Ctrl+V"})")}) {
+            desk.log.clear();
+            desk.ai.act(R"([{"do":"key","keys":"Escape"},)" + step + ']', QString::number(++asked).toLatin1());
+            QTRY_COMPARE(desk.ai.answers.size(), asked);
+            QVERIFY2(!desk.ai.answers.last().ok && desk.ai.answers.last().text.contains("which field has the keyboard now"), qPrintable(desk.ai.answers.last().text));
+            QCOMPARE(desk.log.filter(QRegularExpression("^(key|typed)")), QStringList({"key Escape"}));
+        }
+    }
+
+    void theScreenIsRecorded() {
+        Desk desk;
+        desk.records();
+        // In so many words, without the AI.
+        desk.assistant.ask("Record my screen with sound");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.assistant.answer().contains("being recorded") && desk.ai.sent.isEmpty());
+        QCOMPARE(desk.recording(), QString("--fullscreen --with-desktop-audio"));
+        desk.assistant.ask("record the screen");
+        QTRY_COMPARE(desk.assistant.answer(), QString("The screen is being recorded already."));
+        QVERIFY(!desk.recording().isEmpty());
+        desk.assistant.ask("Stop the screen recording");
+        QTRY_VERIFY(desk.assistant.answer().startsWith("The recording is saved: ") && desk.assistant.answer().endsWith("film.mp4"));
+        QVERIFY(desk.recording().isEmpty());
+        desk.assistant.ask("Stop the screen recording");
+        QTRY_COMPARE(desk.assistant.answer(), QString("The screen wasn't being recorded."));
+        QVERIFY(desk.ai.sent.isEmpty() && desk.log.isEmpty());
+    }
+
+    void theAiRecordsOnlyWhatIsAskedFor_data() {
+        QTest::addColumn<QString>("request");
+        QTest::addColumn<QByteArray>("which");
+        QTest::addColumn<QString>("asks");
+        QTest::newRow("asked for") << "Make a drawing and record a video of the screen while you do" << QByteArray("Start a screen recording") << QString();
+        QTest::newRow("its own idea") << "Make a drawing of a tree" << QByteArray("Start a screen recording") << QString("Everything on this monitor, without sound, until you stop it.");
+        QTest::newRow("and the microphone its own") << "Make a drawing and record a video of the screen while you do" << QByteArray("Start a screen recording with the microphone")
+                                                    << QString("Everything on this monitor, with your microphone, until you stop it.");
+    }
+    void theAiRecordsOnlyWhatIsAskedFor() {
+        QFETCH(QString, request);
+        QFETCH(QByteArray, which);
+        QFETCH(QString, asks);
+        Desk desk;
+        desk.records();
+        ASKED(desk, request);
+        desk.ai.act(R"([{"do":"shortcut","text":")" + which + R"(","risk":"other"}])");
+        if (!asks.isEmpty()) {
+            QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+            QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString("Record your screen?"));
+            QCOMPARE(desk.assistant.confirmation().value("detail").toString(), asks);
+            QVERIFY(desk.recording().isEmpty());
+            desk.assistant.confirm(true);
+        }
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok && desk.ai.answers[0].text.contains("is being recorded"), qPrintable(desk.ai.answers[0].text));
+        QVERIFY(!desk.recording().isEmpty());
+        // Once is enough, and the other way round it ends.
+        desk.ai.act(R"([{"do":"shortcut","text":"Start a screen recording"}])", "2");
+        if (request.contains("tree")) {
+            QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+            desk.assistant.confirm(true);
+        }
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY2(!desk.ai.answers[1].ok && desk.ai.answers[1].text.contains("recorded already"), qPrintable(desk.ai.answers[1].text));
+        desk.ai.act(R"([{"do":"shortcut","text":"Stop the screen recording"}])", "3");
+        QTRY_COMPARE(desk.ai.answers.size(), 3);
+        QVERIFY2(desk.ai.answers[2].ok && desk.ai.answers[2].text.contains("film.mp4"), qPrintable(desk.ai.answers[2].text));
+        QVERIFY(desk.recording().isEmpty() && desk.log.isEmpty());
+    }
+
+    void aComplaintIsNoYes() {
+        Desk desk;
+        desk.listens();
+        desk.says("store this over there please");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.eyes.elements = {Desk::button("Delete")};
+        desk.ai.act(R"([{"do":"click","x":570,"y":310,"target":"Delete"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        desk.says("This is not right.");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(!desk.pressed() && desk.ai.answers[0].text.contains("the user said no. Omargo had asked them: Delete this?"), qPrintable(desk.ai.answers[0].text));
+    }
+    // And what it should be instead is for the AI.
+    void whatFollowsAComplaintIsHeard() {
+        Desk desk;
+        desk.listens();
+        desk.says("store this over there please");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.eyes.elements = {Desk::button("Delete")};
+        desk.ai.act(R"([{"do":"click","x":570,"y":310,"target":"Delete"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        desk.says("No, that’s not right, put it in the other folder instead");
+        QTRY_VERIFY(desk.ai.steered.join(' ').contains("put it in the other folder instead"));
+        QTRY_VERIFY(desk.assistant.state() != "confirming");
+        QVERIFY(!desk.pressed());
+    }
+
+    // A small model that is stuck says the same for as long as it is asked.
+    void whoIsStuckIsStopped_data() {
+        QTest::addColumn<QString>("what");
+        QTest::addColumn<int>("times"); // Or 0 when it goes on.
+        QTest::newRow("nothing to read") << "unreadable" << 4;
+        QTest::newRow("no such tool") << "unknown" << 4;
+        QTest::newRow("a mark nowhere") << "mark" << 4;
+        QTest::newRow("in vain") << "click" << 6;
+        QTest::newRow("a setting that isn't there") << "setting" << 5;
+        QTest::newRow("only looking") << "look" << 13;
+        QTest::newRow("it waits for something") << "wait" << 0;
+        QTest::newRow("it does something") << "changes" << 0;
+        QTest::newRow("two things in turn, both in vain") << "turns" << 7;
+    }
+    void whoIsStuckIsStopped() {
+        QFETCH(QString, what);
+        QFETCH(int, times);
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Next")};
+        desk.eyes.screen = [&](const Eyes::Request &) {
+            Observation seen = twoWindows(desk.desktop);
+            seen.changed = false;
+            if (what == "changes")
+                seen.windows[0].title = QString("Page %1").arg(desk.eyes.looks);
+            return seen;
+        };
+        ASKED(desk, "go through this, please");
+        const int most = times ? times : 12;
+        for (int i = 1; i <= most; ++i) {
+            const QString id = QString::number(i);
+            if (what == "unreadable")
+                desk.ai.call("act", {{"steps", "[\"open\", \"YouTube\"]"}}, id);
+            else if (what == "unknown")
+                desk.ai.call("type", {{"text", "hello"}}, id);
+            else if (what == "mark")
+                desk.ai.call("mark", {{"marks", "there"}}, id);
+            else if (what == "setting")
+                desk.ai.call("omargo", {{"setting", "louder"}}, id);
+            else if (what == "look")
+                desk.ai.call("look", {}, id);
+            else
+                desk.ai.act(what == "wait" ? R"([{"do":"wait","amount":1}])" : what == "turns" && i % 2 ? R"([{"do":"key","keys":"F5"}])" : R"([{"do":"click","element":1}])", id.toLatin1());
+            if (i == times)
+                break;
+            QTRY_COMPARE(desk.ai.answers.size(), i);
+            // It hears what is wrong, with an example of what is right.
+            if (what == "unreadable")
+                QVERIFY2(!desk.ai.answers.last().ok && desk.ai.answers.last().text.contains("{\"do\":"), qPrintable(desk.ai.answers.last().text));
+            if (what == "click")
+                QVERIFY2(desk.ai.answers.last().text.contains("You did exactly this before") == (i > 1), qPrintable(id + ": " + desk.ai.answers.last().text));
+        }
+        if (times) {
+            QTRY_COMPARE(desk.assistant.state(), QString("problem"));
+            QVERIFY2(desk.assistant.problem().value("message").toString().contains("got stuck"), qPrintable(desk.assistant.problem().value("message").toString()));
+            QCOMPARE(desk.ai.answers.size(), times - 1);
+            QCOMPARE(desk.ai.interrupted, 1);
+            // The next request begins with a clean slate.
+            desk.assistant.ask("try the other way");
+            QTRY_COMPARE(desk.ai.sent.size(), 2);
+            desk.ai.call("type", {{"text", "hello"}}, "20");
+            QTRY_COMPARE(desk.ai.answers.size(), times);
+        }
+    }
+
+    // The second half is about Omargo itself, so nobody has to think about it.
+    void whatIsKnownAfterTheFirstPartNeedsNoAi() {
+        Desk desk;
+        desk.install("Firefox");
+        desk.assistant.ask("Okay, open Firefox. And do permanent listening.");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.apps.launched, QStringList{"firefox.desktop"});
+        QCOMPARE(desk.settings.talking(), QString("always"));
+        QVERIFY(desk.ai.sent.isEmpty());
+        // Anything else is for the AI, which hears what was done.
+        desk.assistant.ask("open Firefox and find me some boats");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QVERIFY(desk.ai.sent[0].contains("Omargo has already done this part itself"));
+    }
+
+    // A page has a voice and a log of its own, so that isn't known.
+    void whatMayBeAboutTheAppIsForTheAi() {
+        for (const char *request : {"Open Firefox and turn on voice mode", "Open Firefox. Then turn on debug logging"}) {
+            Desk desk;
+            desk.install("Firefox");
+            const bool speaks = desk.settings.speaks();
+            desk.assistant.ask(request);
+            QTRY_COMPARE(desk.ai.sent.size(), 1);
+            QVERIFY(desk.settings.speaks() == speaks && desk.assistant.state() != "done");
+        }
+    }
+
+    // What is said while the first part is done changes the second.
+    void whatIsAddedMeanwhileCountsToo() {
+        for (const char *more : {"no, don't do that", "and look for boats there"}) {
+            Desk desk;
+            desk.install("Firefox");
+            desk.assistant.ask("Open Firefox and listen all the time");
+            QVERIFY(desk.assistant.busy());
+            desk.assistant.ask(more);
+            QTRY_COMPARE(desk.ai.sent.size(), 1);
+            QVERIFY(desk.ai.sent[0].contains(more));
+            QVERIFY(desk.settings.talking() != "always");
+        }
+    }
+
+    // It takes a while to begin or to save one.
+    void whatIsSaidDuringARecordingStarts() {
+        Desk desk;
+        desk.records();
+        desk.assistant.ask("Record my screen");
+        QVERIFY(desk.assistant.busy());
+        desk.assistant.pause();
+        desk.assistant.resume();
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.assistant.answer().contains("being recorded"));
+        desk.assistant.ask("Stop the screen recording");
+        desk.assistant.ask("and open the folder that it is in");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QVERIFY2(desk.ai.sent[0].contains("The recording is saved: ") && desk.ai.sent[0].contains("open the folder"), qPrintable(desk.ai.sent[0]));
+    }
+
+    // The window they had in front of them, and not where the AI went since.
+    void thisWindowIsTheOneTheyWereIn() {
+        Desk desk;
+        desk.desktop.answer("j/binds", someBinds);
+        ASKED(desk, "Put the total in my letter, and then close this window");
+        desk.ai.act(R"([{"do":"focus","window":"w2"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        desk.desktop.bringForward("0x1");
+        desk.ai.call("look", {}, "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        desk.ai.act(R"([{"do":"shortcut","text":"Close window"}])", "3");
+        QTRY_VERIFY2(desk.assistant.state() == "confirming", qPrintable(desk.ai.answers.last().text));
+        QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString("Close this window?"));
+        // Said about this one, it is.
+        desk.assistant.confirm(false);
+        QTRY_COMPARE(desk.ai.answers.size(), 3);
+        desk.assistant.ask("you can close this window now");
+        QTRY_VERIFY(!desk.ai.steered.isEmpty());
+        emit desk.ai.caughtUp();
+        desk.ai.act(R"([{"do":"shortcut","text":"Close window"}])", "4");
+        QTRY_COMPARE(desk.ai.answers.size(), 4);
+        QVERIFY2(desk.ai.answers[3].ok, qPrintable(desk.ai.answers[3].text));
+    }
+
+    // Small models say it like this, and mean that it gets the keyboard.
+    void toFocusOnSomethingIsToClickIt() {
+        Desk desk;
+        desk.eyes.elements = {Desk::field("Search")};
+        desk.eyes.holder = Desk::field("Search");
+        ASKED(desk, "look for boats in here");
+        desk.ai.act(R"([{"do":"focus","element":1},{"do":"type","text":"boats"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok, qPrintable(desk.ai.answers[0].text));
+        QVERIFY(desk.pressed() && desk.log.contains("typed boats"));
+        // With a window in it, it is that window, whatever else is filled in.
+        desk.log.clear();
+        desk.ai.act(R"([{"do":"focus","window":"w2","element":0,"x":0,"y":0}])", "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY2(desk.ai.answers[1].ok && !desk.pressed(), qPrintable(desk.ai.answers[1].text));
+    }
+
+    void toStopListeningKeepsTheSetting() {
+        Desk desk;
+        desk.listens();
+        desk.says("have a rest from hearing me now");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.call("omargo", {{"setting", "listening"}, {"value", "off"}});
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok, qPrintable(desk.ai.answers[0].text));
+        QVERIFY(!desk.assistant.listening());
+        QCOMPARE(desk.settings.talking(), QString("always"));
+        // A click on the icon in the bar is then for all the time again, and not for one thing.
+        desk.assistant.listen(!desk.assistant.listening());
+        QVERIFY(desk.assistant.listening());
+        // Nor does the AI have to be there for it.
+        desk.says("Okay, you can stop listening now.");
+        QTRY_VERIFY(!desk.assistant.listening());
+        QCOMPARE(desk.settings.talking(), QString("always"));
+        desk.assistant.listen(!desk.assistant.listening());
+        QVERIFY(desk.assistant.listening());
     }
 
     void aMenuOfTheDesktopThatClosesIsWaitedFor() {
@@ -4694,6 +5132,7 @@ private slots:
 
     void theQuestionKeepsTheKeyboardWhenNothingWasHeard() {
         Desk desk(45, true);
+        desk.terminal();
         desk.assistant.ask("close this window");
         QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
         desk.assistant.press(true);
@@ -7748,7 +8187,9 @@ private slots:
         desk.desktop.bringForward("0x2");
         desk.assistant.show();
         desk.assistant.ask("close this window");
-        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        const QList<QByteArray> then = desk.desktop.received();
+        QVERIFY(std::any_of(then.begin(), then.end(), [](const QByteArray &line) { return line.contains("window.close") && line.contains("0x2"); }));
     }
 
     void withNothingElseThereTheWindowWithTheStepsStays() {

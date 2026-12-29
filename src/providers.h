@@ -43,12 +43,24 @@
 //   hears        the chosen model understands speech by itself
 //   canBeFast    the chosen model has a fast mode with this plan
 //   fast         the user turned that on
+//   leftOut      a sentence for each model that the server has and that isn't in the
+//                list, on why it can't do the work; at most a few
 //   tuning       how the chosen model on a local server is asked to work, or nothing
-//                for the others: compact, normalized, usual (as always), suggested (as
-//                preset() makes it), measured (that comes from measurements with this
-//                very model), and tried, how it did at pointing in a picture:
-//                {hits, of, ok}. Ollama alone also has direct, canBeDirect, context and
-//                steady.
+//                for the others:
+//                  automatic   Omargo chooses; otherwise the user does
+//                  from        where it comes from: "own", "found" (by findBest()),
+//                              "shipped" (Omargo knows this very model) or "standard"
+//                  compact, normalized, usual (the standard settings, all of them)
+//                  points      it may press at a place in a picture
+//                  against     what compare() has beside it: "best", "usual" or nothing
+//                  found       what a search came to: on (a day), right, of, late, seconds
+//                              (the median), and old, when it was another version
+//                  tried       how it did at pointing in a picture as it is asked now:
+//                              {hits, of, ok}
+//                Ollama alone also has direct, canBeDirect, context, contexts (those
+//                there are to choose from) and steady.
+//   search       for a local server: running, message (why the last search stopped), and
+//                while it runs what BestSettings::progress() has
 //   comparison   for a local server, the last one of the chosen model as it is asked to
 //                work now: running, scores as in compared() below, and message, why
 //                it stopped too soon. Without one it is false, empty and empty.
@@ -83,13 +95,21 @@ public:
     Q_INVOKABLE void setModel(const QString &id, const QString &model);
     // Sooner an answer, for 2 to 2.5 times as much of the plan.
     Q_INVOKABLE void setFast(const QString &id, bool fast);
-    // For the chosen model on a local server: "compact" or "normalized" on or off, and in
-    // Ollama also "direct" or "steady", or how many tokens of "context". A task that is
-    // going on ends as it began.
+    // For the chosen model on a local server. Omargo chooses how it is asked to work, or
+    // the user does; who takes over begins with what was in use, and finds it again
+    // later. A task that is going on ends as it began.
+    Q_INVOKABLE void setAutomatic(const QString &id, bool on);
+    // One of the user's own settings, which are in use from then on: "compact" or
+    // "normalized" on or off, and in Ollama also "direct" or "steady", or how many
+    // tokens of "context". And all of them as they are for any model.
     Q_INVOKABLE void tune(const QString &id, const QString &option, const QVariant &value);
-    // What measured best on a small graphics card, and as it always was.
-    Q_INVOKABLE void preset(const QString &id);
     Q_INVOKABLE void resetTuning(const QString &id);
+    // Tries out what suits this model on this PC with made-up tasks, and remembers it.
+    // That takes minutes. It waits while Omargo itself is asked something.
+    Q_INVOKABLE void findBest(const QString &id);
+    Q_INVOKABLE void stopFinding(const QString &id);
+    // The model is in use for made-up tasks, so there is no sense in getting it ready.
+    virtual bool isTryingOut() const;
     Q_INVOKABLE void setAddress(const QString &id, const QString &address);
     Q_INVOKABLE void setKey(const QString &id, const QString &key);
     Q_INVOKABLE void removeKey(const QString &id);
@@ -100,8 +120,8 @@ public:
     // Has the model look at a small made-up picture and press its button, so
     // the user finds out here, not halfway a task, that it can't.
     Q_INVOKABLE void test(const QString &id);
-    // Several made-up tasks, as the model is asked to work now and in the other
-    // way: as always, or as preset() has it. Remembers how well it points.
+    // Several made-up tasks with the user's own settings, and the same ones with what
+    // Omargo would choose, or the standard settings. Remembers how well it points.
     Q_INVOKABLE void compare(const QString &id);
     Q_INVOKABLE void cancelComparing(const QString &id);
 
@@ -125,8 +145,8 @@ signals:
     void engineChanged();
     void signInFinished(const QString &id, bool ok, const QString &message);
     void tested(const QString &id, bool ok, const QString &message);
-    // How far a comparison is. Each of the scores is a map: name ("now", "usual"
-    // or "suggested"), pointed out of points, chosen out of choices, missed,
+    // How far a comparison is. Each of the scores is a map: name ("now", "best"
+    // or "usual"), pointed out of points, chosen out of choices, missed,
     // timedOut, seconds (the median) and onCard (percent, or -1). Over says there
     // is nothing more to come, and message why when that is too soon.
     void compared(const QString &id, const QVariantList &scores, bool over, const QString &message);

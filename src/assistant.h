@@ -25,6 +25,7 @@ class Hyprland;
 class Learned;
 class Providers;
 class Reader;
+class Recorder;
 class Settings;
 class Speaker;
 class Takeover;
@@ -152,6 +153,7 @@ public:
         int lookEvery = 0;
         // Where all of it is written down, when the user wants that.
         DebugLog *debug = nullptr;
+        Recorder *recorder = nullptr;
     };
     explicit Assistant(const Parts &parts, QObject *parent = nullptr);
     ~Assistant() override;

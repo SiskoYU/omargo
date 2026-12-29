@@ -22,6 +22,8 @@ QVersionNumber version(const QString &id) {
     return QVersionNumber::fromString(number.match(id).captured(1).replace('-', '.'));
 }
 
+QString missing(bool seesPictures, bool usesTools) { return seesPictures ? usesTools ? "" : "tools" : usesTools ? "pictures" : "both"; }
+
 } // namespace
 
 QList<AiModel> ModelLists::ollama(const QJsonObject &tags) {
@@ -32,18 +34,29 @@ QList<AiModel> ModelLists::ollama(const QJsonObject &tags) {
         // Ollama lists models in its cloud among the ones on this PC. Those
         // would send the screen away, which "local" promises not to do.
         const QString tag = id.section(':', 1);
-        if (id.isEmpty() || !model.value("remote_host").toString().isEmpty()
-            || !model.value("remote_model").toString().isEmpty() || tag == "cloud" || tag.endsWith("-cloud"))
+        if (id.isEmpty())
             continue;
         AiModel found{id, id, {}, qint64(model.value("size").toDouble()), false, model.value("digest").toString(), {}};
+        if (!model.value("remote_host").toString().isEmpty() || !model.value("remote_model").toString().isEmpty() || tag == "cloud" || tag.endsWith("-cloud"))
+            found.lacks = "cloud";
         models << found;
     }
     return models;
 }
 
-bool ModelLists::canPress(const QJsonObject &ollamaShow) {
+QString ModelLists::lacks(const QJsonObject &ollamaShow) {
     const QJsonValue abilities = ollamaShow.value("capabilities");
-    return has(abilities, "vision") && has(abilities, "tools");
+    return abilities.isArray() ? missing(has(abilities, "vision"), has(abilities, "tools")) : "unsaid";
+}
+
+bool ModelLists::isForSearch(const QJsonObject &ollamaShow) {
+    const QJsonValue abilities = ollamaShow.value("capabilities");
+    return abilities.isArray() && !has(abilities, "completion") && !lacks(ollamaShow).isEmpty();
+}
+
+int ModelLists::mostContext(const QJsonObject &ollamaShow) {
+    const QJsonObject about = ollamaShow.value("model_info").toObject();
+    return qMax(0, about.value(about.value("general.architecture").toString() + ".context_length").toInt());
 }
 
 bool ModelLists::canAnswerDirectly(const QJsonObject &ollamaShow) {
@@ -59,10 +72,12 @@ QList<AiModel> ModelLists::lmStudio(const QJsonObject &answer) {
     for (const QJsonValue &value : answer.value("models").toArray()) {
         const QJsonObject model = value.toObject(), abilities = model.value("capabilities").toObject();
         const QString id = model.value("key").toString();
-        if (id.isEmpty() || !abilities.value("vision").toBool() || !abilities.value("trained_for_tool_use").toBool())
+        if (id.isEmpty() || model.value("type").toString().startsWith("embedding"))
             continue;
-        models << AiModel{id, nameOr(model, "display_name", id), {}, qint64(model.value("size_bytes").toDouble()),
-                          !model.value("loaded_instances").toArray().isEmpty(), {}, {}};
+        AiModel found{id, nameOr(model, "display_name", id), {}, qint64(model.value("size_bytes").toDouble()),
+                      !model.value("loaded_instances").toArray().isEmpty(), {}, {}};
+        found.lacks = model.value("capabilities").isObject() ? missing(abilities.value("vision").toBool(), abilities.value("trained_for_tool_use").toBool()) : "unsaid";
+        models << found;
     }
     return models;
 }
@@ -72,11 +87,12 @@ QList<AiModel> ModelLists::lmStudioOlder(const QJsonObject &answer) {
     QList<AiModel> models;
     for (const QJsonValue &value : answer.value("data").toArray()) {
         const QJsonObject model = value.toObject();
-        const QString id = model.value("id").toString();
-        if (id.isEmpty() || model.value("type").toString() != "vlm"
-            || (model.contains("capabilities") && !has(model.value("capabilities"), "tool_use")))
+        const QString id = model.value("id").toString(), type = model.value("type").toString();
+        if (id.isEmpty() || type.startsWith("embedding"))
             continue;
-        models << AiModel{id, id, {}, 0, model.value("state").toString() == "loaded", {}, {}};
+        AiModel found{id, id, {}, 0, model.value("state").toString() == "loaded", {}, {}};
+        found.lacks = missing(type == "vlm", !model.contains("capabilities") || has(model.value("capabilities"), "tool_use"));
+        models << found;
     }
     return models;
 }

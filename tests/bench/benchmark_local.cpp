@@ -109,9 +109,9 @@ struct LocalProviders : Providers {
 };
 
 LocalProfile profileNamed(const QString &name, const QString &model) {
-    // What "Use the measured settings" turns on, whatever that is by now.
+    // What Omargo itself chooses for a model it knows, whatever that is by now.
     if (name == "recommended")
-        return LocalProfile::suggested(model);
+        return LocalProfile::shipped(model).value_or(LocalProfile());
     LocalProfile profile;
     profile.direct = name != "baseline";
     profile.context = name == "baseline" || name == "direct16" ? LocalProfile::large : LocalProfile::small;
@@ -141,7 +141,7 @@ struct BenchDesk : DeskWith<LocalProviders> {
     }
     QJsonObject tuning() const {
         QJsonObject all = QJsonObject::fromVariantMap(providers.current().value("tuning").toMap());
-        for (const char *key : {"suggested", "measured", "usual", "tried"})
+        for (const char *key : {"automatic", "from", "points", "against", "contexts", "usual", "tried"})
             all.remove(QLatin1String(key));
         return all;
     }
@@ -273,7 +273,7 @@ public:
         const std::unique_ptr<Stage> stage(what.stage());
         desk.desktop.answer("j/monitors", stage->monitors());
         desk.desktop.answer("j/clients", stage->windows());
-        desk.input = [&] { return std::make_unique<StageInput>(&desk.desktop, &desk.log, stage.get()); };
+        desk.input = [&] { return std::make_unique<StageInput>(&desk.desktop, &desk.log, [window = stage.get()] { return window; }); };
         desk.eyes.screen = [&](const Eyes::Request &request) { return stage->observe(desk.hyprland, request.area); };
         desk.eyes.finds = [&](const QPoint &point, const Element &meant) { return meant.isValid() ? meant : stage->at(point); };
         desk.eyes.holds = [&] { return stage->holder(); };

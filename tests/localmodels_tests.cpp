@@ -6,6 +6,7 @@
 
 #include <limits>
 
+#include "bestsettings.h"
 #include "chatengine.h"
 #include "compact.h"
 #include "coordinates.h"
@@ -20,6 +21,7 @@
 namespace {
 
 const QString qwen = "qwen3.5:4b";
+using Way = BestSettings::Way;
 
 // The window of the requests that everything here is about, on the fake desktop.
 QList<Element> gallery() {
@@ -54,19 +56,24 @@ Observation seenAs(const QSize &picture, const QRect &region, Units units = Unit
 // Omargo whole, with its real Providers and engine, and only Ollama pretended.
 struct OllamaProviders : Providers {
     static inline QString address;
-    static inline int stale = 60000, patience = 15000;
+    static inline int stale = 60000, patience = 15000, quiet = 0, conversation = 5 * 60 * 1000, limit = 60000;
     OllamaProviders(Settings *settings, Secrets *secrets) : Providers(settings, secrets, [] {
         ProviderPlaces places = nowhere();
         places.ollama = address;
         places.stale = stale;
         places.patience = patience;
+        places.quiet = quiet;
+        places.conversation = conversation;
+        places.limit = limit;
         return places;
     }()) {}
 };
+// The settings are the user's own, or up to Omargo when there are none.
 struct WholeDesk : DeskWith<OllamaProviders> {
-    explicit WholeDesk(const LocalProfile &profile) {
-        settings.setModelOption("ollama", LocalProfile::endpoint(OllamaProviders::address), qwen, "profile", profile.kept());
-        settings.setProviderOption("ollama", "model", qwen);
+    explicit WholeDesk(const std::optional<LocalProfile> &profile, const QString &model = qwen) {
+        if (profile)
+            settings.setModelOptions("ollama", LocalProfile::endpoint(OllamaProviders::address), model, {{"automatic", QJsonObject{{"on", false}}}, {"profile", profile->kept()}});
+        settings.setProviderOption("ollama", "model", model);
         eyes.elements = gallery();
         // Whatever was clicked last has the keyboard.
         eyes.holds = [this] {
@@ -712,13 +719,13 @@ private slots:
         QVERIFY(LocalProfile().kept().isEmpty());
         QCOMPARE(LocalProfile().context, 16384);
         QVERIFY(LocalProfile::from(fast.kept()) == fast);
+        for (const int size : {8192, 16384, 32768})
+            QCOMPARE(LocalProfile::from(profile(false, size, false, false).kept()).context, size);
         QCOMPARE(LocalProfile::from({{"context", 4096}}).context, 16384);
-        bool measured = false;
-        QVERIFY(LocalProfile::suggested(qwen, &measured) == profile(true, 8192, true, true, true) && measured);
+        QVERIFY(LocalProfile::shipped(qwen) == profile(true, 16384, true, true, true));
         // Bonsai doesn't point well in any units.
-        QVERIFY(LocalProfile::suggested("bonsai-2:9b", &measured) == profile(true, 8192, true, false, true) && measured);
-        const LocalProfile other = LocalProfile::suggested("other:7b", &measured);
-        QVERIFY(!other.normalized && !other.steady && !measured);
+        QVERIFY(LocalProfile::shipped("bonsai-2:9b") == profile(true, 16384, true, false, true));
+        QVERIFY(!LocalProfile::shipped("other:7b") && !LocalProfile::shipped("qwen3.5:9b"));
     }
 
     void oneServerHasOneName() {
@@ -753,46 +760,180 @@ private slots:
             providers.refreshOne("ollama");
             QTRY_COMPARE(providers.current().value("state").toString(), QString("ready"));
             const auto tuning = [&] { return providers.current().value("tuning").toMap(); };
-            QVERIFY(tuning().value("usual").toBool() && tuning().value("canBeDirect").toBool() && tuning().value("measured").toBool());
-            providers.preset("ollama");
-            QVERIFY(tuning().value("suggested").toBool() && !tuning().value("usual").toBool());
+            QVERIFY(tuning().value("automatic").toBool() && tuning().value("canBeDirect").toBool());
+            QCOMPARE(tuning().value("from").toString(), QString("shipped"));
+            providers.tune("ollama", "context", 8192);
+            QVERIFY(!tuning().value("automatic").toBool() && !tuning().value("usual").toBool());
+            QCOMPARE(tuning().value("from").toString(), QString("own"));
             QCOMPARE(tuning().value("context").toInt(), 8192);
             providers.setModel("ollama", "bonsai-2:9b");
-            QVERIFY(tuning().value("usual").toBool());
-            providers.tune("ollama", "context", 8192);
-            QCOMPARE(tuning().value("context").toInt(), 8192);
+            QVERIFY(tuning().value("automatic").toBool());
+            providers.resetTuning("ollama");
+            providers.tune("ollama", "context", 32768);
+            QCOMPARE(tuning().value("context").toInt(), 32768);
             QVERIFY(!tuning().value("direct").toBool());
             providers.setModel("ollama", qwen);
-            QVERIFY(tuning().value("suggested").toBool());
+            QCOMPARE(tuning().value("context").toInt(), 8192);
             providers.setAddress("ollama", other.address());
             providers.setModel("ollama", qwen);
-            QVERIFY(tuning().value("usual").toBool());
+            QVERIFY(tuning().value("automatic").toBool());
             providers.setAddress("ollama", server.address() + "/v1/");
-            QTRY_VERIFY(tuning().value("suggested").toBool());
+            QTRY_VERIFY(!tuning().value("automatic").toBool());
             settings.save();
         }
         // It is still there the next time, until it is taken back.
         Settings settings(path);
         OllamaProviders providers(&settings, &secrets);
         const auto tuning = [&] { return providers.current().value("tuning").toMap(); };
-        QVERIFY(tuning().value("suggested").toBool());
-        providers.resetTuning("ollama");
-        QVERIFY(tuning().value("usual").toBool());
-        providers.setModel("ollama", "bonsai-2:9b");
         QCOMPARE(tuning().value("context").toInt(), 8192);
+        providers.resetTuning("ollama");
+        QVERIFY(tuning().value("usual").toBool() && !tuning().value("automatic").toBool());
+        providers.setModel("ollama", "bonsai-2:9b");
+        QCOMPARE(tuning().value("context").toInt(), 32768);
         // For no other provider there is such a thing.
         providers.tune("lmstudio", "direct", true);
-        providers.preset("openai");
+        providers.setAutomatic("openai", false);
+        providers.tune("openai", "compact", true);
         QVERIFY(!providers.find("lmstudio").value("tuning").toMap().contains("direct"));
-        QVERIFY(settings.modelOption("openai", "", "", "profile").isEmpty());
+        QVERIFY(settings.modelOption("openai", "", "", "profile").isEmpty() && settings.modelOption("openai", "", "", "automatic").isEmpty());
     }
+
+    // What was kept before Omargo could choose by itself.
+    void olderSettingsMeanTheSame_data() {
+        QTest::addColumn<QString>("model");
+        QTest::addColumn<QJsonObject>("kept");
+        QTest::addColumn<bool>("automatic");
+        QTest::newRow("nothing") << QString(qwen) << QJsonObject() << true;
+        QTest::newRow("as it was suggested") << QString(qwen) << profile(true, 8192, true, true, true).kept() << true;
+        QTest::newRow("as it was suggested for Bonsai") << QString("bonsai-2:9b") << profile(true, 8192, true, false, true).kept() << true;
+        QTest::newRow("their own") << QString(qwen) << profile(true, 8192, true, true).kept() << false;
+        QTest::newRow("what suits another model") << QString("bonsai-2:9b") << profile(true, 8192, true, true, true).kept() << false;
+    }
+    void olderSettingsMeanTheSame() {
+        QFETCH(QString, model);
+        QFETCH(QJsonObject, kept);
+        QFETCH(bool, automatic);
+        FakeOllama server;
+        OllamaProviders::address = server.address();
+        WholeDesk desk({}, model);
+        desk.settings.setModelOption("ollama", LocalProfile::endpoint(server.address()), model, "profile", kept);
+        QTRY_VERIFY(desk.ready());
+        QCOMPARE(tuning(desk)["automatic"].toBool(), automatic);
+        QCOMPARE(tuning(desk)["context"].toInt(), automatic ? 16384 : 8192);
+        QCOMPARE(tuning(desk)["from"].toString(), QString(automatic ? "shipped" : "own"));
+        QCOMPARE(desk.settings.modelOption("ollama", LocalProfile::endpoint(server.address()), model, "profile"), kept);
+    }
+
+    void whoTakesOverBeginsWithWhatWasInUse() {
+        FakeOllama server;
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        server.says = [](const QJsonObject &) { return FakeOllama::text("Fine."); };
+        desk.assistant.ask("What do you see?");
+        QTRY_COMPARE(server.chats.size(), 1);
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        const QPointer<Engine> engine = desk.providers.engine();
+        desk.providers.setAutomatic("ollama", false);
+        const QVariantMap own = tuning(desk);
+        QVERIFY(!own["automatic"].toBool() && own["direct"].toBool() && own["steady"].toBool() && own["compact"].toBool() && own["normalized"].toBool());
+        // Nothing is different for the model, so the conversation goes on.
+        desk.assistant.ask("And now?");
+        QTRY_COMPARE(server.chats.size(), 2);
+        QVERIFY(engine && desk.providers.engine() == engine);
+        QCOMPARE(server.chats[1]["options"], server.chats[0]["options"]);
+        QCOMPARE(server.chats[1]["think"], server.chats[0]["think"]);
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+
+        desk.providers.tune("ollama", "steady", false);
+        desk.providers.tune("ollama", "context", 32768);
+        desk.providers.setAutomatic("ollama", true);
+        QVERIFY(tuning(desk)["steady"].toBool() && tuning(desk)["context"].toInt() == 16384);
+        // Their own are still there.
+        desk.providers.setAutomatic("ollama", false);
+        QVERIFY(!tuning(desk)["steady"].toBool() && tuning(desk)["context"].toInt() == 32768);
+        // The standard ones are a choice as well, and stay one.
+        desk.providers.resetTuning("ollama");
+        QVERIFY(tuning(desk)["usual"].toBool() && !tuning(desk)["automatic"].toBool());
+        desk.settings.save();
+        Settings again(desk.directory.path() + "/settings.json");
+        OllamaProviders later(&again, &desk.secrets);
+        QVERIFY(later.current()["tuning"].toMap()["usual"].toBool() && !later.current()["tuning"].toMap()["automatic"].toBool());
+    }
+
+    // A size that the model can't have isn't asked for, nor offered.
+    void aSmallModelIsNotAskedForMore() {
+        FakeOllama server;
+        server.models[0].most = 8192;
+        server.models[1].most = 20000;
+        OllamaProviders::address = server.address();
+        WholeDesk desk(profile(true, 32768, false, false));
+        QTRY_VERIFY(desk.ready());
+        QCOMPARE(tuning(desk)["contexts"].toList(), QVariantList{8192});
+        QCOMPARE(tuning(desk)["context"].toInt(), 8192);
+        server.says = [](const QJsonObject &) { return FakeOllama::text("Fine."); };
+        desk.assistant.ask("What do you see?");
+        QTRY_COMPARE(server.chats.size(), 1);
+        QCOMPARE(server.chats.at(0)["options"]["num_ctx"].toInt(), 8192);
+        desk.providers.setModel("ollama", "bonsai-2:9b");
+        QCOMPARE(tuning(desk)["contexts"].toList(), (QVariantList{8192, 16384}));
+        QCOMPARE(tuning(desk)["context"].toInt(), 16384);
+    }
+
+    // Written down as it was meant: the model reads its own answers as well.
+    void whatIsNearlyRightIsReadAsMeant_data() {
+        QTest::addColumn<QByteArray>("arguments");
+        QTest::newRow("as it should be") << QByteArray(R"({"steps":[{"do":"click","element":2}]})");
+        QTest::newRow("a list as text") << QByteArray(R"({"steps":"[{'do':'click','element':2}]"})").replace('\'', "\\\"");
+        QTest::newRow("without the name") << QByteArray(R"({"steps":"['click',{'element':2}]"})").replace('\'', "\\\"");
+        QTest::newRow("in one row") << QByteArray(R"({"steps":["click","element",2]})");
+        QTest::newRow("only one") << QByteArray(R"({"steps":{"do":"click","element":2}})");
+    }
+    void whatIsNearlyRightIsReadAsMeant() {
+        QFETCH(QByteArray, arguments);
+        FakeOllama server;
+        OllamaProviders::address = server.address();
+        WholeDesk desk(profile(true, 16384, false, false));
+        QTRY_VERIFY(desk.ready());
+        server.answers = {FakeOllama::call("act", arguments), FakeOllama::text("There are your albums.")};
+        desk.assistant.ask("Show my albums and tell me how many there are");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.clicks(), 1);
+        QCOMPARE(server.chats.size(), 2);
+        const QJsonValue call = server.chats[1]["messages"].toArray().at(2)["tool_calls"][0]["function"]["arguments"];
+        QCOMPARE(call["steps"].toArray(), (QJsonArray{QJsonObject{{"do", "click"}, {"element", 2}}}));
+    }
+
+    // Always the likeliest answer is the same answer every time. One that got nowhere
+    // with it needs another.
+    void whoSaysTheSameAgainGetsSomeChance() {
+        FakeOllama server;
+        OllamaProviders::address = server.address();
+        WholeDesk desk(profile(true, 16384, false, true, true));
+        QTRY_VERIFY(desk.ready());
+        server.says = [&](const QJsonObject &) {
+            switch (server.chats.size()) {
+            case 1: case 2: return FakeOllama::call("act", R"({"steps":[{"do":"click","element":2}]})");
+            case 3: return FakeOllama::call("act", R"({"steps":[{"do":"click","element":3}]})");
+            default: return FakeOllama::text("There.");
+            }
+        };
+        desk.assistant.ask("Show my albums and tell me how many there are");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QList<double> chances;
+        for (const QJsonObject &body : std::as_const(server.chats))
+            chances << body["options"]["temperature"].toDouble();
+        QCOMPARE(chances, (QList<double>{0, 0, 0.7, 0}));
+    }
+
+    static QVariantMap tuning(const WholeDesk &desk) { return desk.providers.current().value("tuning").toMap(); }
 
     // — What Ollama gets —
 
     void defaultsAreSentAsAlways() {
         FakeOllama server;
         OllamaProviders::address = server.address();
-        WholeDesk desk({});
+        WholeDesk desk(LocalProfile{});
         QTRY_VERIFY(desk.ready());
         desk.assistant.prepare();
         QTRY_COMPARE(server.loads.size(), 1);
@@ -908,8 +1049,11 @@ private slots:
         QCOMPARE(server.chats.size(), 2);
         QCOMPARE(server.chats[1]["options"], server.chats[0]["options"]);
         QCOMPARE(server.chats[1]["think"], QJsonValue(false));
-        // Of the two screens in it only the newest is left.
-        QCOMPARE(pictures(server.chats[1]), 1);
+        // There is room for both of the screens in it, so what it read before stays as it was.
+        QCOMPARE(pictures(server.chats[1]), 2);
+        const QJsonArray before = server.chats[0]["messages"].toArray(), after = server.chats[1]["messages"].toArray();
+        for (qsizetype i = 0; i < before.size(); ++i)
+            QCOMPARE(after[i], before[i]);
         QCOMPARE(desk.clicks(), 1);
     }
 
@@ -955,7 +1099,7 @@ private slots:
         QTRY_COMPARE(desk.assistant.answer(), QString("Sunny."));
     }
 
-    // Picture, list, picture: an old screen never comes along with a new one.
+    // Picture, list, picture: a request on the short way knows nothing of the others.
     void turnsTakeTurns() {
         FakeOllama server;
         OllamaProviders::address = server.address();
@@ -973,8 +1117,8 @@ private slots:
         }
         QCOMPARE(server.chats.size(), 6);
         for (int i = 0; i < 6; ++i) {
-            QCOMPARE(pictures(server.chats[i]), i % 2 ? 0 : 1);
-            QCOMPARE(QJsonDocument(server.chats[i]).toJson().count("</screen>"), 1);
+            QCOMPARE(pictures(server.chats[i]), i % 2 ? 0 : i / 2 + 1);
+            QCOMPARE(QJsonDocument(server.chats[i]).toJson().count("</screen>"), i % 2 ? 1 : i / 2 + 1);
         }
         QCOMPARE(server.chats[5]["messages"].toArray().size(), 2);
         QCOMPARE(server.chats[4]["messages"].toArray().size(), 10);
@@ -1588,19 +1732,99 @@ private slots:
         QVERIFY(!asked.contains("<screen>") || asked.endsWith("\n</screen>"));
     }
 
+    // Only who can choose more is told to.
+    void tooMuchIsSaidInWords_data() {
+        QTest::addColumn<int>("context");
+        QTest::addColumn<int>("most");
+        QTest::addColumn<bool>("automatic");
+        QTest::addColumn<QString>("size");
+        QTest::newRow("small") << 8192 << 262144 << false << "16,384 tokens";
+        QTest::newRow("ordinary") << 16384 << 262144 << false << "32,768 tokens";
+        QTest::newRow("the most there is") << 32768 << 262144 << false << "";
+        QTest::newRow("the most it takes") << 16384 << 16384 << false << "";
+        QTest::newRow("up to Omargo") << 16384 << 262144 << true << "";
+    }
     void tooMuchIsSaidInWords() {
-        for (const bool small : {true, false}) {
-            FakeOllama server;
-            ChatEngine engine({QUrl(server.address() + "/v1"), qwen, {}, "ollama", true, profile(true, small ? 8192 : 16384, false, false), true});
-            QSignalSpy failed(&engine, &Engine::failed);
-            engine.setUp("Safety first.", Tools::definitions());
-            server.answers = {FakeOllama::line({{"error", "prompt too long; exceeded max context length by 900 tokens"}})};
-            engine.send({"What is this?", {}});
-            QTRY_COMPARE(failed.size(), 1);
-            QCOMPARE(failed[0][1].toString().contains("16,384 tokens"), small);
-            QCOMPARE(failed[0][1].toString().contains("Start afresh"), !small);
-            QCOMPARE(failed[0][0].value<Engine::Problem>() == Engine::Problem::TooLong, !small);
-        }
+        QFETCH(int, context);
+        QFETCH(int, most);
+        QFETCH(bool, automatic);
+        QFETCH(QString, size);
+        FakeOllama server;
+        server.models[0].most = most;
+        OllamaProviders::address = server.address();
+        WholeDesk desk(automatic ? std::optional<LocalProfile>() : profile(true, context, false, false));
+        QTRY_VERIFY(desk.ready());
+        server.answers = {FakeOllama::line({{"error", "prompt too long; exceeded max context length by 900 tokens"}})};
+        QSignalSpy failed(desk.providers.engine(), &Engine::failed);
+        desk.assistant.ask("What is this?");
+        QTRY_COMPARE(failed.size(), 1);
+        const QString said = failed[0][1].toString();
+        QCOMPARE(failed[0][0].value<Engine::Problem>() == Engine::Problem::TooLong, size.isEmpty());
+        QVERIFY2(size.isEmpty() ? said.contains("Start afresh") && !said.contains("Settings") : said.contains("Choose “" + size + "” in Settings"), qPrintable(said));
+    }
+
+    // Only the server knows for sure what fits, and older screens are what can be missed.
+    void whatDoesntFitGoesWithoutTheOlderScreens() {
+        FakeOllama server;
+        OllamaProviders::address = server.address();
+        WholeDesk desk(profile(true, 16384, false, false));
+        QTRY_VERIFY(desk.ready());
+        server.says = [&](const QJsonObject &body) {
+            if (server.chats.size() == 1)
+                return FakeOllama::call("act", R"({"steps":[{"do":"click","element":2}]})");
+            return pictures(body) > 1 ? FakeOllama::line({{"error", "prompt too long; exceeded max context length by 900 tokens"}}) : FakeOllama::text("Those are your albums.");
+        };
+        desk.assistant.ask("Show my albums and tell me how many there are");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.assistant.answer(), QString("Those are your albums."));
+        QCOMPARE(server.chats.size(), 3);
+        QVERIFY(pictures(server.chats[1]) == 2 && pictures(server.chats[2]) == 1);
+        QVERIFY(QJsonDocument(server.chats[2]).toJson().contains("tell me how many there are"));
+    }
+
+    // A number is a token for each of its digits, so a full page takes a lot of room. This
+    // is what 160 controls take of Qwen 3.5 and Bonsai 2: about 3,000 tokens.
+    void aFullPageTakesItsRoom() {
+        FakeOllama server;
+        ChatEngine engine({QUrl(server.address() + "/v1"), qwen, {}, "ollama", true, profile(true, 16384, false, false), true});
+        engine.setUp(QString("Safety first. ").repeated(500), Tools::definitions());
+        QString page = "Done.\n\n<screen>";
+        for (int i = 1; i <= 160; ++i)
+            page += QString("\n[%1] button \"Subscriptions %2\" %3,%4").arg(i).arg(QChar('a' + i % 26)).arg(100 + i * 7).arg(100 + i * 4);
+        page += "\n</screen>";
+        int step = 0;
+        server.says = [&](const QJsonObject &) { return ++step < 6 ? FakeOllama::call("look", "{}") : FakeOllama::text("Done."); };
+        QObject::connect(&engine, &Engine::toolCall, &engine, [&](const QString &id) { engine.answerTool(id, {page, {{"a picture", "image/png"}}}, true); });
+        QSignalSpy finished(&engine, &Engine::turnFinished);
+        engine.send({"Count the boats.", {}});
+        QTRY_COMPARE(finished.size(), 1);
+        QList<int> shown;
+        for (const QJsonObject &body : std::as_const(server.chats))
+            shown << pictures(body);
+        QVERIFY2(*std::max_element(shown.cbegin(), shown.cend()) == 2, qPrintable(QString::number(*std::max_element(shown.cbegin(), shown.cend()))));
+        QCOMPARE(shown.last() > 0, true);
+    }
+
+    // The model that answers now, and not the one that this conversation began with.
+    void tooMuchIsAboutTheModelThatAnswers() {
+        FakeOllama server;
+        OllamaProviders::address = server.address();
+        WholeDesk desk(profile(true, 32768, false, false));
+        desk.settings.setModelOptions("ollama", LocalProfile::endpoint(server.address()), "bonsai-2:9b",
+                                      {{"automatic", QJsonObject{{"on", false}}}, {"profile", profile(true, 8192, false, false).kept()}});
+        QTRY_VERIFY(desk.ready());
+        // Also without the older screen.
+        const QByteArray full = FakeOllama::line({{"error", "prompt too long; exceeded max context length by 900 tokens"}});
+        server.answers = {FakeOllama::text("A page."), full, full};
+        desk.assistant.ask("What is this?");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        const QPointer<Engine> engine = desk.providers.engine();
+        desk.providers.setModel("ollama", "bonsai-2:9b");
+        desk.assistant.ask("And this?");
+        QTRY_COMPARE(desk.assistant.state(), QString("problem"));
+        QVERIFY(engine && engine == desk.providers.engine());
+        const QString said = desk.assistant.problem().value("message").toString();
+        QVERIFY2(said.contains("bonsai-2:9b") && said.contains("Choose “16,384 tokens” in Settings"), qPrintable(said));
     }
 
     void whatAnAnswerTookIsKnown() {
@@ -1625,12 +1849,12 @@ private slots:
     void aChangeWaitsForTheTask() {
         FakeOllama server;
         OllamaProviders::address = server.address();
-        WholeDesk desk({});
+        WholeDesk desk(LocalProfile{});
         QTRY_VERIFY(desk.ready());
         desk.assistant.ask("What is this?");
         QTRY_COMPARE(server.chats.size(), 1);
         QPointer<Engine> engine = desk.providers.engine();
-        desk.providers.preset("ollama");
+        desk.providers.tune("ollama", "context", 8192);
         QTest::qWait(30);
         QVERIFY(engine && desk.providers.engine() == engine);
         QCOMPARE(desk.assistant.state(), QString("thinking"));
@@ -1867,7 +2091,7 @@ private slots:
         FakeOllama server;
         OllamaProviders::address = server.address();
         OllamaProviders::patience = 200;
-        WholeDesk desk({});
+        WholeDesk desk(LocalProfile{});
         OllamaProviders::patience = 15000;
         QTRY_VERIFY(desk.ready());
         server.says = [](const QJsonObject &) { return FakeOllama::text("A canoe."); };
@@ -1887,7 +2111,7 @@ private slots:
     void aTaskStopsWhenItsModelGoesElsewhere() {
         FakeOllama server;
         OllamaProviders::address = server.address();
-        WholeDesk desk({});
+        WholeDesk desk(LocalProfile{});
         QTRY_VERIFY(desk.ready());
         server.says = [&](const QJsonObject &) {
             server.models[0].remote = "https://ollama.com:443";
@@ -1989,7 +2213,7 @@ private slots:
         QTRY_VERIFY(desk.ready());
         server.says = [&](const QJsonObject &body) {
             server.models[0].digest = "d9";
-            return tool(body, "press").isEmpty() ? choose(body) : press(body, true);
+            return isPicture(body) ? press(body, true) : choose(body);
         };
         QSignalSpy compared(&desk.providers, &Providers::compared);
         desk.providers.compare("ollama");
@@ -2004,10 +2228,11 @@ private slots:
         WholeDesk desk(fast);
         QTRY_VERIFY(desk.ready());
         server.says = [](const QJsonObject &body) {
-            if (!tool(body, "press").isEmpty())
+            if (isPicture(body))
                 return FakeOllama::call("press", "{\"x\":1,", "length");
             // The right one, and another one with it.
-            return tool(body, "control").isEmpty() ? choose(body) : FakeOllama::calls({{"control", R"({"action":"circle","id":1})"}, {"control", R"({"action":"click","id":2})"}});
+            const QByteArray name = tool(body, "control").isEmpty() ? "act" : "control";
+            return FakeOllama::calls({{name, R"({"action":"circle","id":1,"steps":[{"do":"click","element":16}]})"}, {name, R"({"action":"click","id":2,"steps":[{"do":"click","element":4}]})"}});
         };
         QSignalSpy compared(&desk.providers, &Providers::compared);
         desk.providers.compare("ollama");
@@ -2016,47 +2241,63 @@ private slots:
         const QVariantMap now = compared.last()[1].toList().value(0).toMap();
         QCOMPARE(now["points"].toInt(), 6);
         QCOMPARE(now["pointed"].toInt(), 0);
-        QCOMPARE(now["choices"].toInt(), 3);
+        QCOMPARE(now["choices"].toInt(), 6);
         QCOMPARE(now["chosen"].toInt(), 0);
     }
 
     // — Trying it out —
 
+    // Which of the made-up pictures it got, or 0.
+    static quint32 pictureOf(const QJsonObject &body) {
+        static const QHash<QString, quint32> known = [] {
+            QHash<QString, quint32> all;
+            for (const quint32 first : {4100, 4200})
+                for (quint32 number = first; number < first + ModelTrial::points; ++number) {
+                    QByteArray png;
+                    QBuffer buffer(&png);
+                    PressTest::draw(number).picture.save(&buffer, "PNG");
+                    all.insert(png.toBase64(), number);
+                }
+            return all;
+        }();
+        return known.value(body["messages"].toArray().last()["images"].toArray()[0].toString());
+    }
     // Presses where it is asked, going by the picture's own numbers.
     static QByteArray press(const QJsonObject &body, bool right, int times = 1) {
-        const QString asked = lastWords(body);
-        for (int number = 0; number < ModelTrial::points; ++number) {
-            const PressTest::Scene scene = PressTest::draw(4100 + number);
-            QByteArray png;
-            QBuffer buffer(&png);
-            scene.picture.save(&buffer, "PNG");
-            if (body["messages"].toArray().last()["images"].toArray()[0].toString().toLatin1() != png.toBase64())
-                continue;
-            const QPoint middle = scene.buttons[scene.wanted].center();
-            const QPoint written = !right ? QPoint(1, 1) : asked.contains("0 to 1000") ? Coordinates::written(Units::Normalized, middle, scene.picture.size()) : middle;
-            return FakeOllama::calls(QList<std::pair<QString, QByteArray>>(times, {"press", QString("{\"x\":%1,\"y\":%2}").arg(written.x()).arg(written.y()).toUtf8()}));
-        }
-        return FakeOllama::text("Which button?");
+        const PressTest::Scene scene = PressTest::draw(pictureOf(body));
+        const QPoint middle = scene.buttons[scene.wanted].center();
+        const QPoint written = !right ? QPoint(1, 1) : isNormalized(body) ? Coordinates::written(Units::Normalized, middle, scene.picture.size()) : middle;
+        return FakeOllama::calls(QList<std::pair<QString, QByteArray>>(times, {"press", QString("{\"x\":%1,\"y\":%2}").arg(written.x()).arg(written.y()).toUtf8()}));
+    }
+    static bool isNormalized(const QJsonObject &body) { return lastWords(body).contains("0 to 1000"); }
+    static bool isPicture(const QJsonObject &body) { return !tool(body, "press").isEmpty(); }
+    // Which of the made-up requests it is.
+    static int requestOf(const QJsonObject &body) {
+        const QList<ModelTrial::Choice> all = ModelTrial::requests();
+        for (int i = 0; i < all.size(); ++i)
+            if (lastWords(body).startsWith(all[i].request))
+                return i;
+        return -1;
     }
     static QByteArray choose(const QJsonObject &body) {
-        const QString asked = lastWords(body);
-        const ModelTrial::Choice right = asked.startsWith("Where") ? ModelTrial::requests()[0] : asked.startsWith("I want") ? ModelTrial::requests()[1] : ModelTrial::requests()[2];
+        const ModelTrial::Choice right = ModelTrial::requests().value(requestOf(body));
         if (!tool(body, "control").isEmpty())
             return FakeOllama::call("control", right.tool == "mark" ? QString(R"({"action":"circle","id":%1})").arg(right.element).toUtf8()
                                                : right.text.isEmpty() ? QString(R"({"action":"click","id":%1})").arg(right.element).toUtf8()
                                                                       : QString(R"({"action":"type","id":%1,"text":"%2"})").arg(right.element).arg(right.text).toUtf8());
-        return right.tool == "mark" ? FakeOllama::call("mark", QString(R"({"marks":[{"element":%1}]})").arg(right.element).toUtf8())
-                                    : FakeOllama::call("act", QString(R"({"steps":[{"do":"click","element":%1}]})").arg(right.element).toUtf8());
+        if (right.tool == "mark")
+            return FakeOllama::call("mark", QString(R"({"marks":[{"element":%1}]})").arg(right.element).toUtf8());
+        const QString typing = right.text.isEmpty() ? QString() : QString(R"(,{"do":"type","text":"%1"})").arg(right.text);
+        return FakeOllama::call("act", QString(R"({"steps":[{"do":"click","element":%1}%2]})").arg(right.element).arg(typing).toUtf8());
     }
 
     void aComparisonCountsAndRemembers() {
-        for (const ModelTrial::Choice &one : ModelTrial::requests())
-            QVERIFY2(Compact::match(one.request, ModelTrial::window(Units::Pixels), {}).isValid(), qPrintable(one.request));
         FakeOllama server;
+        server.models << FakeOllama::Model{"other:7b", "d3"};
         OllamaProviders::address = server.address();
-        WholeDesk desk(fast);
+        WholeDesk desk(fast, "other:7b");
         QTRY_VERIFY(desk.ready());
-        server.says = [](const QJsonObject &body) { return tool(body, "press").isEmpty() ? choose(body) : press(body, lastWords(body).contains("0 to 1000")); };
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, isNormalized(body)) : choose(body); };
         QSignalSpy compared(&desk.providers, &Providers::compared);
         desk.providers.compare("ollama");
         desk.providers.compare("ollama");
@@ -2066,17 +2307,20 @@ private slots:
         const QVariantMap now = scores[0].toMap(), usual = scores[1].toMap();
         QCOMPARE(now["name"].toString(), QString("now"));
         QCOMPARE(now["pointed"].toInt(), 6);
-        QCOMPARE(now["chosen"].toInt(), 3);
+        QCOMPARE(now["chosen"].toInt(), 6);
         QCOMPARE(now["onCard"].toInt(), 75);
         QCOMPARE(usual["name"].toString(), QString("usual"));
         QCOMPARE(usual["pointed"].toInt(), 0);
-        QCOMPARE(usual["missed"].toInt(), 7);
-        QCOMPARE(usual["chosen"].toInt(), 2);
-        QCOMPARE(server.chats.size(), 18);
+        QCOMPARE(usual["missed"].toInt(), 6);
+        QCOMPARE(usual["chosen"].toInt(), 6);
+        QCOMPARE(server.chats.size(), 24);
         for (const QJsonObject &body : std::as_const(server.chats))
             QCOMPARE(body["messages"].toArray().size(), 2);
         QCOMPARE(server.chats[0]["think"], QJsonValue(false));
-        QVERIFY(!server.chats[9].contains("think"));
+        QVERIFY(!server.chats[12].contains("think"));
+        // Each side begins with a model that has read nothing yet.
+        QCOMPARE(server.did.mid(server.did.indexOf("unload"), 3), QStringList({"unload", "load 8192", "chat"}));
+        QCOMPARE(server.did.mid(server.did.lastIndexOf("unload"), 3), QStringList({"unload", "load 16384", "chat"}));
         // It may press at a place from now on. Of the answers nothing is kept.
         QVERIFY(desk.providers.engine()->manner().points);
         desk.settings.save();
@@ -2092,15 +2336,18 @@ private slots:
     void aComparisonWantsOneThingAtATime() {
         FakeOllama server;
         OllamaProviders::address = server.address();
-        WholeDesk desk(fast);
+        server.models << FakeOllama::Model{"other:7b", "d3"};
+        WholeDesk desk(fast, "other:7b");
         QTRY_VERIFY(desk.ready());
         server.says = [](const QJsonObject &body) {
-            if (!tool(body, "press").isEmpty())
+            if (isPicture(body))
                 return press(body, true, 2);
-            const ModelTrial::Choice right = ModelTrial::requests()[lastWords(body).startsWith("Where") ? 0 : lastWords(body).startsWith("I want") ? 1 : 2];
-            if (!tool(body, "control").isEmpty() || right.tool == "mark" || !right.text.isEmpty())
+            const ModelTrial::Choice right = ModelTrial::requests()[requestOf(body)];
+            if (!tool(body, "control").isEmpty() || right.tool == "mark")
                 return choose(body);
             const QByteArray click = QString(R"({"do":"click","element":%1})").arg(right.element).toUtf8();
+            if (!right.text.isEmpty())
+                return FakeOllama::call("act", "{\"steps\":[" + click + "]}");
             return FakeOllama::calls({{"act", "{\"steps\":[" + click + "]}"}, {"act", R"({"steps":[{"do":"click","element":4}]})"}});
         };
         QSignalSpy compared(&desk.providers, &Providers::compared);
@@ -2108,21 +2355,23 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!compared.isEmpty() && compared.last()[2].toBool(), 20000);
         const QVariantList scores = compared.last()[1].toList();
         QCOMPARE(scores[0].toMap()["pointed"].toInt(), 0);
-        QCOMPARE(scores[0].toMap()["chosen"].toInt(), 3);
+        // The three that go the short way, and the circle.
+        QCOMPARE(scores[0].toMap()["chosen"].toInt(), 4);
         QCOMPARE(scores[1].toMap()["pointed"].toInt(), 0);
-        // Only the circle: a click and one more, and a click without the text.
-        QCOMPARE(scores[1].toMap()["chosen"].toInt(), 1);
+        // Only the circles: a click and one more, and a click without the text.
+        QCOMPARE(scores[1].toMap()["chosen"].toInt(), 2);
         QVERIFY(!desk.providers.engine()->manner().points);
     }
 
     void aComparisonCanBeStopped() {
         FakeOllama server;
         OllamaProviders::address = server.address();
-        WholeDesk desk({});
+        WholeDesk desk(LocalProfile{});
         QTRY_VERIFY(desk.ready());
         QSignalSpy compared(&desk.providers, &Providers::compared);
         desk.providers.compare("ollama");
         QTRY_COMPARE(server.chats.size(), 1);
+        compared.clear();
         desk.providers.cancelComparing("ollama");
         QCOMPARE(compared.size(), 1);
         QVERIFY(compared[0][2].toBool());
@@ -2132,9 +2381,10 @@ private slots:
         // What was changed meanwhile makes it about something else.
         desk.providers.compare("ollama");
         QTRY_COMPARE(server.chats.size(), 2);
+        compared.clear();
         desk.providers.tune("ollama", "normalized", true);
-        QCOMPARE(compared.size(), 2);
-        QVERIFY(compared[1][2].toBool() && !compared[1][3].toString().isEmpty());
+        QCOMPARE(compared.size(), 1);
+        QVERIFY(compared[0][2].toBool() && !compared[0][3].toString().isEmpty());
         QSignalSpy tested(&desk.providers, &Providers::tested);
         desk.providers.test("ollama");
         QTRY_COMPARE(server.chats.size(), 3);
@@ -2157,7 +2407,7 @@ private slots:
         QTRY_VERIFY(desk.ready());
         QCOMPARE(comparison(desk), none);
         QVERIFY(desk.providers.find("openai").value("comparison").toMap().isEmpty());
-        server.says = [](const QJsonObject &body) { return tool(body, "press").isEmpty() ? choose(body) : press(body, true); };
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
         QSignalSpy changed(&desk.providers, &Providers::changed), compared(&desk.providers, &Providers::compared);
         desk.providers.compare("ollama");
         QVERIFY(comparison(desk)["running"].toBool() && !changed.isEmpty());
@@ -2188,9 +2438,9 @@ private slots:
     void aComparisonIsForOneVersion() {
         FakeOllama server;
         OllamaProviders::address = server.address();
-        WholeDesk desk({});
+        WholeDesk desk(LocalProfile{});
         QTRY_VERIFY(desk.ready());
-        server.says = [](const QJsonObject &body) { return tool(body, "press").isEmpty() ? choose(body) : press(body, true); };
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
         desk.providers.compare("ollama");
         QTRY_VERIFY_WITH_TIMEOUT(!comparison(desk)["running"].toBool() && !comparison(desk)["scores"].toList().isEmpty(), 20000);
         server.models[0].digest = "d9";
@@ -2201,7 +2451,7 @@ private slots:
     void aComparisonThatEndsSaysSoToItsOwnModel() {
         FakeOllama server;
         OllamaProviders::address = server.address();
-        WholeDesk desk({});
+        WholeDesk desk(LocalProfile{});
         QTRY_VERIFY(desk.ready());
         desk.providers.compare("ollama");
         QTRY_COMPARE(server.chats.size(), 1);
@@ -2243,7 +2493,7 @@ private slots:
         desk.assistant.ask("What do you see?");
         QTRY_COMPARE(desk.assistant.state(), QString("done"));
         const QJsonObject real = server.chats.takeFirst();
-        server.says = [](const QJsonObject &body) { return tool(body, "press").isEmpty() ? choose(body) : press(body, true); };
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
         desk.providers.compare("ollama");
         const auto isTask = [](const QJsonObject &body) { return !tool(body, "act").isEmpty(); };
         QTRY_VERIFY_WITH_TIMEOUT(std::any_of(server.chats.cbegin(), server.chats.cend(), isTask), 20000);
@@ -2257,12 +2507,13 @@ private slots:
     // The other way to work in it may point as that way may, and not as this one does.
     void theOtherWayPointsForItself() {
         FakeOllama server;
+        server.models << FakeOllama::Model{"other:7b", "d3"};
         OllamaProviders::address = server.address();
-        WholeDesk desk(profile(true, 8192, false, true));
+        WholeDesk desk(profile(true, 8192, false, true), "other:7b");
         QTRY_VERIFY(desk.ready());
         QVERIFY(!desk.providers.engine()->manner().points);
         const QString never = "never click or drag at x and y";
-        server.says = [](const QJsonObject &body) { return tool(body, "press").isEmpty() ? choose(body) : press(body, true); };
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
         QSignalSpy compared(&desk.providers, &Providers::compared);
         desk.providers.compare("ollama");
         QTRY_VERIFY_WITH_TIMEOUT(!compared.isEmpty() && compared.last()[2].toBool(), 20000);
@@ -2271,7 +2522,7 @@ private slots:
         for (const QJsonObject &body : std::as_const(server.chats))
             if (!tool(body, "act").isEmpty())
                 refused << body["messages"][0]["content"].toString().contains(never);
-        QCOMPARE(refused, QList<bool>({true, true, true, false, false, false}));
+        QCOMPARE(refused, QList<bool>(6, true) + QList<bool>(6, false));
     }
 
     // A click at a place that Omargo would refuse isn't the right answer.
@@ -2283,7 +2534,7 @@ private slots:
     void aPlaceItMayNotPressIsWrong() {
         QFETCH(bool, points);
         QList<QPointer<FakeEngine>> engines;
-        ModelTrial trial({{"now", [&] {
+        ModelTrial trial({{"now", [&](const ModelTrial::Score &) {
             auto *engine = new FakeEngine;
             engine->ways = {Units::Pixels, false, points, 0};
             engines << engine;
@@ -2295,6 +2546,7 @@ private slots:
             engines.last()->call("press", {{"x", 1}, {"y", 1}});
         }
         QTRY_COMPARE(engines.size(), ModelTrial::points + 1);
+        QCOMPARE(trial.scores()[0].tasks(), ModelTrial::points);
         engines.last()->call("mark", {{"marks", QJsonArray{QJsonObject{{"element", 10}}}}});
         QTRY_COMPARE(engines.size(), ModelTrial::points + 2);
         QCOMPARE(trial.scores()[0].chosen, 1);
@@ -2303,6 +2555,879 @@ private slots:
         engines.last()->act(QString(R"([{"do":"click","x":%1,"y":%2,"target":"Artists"}])").arg(at.x()).arg(at.y()).toUtf8());
         QTRY_COMPARE(trial.scores()[0].choices, 2);
         QCOMPARE(trial.scores()[0].chosen, points ? 2 : 1);
+    }
+
+    // — Finding the best settings —
+
+    static ModelTrial::Score score(int pointed, int chosen, double seconds, int points = 6, int choices = 6, bool slow = false) {
+        ModelTrial::Score all;
+        all.pointed = pointed;
+        all.chosen = chosen;
+        all.points = points;
+        all.choices = choices;
+        all.slow = slow;
+        all.times = QList<qint64>(points + choices, qint64(seconds * 1000));
+        return all;
+    }
+    static Way way(Way::Kind kind, const ModelTrial::Score &score) { return {kind, {}, score}; }
+
+    void anotherWayIsOnlyTriedForSomething_data() {
+        QTest::addColumn<QList<ModelTrial::Score>>("scores");
+        QTest::addColumn<QList<int>>("kinds");
+        QTest::addColumn<bool>("all");
+        QTest::addColumn<bool>("canBeDirect");
+        QTest::addColumn<int>("next"); // -1 for none.
+        using Scores = QList<ModelTrial::Score>;
+        using Kinds = QList<int>;
+        const auto row = [](const char *name, const Scores &scores, const Kinds &kinds, bool all, bool canBeDirect, int next) {
+            QTest::newRow(name) << scores << kinds << all << canBeDirect << next;
+        };
+        row("good enough", {score(5, 6, 11)}, {Way::Quick}, true, true, -1);
+        row("good and quick", {score(6, 6, 5)}, {Way::Quick}, true, true, Way::Made);
+        row("good and quick, and never thinks", {score(6, 6, 3)}, {Way::Quick}, true, false, -1);
+        row("good at pictures only", {score(6, 4, 11)}, {Way::Quick}, true, true, Way::Made);
+        row("four pictures", {score(4, 6, 11)}, {Way::Quick}, true, true, Way::QuickInPixels);
+        row("too slow for pictures", {score(0, 6, 60, 6, 6, true)}, {Way::Quick}, true, true, -1);
+        row("elsewhere, good", {score(5, 0, 1)}, {Way::Quick}, false, false, -1);
+        row("elsewhere, four pictures", {score(4, 6, 1)}, {Way::Quick}, false, false, Way::QuickInPixels);
+        row("elsewhere, both done", {score(0, 6, 1), score(0, 0, 1, 6, 0)}, {Way::Quick, Way::QuickInPixels}, false, false, -1);
+        row("neither points", {score(0, 6, 9), score(0, 0, 9, 6, 0)}, {Way::Quick, Way::QuickInPixels}, true, true, Way::Made);
+        row("pixels were it", {score(1, 6, 9), score(6, 6, 9)}, {Way::Quick, Way::QuickInPixels}, true, true, -1);
+        row("nobody points yet", {score(0, 6, 9), score(0, 0, 9, 6, 0), score(2, 0, 9, 6, 1)}, {Way::Quick, Way::QuickInPixels, Way::Made}, true, true, Way::MadeOther);
+        row("thinking took too long", {score(0, 6, 9), score(0, 0, 9, 6, 0), score(0, 0, 60, 6, 0, true)}, {Way::Quick, Way::QuickInPixels, Way::Made}, true, true, -1);
+        row("one of them points", {score(5, 5, 9), score(3, 5, 9)}, {Way::Quick, Way::Made}, true, true, -1);
+        row("all done", {score(0, 6, 9), score(0, 0, 9, 6, 0), score(2, 0, 9, 6, 1), score(1, 0, 9, 6, 1)}, {Way::Quick, Way::QuickInPixels, Way::Made, Way::MadeOther}, true, true, -1);
+    }
+    void anotherWayIsOnlyTriedForSomething() {
+        QFETCH(QList<ModelTrial::Score>, scores);
+        QFETCH(QList<int>, kinds);
+        QFETCH(bool, all);
+        QFETCH(bool, canBeDirect);
+        QFETCH(int, next);
+        const BestSettings::Ground ground{all, canBeDirect, 0};
+        QList<Way> tried;
+        for (int i = 0; i < scores.size(); ++i) {
+            // As a search would have come to them.
+            const std::optional<Way> way = i == 0 ? BestSettings::first(ground, 16384) : BestSettings::next(tried, ground);
+            QVERIFY(way);
+            QCOMPARE(int(way->kind), kinds[i]);
+            tried << Way{way->kind, way->profile, scores[i]};
+        }
+        const std::optional<Way> another = BestSettings::next(tried, ground);
+        QCOMPARE(another ? int(another->kind) : -1, next);
+        QVERIFY(tried.size() + (another ? 1 : 0) <= BestSettings::mostWays(all));
+    }
+
+    void whichWayIsBetter_data() {
+        QTest::addColumn<int>("kind");
+        QTest::addColumn<ModelTrial::Score>("other");
+        QTest::addColumn<ModelTrial::Score>("best");
+        QTest::addColumn<bool>("better");
+        QTest::newRow("as many in pixels") << int(Way::QuickInPixels) << score(4, 6, 1) << score(4, 5, 9) << false;
+        QTest::newRow("more in pixels") << int(Way::QuickInPixels) << score(5, 5, 9) << score(4, 6, 9) << true;
+        QTest::newRow("more in pixels, and fewer in all") << int(Way::QuickInPixels) << score(5, 4, 9) << score(4, 6, 9) << false;
+        QTest::newRow("one more with thinking") << int(Way::Made) << score(6, 5, 9) << score(6, 4, 9) << false;
+        QTest::newRow("two more with thinking") << int(Way::Made) << score(6, 6, 30) << score(6, 4, 9) << true;
+        QTest::newRow("as many, soon") << int(Way::Made) << score(6, 6, 5) << score(6, 6, 1) << true;
+        QTest::newRow("as many, later") << int(Way::Made) << score(6, 6, 5.1) << score(6, 6, 1) << false;
+        QTest::newRow("fewer, soon") << int(Way::Made) << score(6, 5, 1) << score(6, 6, 1) << false;
+        QTest::newRow("more, but it points no more") << int(Way::Made) << score(4, 6, 1) << score(5, 2, 1) << false;
+        QTest::newRow("in other units") << int(Way::MadeOther) << score(5, 3, 40) << score(2, 6, 9) << true;
+        QTest::newRow("in other units, still no good") << int(Way::MadeOther) << score(4, 6, 1) << score(2, 6, 9) << false;
+    }
+    void whichWayIsBetter() {
+        QFETCH(int, kind);
+        QFETCH(ModelTrial::Score, other);
+        QFETCH(ModelTrial::Score, best);
+        QFETCH(bool, better);
+        const BestSettings::Ground ground{true, true, 0};
+        QCOMPARE(BestSettings::isBetter(way(Way::Kind(kind), other), way(Way::Quick, best), ground), better);
+    }
+    // One that never thinks has nothing to win with time.
+    void withoutThoughtsOnlyMoreIsBetter() {
+        QVERIFY(!BestSettings::isBetter(way(Way::Made, score(6, 6, 1)), way(Way::Quick, score(6, 6, 1)), {true, false, 0}));
+        QVERIFY(BestSettings::isBetter(way(Way::Made, score(6, 6, 1)), way(Way::Quick, score(6, 4, 1)), {true, false, 0}));
+    }
+
+    // Done as soon as all that is left can't make up for it.
+    void aWayEndsWhenItCantWin() {
+        const BestSettings::Ground ground{true, true, 0};
+        const auto may = [&](Way::Kind kind, const ModelTrial::Score &now, const ModelTrial::Score &best) { return BestSettings::mayWin(way(kind, now), way(Way::Quick, best), ground); };
+        // It needs three.
+        QVERIFY(may(Way::QuickInPixels, score(0, 0, 9, 3, 0), score(2, 6, 9)));
+        QVERIFY(!may(Way::QuickInPixels, score(0, 0, 9, 4, 0), score(2, 6, 9)));
+        // It needs ten of all twelve.
+        QVERIFY(may(Way::Made, score(4, 0, 30, 6, 0), score(2, 6, 9)));
+        QVERIFY(!may(Way::Made, score(4, 0, 30, 6, 1), score(2, 6, 9)));
+        // Nothing to win but time: seven slow ones are more than half.
+        QVERIFY(may(Way::Made, score(5, 0, 9, 5, 0), score(6, 6, 2)));
+        QVERIFY(may(Way::Made, score(6, 0, 9, 6, 0), score(6, 6, 2)));
+        QVERIFY(!may(Way::Made, score(6, 1, 9, 6, 1), score(6, 6, 2)));
+        // One wrong is enough then.
+        QVERIFY(!may(Way::Made, score(0, 0, 1, 1, 0), score(6, 6, 2)));
+    }
+
+    // Half of the requests are plain enough for the short way, and the others show
+    // how it does with a picture and all of the tools.
+    void theRequestsAreOfTwoKinds() {
+        const QList<ModelTrial::Choice> all = ModelTrial::requests();
+        QCOMPARE(all.size(), int(ModelTrial::choices));
+        for (int i = 0; i < all.size(); ++i) {
+            QCOMPARE(all[i].plain, i < all.size() / 2);
+            for (const Units units : {Units::Pixels, Units::Normalized}) {
+                const Observation seen = ModelTrial::window(units);
+                QVERIFY2(Compact::match(all[i].request, seen, {}).isValid() == all[i].plain, qPrintable(all[i].request));
+                QVERIFY(seen.element(all[i].element));
+            }
+        }
+    }
+
+    // After two that took too long the others of that kind aren't waited for.
+    void slowOnesAreNotWaitedFor() {
+        QList<QPointer<FakeEngine>> engines;
+        ModelTrial trial({{"now", [&](const ModelTrial::Score &) {
+            auto *engine = new FakeEngine;
+            engines << engine;
+            return engine;
+        }}});
+        QSignalSpy finished(&trial, &ModelTrial::finished);
+        trial.start(40);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 10000);
+        // Two of the pictures, two of the plain requests and two of the others.
+        QCOMPARE(engines.size(), 6);
+        const ModelTrial::Score all = trial.scores()[0];
+        QCOMPARE(all.timedOut, 12);
+        QCOMPARE(all.tasks(), 12);
+        QCOMPARE(all.times.size(), 6);
+        QVERIFY(all.slow && all.right() == 0 && all.missed == 0);
+    }
+
+    static QVariantMap search(const WholeDesk &desk) { return desk.providers.current().value("search").toMap(); }
+    static QJsonObject foundIn(const WholeDesk &desk, const QString &model = qwen) {
+        return desk.settings.modelOption("ollama", LocalProfile::endpoint(OllamaProviders::address), model, "found");
+    }
+    static bool isOver(const WholeDesk &desk) { return !search(desk)["running"].toBool(); }
+
+    // How much room there is depends on the card.
+    void theCardDecidesHowMuchRoom_data() {
+        QTest::addColumn<int>("most");
+        QTest::addColumn<int>("usual"); // On the card with 16,384 tokens, in percent.
+        QTest::addColumn<int>("twice"); // And with 32,768.
+        QTest::addColumn<QStringList>("trouble");
+        QTest::addColumn<QStringList>("loads");
+        QTest::addColumn<int>("context"); // 0 for none.
+        QTest::newRow("a large card") << 262144 << 100 << 100 << QStringList() << QStringList({"16384", "32768"}) << 32768;
+        QTest::newRow("a card in between") << 262144 << 100 << 94 << QStringList() << QStringList({"16384", "32768", "16384"}) << 16384;
+        QTest::newRow("a small card") << 262144 << 49 << 40 << QStringList() << QStringList({"16384"}) << 16384;
+        QTest::newRow("a small model") << 8192 << 100 << 100 << QStringList() << QStringList({"8192"}) << 8192;
+        QTest::newRow("a model with less than twice") << 20000 << 100 << 100 << QStringList() << QStringList({"16384"}) << 16384;
+        QTest::newRow("no memory for twice") << 262144 << 100 << 100 << QStringList({"32768"}) << QStringList({"16384", "32768", "16384"}) << 16384;
+        QTest::newRow("no memory for the usual") << 262144 << 100 << 100 << QStringList({"32768", "16384"}) << QStringList({"16384", "8192"}) << 8192;
+        QTest::newRow("no memory at all") << 262144 << 100 << 100 << QStringList({"32768", "16384", "8192"}) << QStringList({"16384", "8192"}) << 0;
+    }
+    void theCardDecidesHowMuchRoom() {
+        QFETCH(int, most);
+        QFETCH(int, usual);
+        QFETCH(int, twice);
+        QFETCH(QStringList, trouble);
+        QFETCH(QStringList, loads);
+        QFETCH(int, context);
+        FakeOllama server;
+        server.models[0].most = most;
+        server.onCard = [&](int size) { return size == 32768 ? twice : usual; };
+        server.trouble = [&](int size) { return trouble.contains(QString::number(size)) ? QString("model requires more system memory (9.1 GiB) than is available") : QString(); };
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        server.did.clear();
+        desk.providers.findBest("ollama");
+        QCOMPARE(search(desk)["stage"].toString(), QString("loading"));
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        // Up to its first answer. Every one of them comes after what was there is gone.
+        QStringList expected, first = server.did.mid(0, server.did.indexOf("chat"));
+        for (const QString &size : std::as_const(loads))
+            expected << "unload" << "load " + size;
+        if (context == 0) {
+            expected << "unload"; // It is out of the way, or as it was, when that is over.
+            QCOMPARE(server.chats.size(), 0);
+            QVERIFY(foundIn(desk).isEmpty());
+            const QString said = search(desk)["message"].toString();
+            QVERIFY2(said.startsWith("Ollama couldn't load qwen3.5:4b, so nothing was changed.") && said.contains("9.1 GiB"), qPrintable(said));
+            QCOMPARE(first.mid(0, 4), expected.mid(0, 4));
+            return;
+        }
+        QCOMPARE(first, expected);
+        const FoundSettings found = FoundSettings::from(foundIn(desk));
+        QCOMPARE(found.profile.context, context);
+        QCOMPARE(found.onCard, context == 32768 ? twice : usual);
+        for (const QJsonObject &body : std::as_const(server.chats))
+            QCOMPARE(body["options"]["num_ctx"].toInt(), context);
+        QCOMPARE(tuning(desk)["context"].toInt(), context);
+    }
+
+    // Whatever Ollama says about what it loaded, it goes on, and with the usual room.
+    void whatItSaysAboutTheCardMayBeAnything_data() {
+        QTest::addColumn<QByteArray>("says");
+        const auto one = [](const QJsonObject &model) { return FakeOllama::line({{"models", QJsonArray{model}}}); };
+        QTest::newRow("another size") << one({{"name", qwen}, {"size", 4e9}, {"size_vram", 4e9}, {"context_length", 4096}});
+        QTest::newRow("an error") << QByteArray();
+        QTest::newRow("no list") << QByteArray("[]");
+        QTest::newRow("another model") << one({{"name", "bonsai-2:9b"}, {"size", 4e9}, {"size_vram", 4e9}, {"context_length", 16384}});
+        QTest::newRow("no size") << one({{"name", qwen}});
+    }
+    void whatItSaysAboutTheCardMayBeAnything() {
+        QFETCH(QByteArray, says);
+        FakeOllama server;
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
+        // Of nothing it says so, or it would be waited for.
+        bool there = false;
+        server.loaded = [&] { return there ? says : FakeOllama::line({{"models", QJsonArray()}}); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        connect(&desk.providers, &Providers::changed, &server, [&] { there = !server.did.isEmpty() && server.did.last().startsWith("load"); });
+        desk.providers.findBest("ollama");
+        QTimer watch;
+        connect(&watch, &QTimer::timeout, &server, [&] { there = !server.did.isEmpty() && !server.did.last().startsWith("unload"); });
+        watch.start(0);
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        const FoundSettings found = FoundSettings::from(foundIn(desk));
+        QCOMPARE(found.profile.context, 16384);
+        QCOMPARE(found.right, 12);
+        QCOMPARE(found.onCard, -1);
+    }
+
+    void theBestIsFoundAndUsed() {
+        FakeOllama server;
+        server.models << FakeOllama::Model{"other:7b", "d3"};
+        // It presses in pixels, and not from 0 to 1000.
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, !isNormalized(body)) : choose(body); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({}, "other:7b");
+        QTRY_VERIFY(desk.ready());
+        QCOMPARE(tuning(desk)["from"].toString(), QString("standard"));
+        QVERIFY(tuning(desk)["points"].toBool() && !tuning(desk).contains("tried"));
+        server.did.clear();
+        QSignalSpy changed(&desk.settings, &Settings::changed);
+        QStringList stages;
+        QVariantMap best;
+        connect(&desk.providers, &Providers::changed, &server, [&] {
+            const QVariantMap now = search(desk);
+            if (now["running"].toBool() && (stages.isEmpty() || stages.last() != now["stage"].toString()))
+                stages << now["stage"].toString();
+            if (now.contains("best") && best.isEmpty())
+                best = now["best"].toMap();
+        });
+        desk.providers.findBest("ollama");
+        QVERIFY(desk.providers.isTryingOut());
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY2(stages == QStringList({"loading", "trying", "checking"}), qPrintable(stages.join(' ')));
+        QCOMPARE(best["right"].toInt(), 6);
+        QCOMPARE(best["of"].toInt(), 12);
+        QVERIFY(!desk.providers.isTryingOut());
+        // Twelve from 0 to 1000, twelve in pixels, twelve as its maker made it, and six more
+        // pictures that way: it is as good, and nobody waits for its thoughts here.
+        QList<bool> direct;
+        for (const QJsonObject &body : std::as_const(server.chats))
+            direct << body.contains("think");
+        QCOMPARE(direct, QList<bool>(24, true) + QList<bool>(18, false));
+        QCOMPARE(pictureOf(server.chats.last()), quint32(4205));
+        const FoundSettings found = FoundSettings::from(foundIn(desk, "other:7b"));
+        QCOMPARE(found.right, 12);
+        QCOMPARE(found.digest, QString("d3"));
+        QCOMPARE(found.on, QDate::currentDate());
+        QVERIFY(found.hits == 6 && found.pictures == 6 && found.onCard == 75);
+        QCOMPARE(tuning(desk)["from"].toString(), QString("found"));
+        QVERIFY(tuning(desk)["compact"].toBool() && !tuning(desk)["normalized"].toBool() && tuning(desk)["points"].toBool());
+        QCOMPARE(tuning(desk)["tried"].toMap()["hits"].toInt(), 6);
+        QCOMPARE(desk.providers.current()["proof"].toString(), QString("tested"));
+        QCOMPARE(search(desk)["message"].toString(), QString());
+        // All of it is one change, and nothing of the answers is in it.
+        QCOMPARE(changed.size(), 1);
+        QVERIFY(desk.settings.modelOption("ollama", LocalProfile::endpoint(server.address()), "other:7b", "profile").isEmpty());
+        // Each of the three ways began afresh, and at the end it is ready for the next request.
+        QCOMPARE(server.did.count("unload"), 3);
+        QTRY_COMPARE(server.did.last(), QString("load 16384"));
+        QVERIFY(desk.log.isEmpty() && desk.history.recent().isEmpty());
+        // And it is what a request gets from now on.
+        server.says = [](const QJsonObject &) { return FakeOllama::text("Fine."); };
+        const qsizetype before = server.chats.size();
+        desk.assistant.ask("What do you see?");
+        QTRY_COMPARE(server.chats.size(), before + 1);
+        QVERIFY(!lastWords(server.chats.last()).contains("0 to 1000"));
+    }
+
+    // The best of several is partly luck, so six other pictures say whether it may press.
+    void luckIsNotEnoughToPress() {
+        FakeOllama server;
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, pictureOf(body) < 4203) : choose(body); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QCOMPARE(tuning(desk)["from"].toString(), QString("found"));
+        QCOMPARE(tuning(desk)["found"].toMap()["right"].toInt(), 12);
+        QVERIFY(!tuning(desk)["points"].toBool() && !desk.providers.engine()->manner().points);
+        const QVariantMap tried = tuning(desk)["tried"].toMap();
+        QVERIFY(tried["hits"].toInt() == 3 && tried["of"].toInt() == 6 && !tried["ok"].toBool());
+        QCOMPARE(desk.providers.current()["proof"].toString(), QString("failed"));
+    }
+
+    // One that can't do it keeps the settings that any model gets, but isn't trusted
+    // with a place in a picture just because those are the ordinary ones.
+    void nothingRightIsNothingFound_data() {
+        QTest::addColumn<bool>("late");
+        QTest::newRow("wrong") << false;
+        QTest::newRow("too slow") << true;
+    }
+    void nothingRightIsNothingFound() {
+        QFETCH(bool, late);
+        FakeOllama server;
+        server.models << FakeOllama::Model{"other:7b", "d3"};
+        if (!late)
+            server.says = [](const QJsonObject &) { return FakeOllama::text("I don't know."); };
+        OllamaProviders::address = server.address();
+        OllamaProviders::limit = late ? 50 : 60000;
+        WholeDesk desk({}, "other:7b");
+        OllamaProviders::limit = 60000;
+        QTRY_VERIFY(desk.ready());
+        QVERIFY(desk.providers.engine()->manner().points);
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        const QVariantMap found = tuning(desk)["found"].toMap();
+        QCOMPARE(found["right"].toInt(), 0);
+        QCOMPARE(found["late"].toInt(), late ? 12 : 0);
+        QVERIFY(tuning(desk)["usual"].toBool() && !tuning(desk)["points"].toBool());
+        QVERIFY(!desk.providers.engine()->manner().points);
+        // Too slow says nothing about whether it can.
+        QCOMPARE(desk.providers.current()["proof"].toString(), QString(late ? "found" : "failed"));
+        // Whoever chooses the ordinary ones by themselves can still do as before.
+        desk.providers.setAutomatic("ollama", false);
+        QVERIFY(tuning(desk)["points"].toBool());
+    }
+
+    // The switch and the user's own settings have nothing to do with it.
+    void aSearchGoesOnWhateverIsInUse() {
+        FakeOllama server;
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_COMPARE(server.chats.size(), 1);
+        desk.providers.setAutomatic("ollama", false);
+        desk.providers.tune("ollama", "context", 8192);
+        desk.providers.refreshOne("ollama");
+        QTest::qWait(60);
+        QVERIFY(!isOver(desk));
+        // It does one thing at a time.
+        QSignalSpy tested(&desk.providers, &Providers::tested);
+        desk.providers.test("ollama");
+        QVERIFY(tested.size() == 1 && !tested[0][1].toBool() && !tested[0][2].toString().isEmpty());
+        desk.providers.compare("ollama");
+        QVERIFY(!comparison(desk)["running"].toBool());
+        desk.providers.findBest("ollama");
+        QTest::qWait(60);
+        QCOMPARE(server.chats.size(), 1);
+        // From here on it gets its answers.
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
+        desk.providers.stopFinding("ollama");
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY(!tuning(desk)["automatic"].toBool() && tuning(desk)["context"].toInt() == 8192);
+        // The test on the card is about what is in use, and that wasn't it.
+        QCOMPARE(desk.providers.current()["proof"].toString(), QString("found"));
+        QCOMPARE(tuning(desk)["against"].toString(), QString("best"));
+        desk.providers.setAutomatic("ollama", true);
+        QCOMPARE(tuning(desk)["from"].toString(), QString("found"));
+        QVERIFY(tuning(desk)["points"].toBool());
+        // What the user does with their own leaves it alone.
+        desk.providers.resetTuning("ollama");
+        QVERIFY(!tuning(desk)["automatic"].toBool() && tuning(desk).contains("found"));
+        desk.providers.setAutomatic("ollama", true);
+        QVERIFY(tuning(desk)["points"].toBool() && tuning(desk)["from"].toString() == "found");
+    }
+
+    void aSearchThatStopsSaysWhy_data() {
+        QTest::addColumn<QString>("what");
+        QTest::addColumn<QString>("message");
+        QTest::newRow("stop") << "stop" << "You stopped this. Nothing was changed.";
+        QTest::newRow("another model") << "model" << "Omargo stopped looking for the best settings for qwen3.5:4b, because you chose another model. Nothing was changed.";
+        QTest::newRow("another address") << "address" << "Something was changed in the meantime, so this stopped. Try it again.";
+        QTest::newRow("an update") << "version" << "This stopped, because qwen3.5:4b was updated in the meantime. Nothing was changed.";
+        QTest::newRow("no server") << "gone" << "This stopped halfway, and nothing was changed.";
+    }
+    void aSearchThatStopsSaysWhy() {
+        QFETCH(QString, what);
+        QFETCH(QString, message);
+        auto server = std::make_unique<FakeOllama>();
+        FakeOllama other;
+        OllamaProviders::address = server->address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_COMPARE(server->chats.size(), 1);
+        const QString first = server->address();
+        if (what == "stop") {
+            desk.providers.stopFinding("ollama");
+        } else if (what == "model") {
+            desk.providers.setModel("ollama", "bonsai-2:9b");
+        } else if (what == "address") {
+            desk.providers.setAddress("ollama", other.address());
+        } else if (what == "version") {
+            server->models[0].digest = "d9";
+            desk.providers.refreshOne("ollama");
+        } else {
+            server.reset();
+        }
+        QTRY_VERIFY(isOver(desk));
+        QVERIFY2(search(desk)["message"].toString().startsWith(message), qPrintable(search(desk)["message"].toString()));
+        QVERIFY(!desk.providers.isTryingOut());
+        QTest::qWait(60);
+        QVERIFY(desk.settings.modelOption("ollama", LocalProfile::endpoint(first), qwen, "found").isEmpty());
+        if (server) {
+            QCOMPARE(server->chats.size(), 1);
+            // Out of the way when another one is in use, and otherwise ready for it.
+            QTRY_COMPARE(server->did.last(), QString(what == "model" || what == "address" ? "unload" : "load 16384"));
+        }
+        // Why is only news until another model is picked.
+        if (what == "address")
+            QTRY_VERIFY(desk.ready());
+        desk.providers.setModel("ollama", what == "model" ? qwen : "bonsai-2:9b");
+        QCOMPARE(search(desk)["message"].toString(), QString());
+    }
+
+    // The very last answer may be about a version that isn't there anymore.
+    void anUpdateAtTheVeryEndCountsToo() {
+        FakeOllama server;
+        server.says = [&](const QJsonObject &body) {
+            if (isPicture(body) && pictureOf(body) == 4205)
+                server.models[0].digest = "d9";
+            return isPicture(body) ? press(body, true) : choose(body);
+        };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY(foundIn(desk).isEmpty());
+        QVERIFY2(search(desk)["message"].toString().contains("was updated"), qPrintable(search(desk)["message"].toString()));
+        // And of that one is said that it is another when it was found before.
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY(!tuning(desk)["found"].toMap()["old"].toBool() && tuning(desk)["points"].toBool());
+        server.models[0].digest = "d10";
+        desk.providers.refreshOne("ollama");
+        QTRY_VERIFY(tuning(desk)["found"].toMap()["old"].toBool());
+        QVERIFY(tuning(desk)["from"].toString() == "found" && !tuning(desk)["points"].toBool() && !tuning(desk).contains("tried"));
+    }
+
+    // Omargo's own work goes first, and gets the model to itself.
+    void aRequestGoesFirst() {
+        FakeOllama server;
+        // The third picture gets no answer, so that is where it is.
+        server.says = [&](const QJsonObject &body) { return isPicture(body) ? pictureOf(body) == 4102 ? QByteArray() : press(body, true) : isTask(body) ? choose(body) : FakeOllama::text("Fine."); };
+        OllamaProviders::address = server.address();
+        OllamaProviders::quiet = 300;
+        WholeDesk desk({});
+        OllamaProviders::quiet = 0;
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_COMPARE(server.chats.size(), 3);
+        // Opening the panel doesn't take the model away from it.
+        const qsizetype loads = server.loads.size();
+        desk.assistant.prepare();
+        QTest::qWait(60);
+        QCOMPARE(server.loads.size(), loads);
+        desk.assistant.ask("What do you see?");
+        QTRY_COMPARE(server.chats.size(), 4);
+        QTRY_COMPARE(search(desk)["stage"].toString(), QString("waiting"));
+        QTRY_COMPARE(desk.assistant.answer(), QString("Fine."));
+        server.did.clear();
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : isTask(body) ? choose(body) : FakeOllama::text("Fine."); };
+        QTest::qWait(120);
+        QCOMPARE(server.did, QStringList());
+        // Not at once, for there may be more to ask. Then afresh, with the same picture again.
+        QTRY_COMPARE(search(desk)["stage"].toString(), QString("trying"));
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QCOMPARE(server.did.mid(0, 3), QStringList({"unload", "load 16384", "chat"}));
+        QCOMPARE(pictureOf(server.chats.at(4)), quint32(4102));
+        QCOMPARE(foundIn(desk)["right"].toInt(), 12);
+        QCOMPARE(foundIn(desk)["of"].toInt(), 12);
+    }
+    static bool isTask(const QJsonObject &body) { return requestOf(body) >= 0; }
+
+    // What comes of a search doesn't end the conversation that is going on. A while
+    // after that the next request gets it.
+    void aResultWaitsForTheConversation() {
+        FakeOllama server;
+        server.onCard = [](int) { return 100; };
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : isTask(body) ? choose(body) : FakeOllama::text("Fine."); };
+        OllamaProviders::address = server.address();
+        OllamaProviders::conversation = 1500;
+        WholeDesk desk({});
+        OllamaProviders::conversation = 5 * 60 * 1000;
+        QTRY_VERIFY(desk.ready());
+        const auto ask = [&](const QString &what) {
+            const qsizetype before = server.chats.size();
+            desk.assistant.ask(what);
+            QTRY_COMPARE(server.chats.size(), before + 1);
+            QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        };
+        ask("What do you see?");
+        const QPointer<Engine> engine = desk.providers.engine();
+        QVERIFY(!engine->manner().points);
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QCOMPARE(tuning(desk)["context"].toInt(), 32768);
+        // The model is there with the room that the next question asks for.
+        QTRY_COMPARE(server.did.last(), QString("load 16384"));
+        ask("And what else?");
+        QCOMPARE(server.chats.constLast()["options"]["num_ctx"].toInt(), 16384);
+        QVERIFY(engine && desk.providers.engine() == engine);
+        // It was made for one that may not press at a place, and stays that way.
+        QVERIFY(!engine->manner().points);
+        QTest::qWait(1600);
+        ask("What is this?");
+        QCOMPARE(server.chats.constLast()["options"]["num_ctx"].toInt(), 32768);
+        QVERIFY(desk.providers.engine()->manner().points);
+        // What the user chooses counts at once.
+        desk.providers.tune("ollama", "context", 8192);
+        ask("What is this?");
+        QCOMPARE(server.chats.constLast()["options"]["num_ctx"].toInt(), 8192);
+    }
+
+    // What went the short way is as much of a conversation, and so is what they stopped.
+    void aShortRequestIsConversationToo_data() {
+        QTest::addColumn<bool>("stopped");
+        QTest::newRow("done") << false;
+        QTest::newRow("stopped") << true;
+    }
+    void aShortRequestIsConversationToo() {
+        QFETCH(bool, stopped);
+        FakeOllama server;
+        server.onCard = [](int) { return 100; };
+        bool quiet = stopped;
+        server.says = [&](const QJsonObject &body) {
+            return isPicture(body) ? press(body, true) : isTask(body) ? choose(body) : quiet ? QByteArray()
+                : tool(body, "control").isEmpty() ? FakeOllama::text("Fine.") : FakeOllama::call("control", R"({"action":"click","id":2})");
+        };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        if (stopped) {
+            desk.assistant.ask("What do you see?");
+            QTRY_COMPARE(server.chats.size(), 1);
+            desk.assistant.stop();
+            quiet = false;
+        } else {
+            desk.assistant.ask("I want to browse my albums. Click the Albums button once.");
+            QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        }
+        const QPointer<Engine> engine = desk.providers.engine();
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QCOMPARE(tuning(desk)["context"].toInt(), 32768);
+        QVERIFY(engine && desk.providers.engine() == engine);
+        desk.assistant.ask("And what else?");
+        QTRY_COMPARE(desk.assistant.answer(), QString("Fine."));
+        QVERIFY(QJsonDocument(server.chats.constLast()).toJson().contains(stopped ? "What do you see?" : "Click the Albums button once."));
+    }
+
+    // That it may not press at a place anymore is no reason to forget what was said. It
+    // is still kept from doing it.
+    void losingThePointerLosesNoConversation() {
+        FakeOllama server;
+        server.models << FakeOllama::Model{"other:7b", "d3"};
+        bool clicks = false;
+        server.says = [&](const QJsonObject &body) {
+            return isPicture(body) ? press(body, false) : isTask(body) ? choose(body)
+                : clicks ? FakeOllama::call("act", R"({"steps":[{"do":"click","x":500,"y":250,"target":"Canoe"}]})") : FakeOllama::text("Fine.");
+        };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({}, "other:7b");
+        QTRY_VERIFY(desk.ready());
+        desk.assistant.ask("What do you see?");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.providers.engine()->manner().points);
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY(!desk.providers.engine()->manner().points);
+        desk.assistant.prepare();
+        clicks = true;
+        desk.assistant.ask("Press the canoe in the middle of the picture, please");
+        QTRY_COMPARE_WITH_TIMEOUT(desk.assistant.state(), QString("problem"), 15000);
+        QVERIFY(QJsonDocument(server.chats.constLast()).toJson().contains("What do you see?"));
+        QCOMPARE(desk.clicks(), 0);
+        // In a new one it hears it from the start.
+        clicks = false;
+        desk.assistant.startOver();
+        desk.assistant.ask("What do you see?");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(server.chats.constLast()["messages"].toArray().at(0)["content"].toString().contains("never click or drag at x and y"));
+    }
+
+    // It has just shown that it can. Then "misses too often" would be nonsense.
+    void whoMayPressFromTheNextConversationOnHearsThat() {
+        FakeOllama server;
+        bool clicks = false;
+        server.says = [&](const QJsonObject &body) {
+            return isPicture(body) ? press(body, true) : isTask(body) ? choose(body)
+                : clicks ? FakeOllama::call("act", R"({"steps":[{"do":"click","x":500,"y":500,"target":"Canoe"}]})") : FakeOllama::text("Fine.");
+        };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.assistant.ask("What do you see?");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY(tuning(desk)["points"].toBool());
+        clicks = true;
+        desk.assistant.ask("Press the canoe in the middle of the picture, please");
+        QTRY_COMPARE_WITH_TIMEOUT(desk.assistant.state(), QString("problem"), 15000);
+        const QString said = desk.assistant.problem().value("message").toString();
+        QVERIFY2(said.contains("Start over, and it may.") && !said.contains("misses"), qPrintable(said));
+        QCOMPARE(desk.clicks(), 0);
+    }
+
+    // A server that wants a pause says nothing about the model.
+    void aServerThatHasHadEnoughIsNoWrongAnswer_data() {
+        QTest::addColumn<bool>("atOnce");
+        QTest::newRow("at once") << true;
+        QTest::newRow("at the last pictures") << false;
+    }
+    void aServerThatHasHadEnoughIsNoWrongAnswer() {
+        QFETCH(bool, atOnce);
+        FakeOllama server;
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
+        server.refuses = [&](const QJsonObject &body) { return atOnce || (isPicture(body) && pictureOf(body) >= 4200) ? QByteArray("429 Too Many Requests") : QByteArray(); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY(foundIn(desk).isEmpty());
+        QVERIFY2(search(desk)["message"].toString().startsWith("This stopped halfway, and nothing was changed."), qPrintable(search(desk)["message"].toString()));
+        QCOMPARE(tuning(desk)["from"].toString(), QString("shipped"));
+    }
+
+    // Somebody else had the model during the last pictures, so it is loaded once more.
+    void aPauseAtTheEndLoadsItAgain() {
+        FakeOllama server;
+        bool quiet = true;
+        server.says = [&](const QJsonObject &body) {
+            return isPicture(body) ? (quiet && pictureOf(body) == 4202 ? QByteArray() : press(body, true)) : isTask(body) ? choose(body) : FakeOllama::text("Fine.");
+        };
+        OllamaProviders::address = server.address();
+        OllamaProviders::quiet = 200;
+        WholeDesk desk({});
+        OllamaProviders::quiet = 0;
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(!server.chats.isEmpty() && isPicture(server.chats.last()) && pictureOf(server.chats.last()) == 4202, 30000);
+        desk.assistant.ask("What do you see?");
+        QTRY_COMPARE(desk.assistant.answer(), QString("Fine."));
+        QTRY_COMPARE(search(desk)["stage"].toString(), QString("waiting"));
+        quiet = false;
+        server.did.clear();
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QCOMPARE(server.did.mid(0, 3), QStringList({"unload", "load 16384", "chat"}));
+        QCOMPARE(foundIn(desk)["hits"].toInt(), 6);
+    }
+
+    // One with settings that ship with Omargo is no better off with the ordinary ones.
+    void nothingRightKeepsWhatShips() {
+        FakeOllama server;
+        server.says = [](const QJsonObject &) { return FakeOllama::text("I don't know."); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        const QVariantMap before = tuning(desk);
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QCOMPARE(tuning(desk)["found"].toMap()["right"].toInt(), 0);
+        for (const char *same : {"direct", "context", "compact", "normalized", "steady", "points"})
+            QCOMPARE(tuning(desk)[same], before[same]);
+        QVERIFY(!tuning(desk)["points"].toBool());
+    }
+
+    // What a search found out about these settings goes along when they become the user's own.
+    void theirOwnBeginWithWhatIsKnown() {
+        FakeOllama server;
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        // From before there was a switch: what Omargo suggested then, and how it did.
+        LocalProfile suggested = *LocalProfile::shipped(qwen);
+        suggested.context = 8192;
+        desk.settings.setModelOptions("ollama", LocalProfile::endpoint(server.address()), qwen, {{"profile", suggested.kept()}, {"calibration", Calibration{"d1", suggested, 3, 6}.kept()}});
+        QTRY_VERIFY(desk.ready());
+        QVERIFY(tuning(desk)["automatic"].toBool() && !tuning(desk)["points"].toBool());
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY(tuning(desk)["points"].toBool());
+        const QPointer<Engine> engine = desk.providers.engine();
+        QSignalSpy changed(&desk.settings, &Settings::changed);
+        desk.providers.setAutomatic("ollama", false);
+        QCOMPARE(changed.size(), 1);
+        QVERIFY(!tuning(desk)["automatic"].toBool() && tuning(desk)["points"].toBool());
+        QCOMPARE(tuning(desk)["tried"].toMap()["hits"].toInt(), 6);
+        QVERIFY(engine && engine == desk.providers.engine());
+    }
+
+    // The newest that is known counts, in either way.
+    void whatWasKnownBeforeGivesWay() {
+        FakeOllama server;
+        bool misses = false;
+        server.says = [&](const QJsonObject &body) { return isPicture(body) ? press(body, !misses || pictureOf(body) < 4200) : choose(body); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        desk.providers.setAutomatic("ollama", false);
+        QVERIFY(tuning(desk)["points"].toBool());
+        desk.providers.setAutomatic("ollama", true);
+        misses = true;
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY(!tuning(desk)["points"].toBool());
+        desk.providers.setAutomatic("ollama", false);
+        QCOMPARE(tuning(desk)["tried"].toMap()["hits"].toInt(), 0);
+        QVERIFY(!tuning(desk)["points"].toBool());
+    }
+
+    // A comparison says it as well as a search does.
+    void theStandardWayHasToHitToo() {
+        FakeOllama server;
+        server.models << FakeOllama::Model{"other:7b", "d3"};
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, false) : choose(body); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({}, "other:7b");
+        QTRY_VERIFY(desk.ready());
+        QVERIFY(tuning(desk)["points"].toBool());
+        desk.providers.setAutomatic("ollama", false);
+        desk.providers.tune("ollama", "compact", true);
+        desk.providers.compare("ollama");
+        QVERIFY(comparison(desk)["running"].toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(!comparison(desk)["running"].toBool(), 30000);
+        desk.providers.setAutomatic("ollama", true);
+        QCOMPARE(tuning(desk)["from"].toString(), QString("standard"));
+        QVERIFY(!tuning(desk)["points"].toBool() && !desk.providers.engine()->manner().points);
+    }
+
+    // It would go on where nobody sees it, and nobody could stop it.
+    void theSwitchEndsAComparison() {
+        FakeOllama server;
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.providers.setAutomatic("ollama", false);
+        desk.providers.compare("ollama");
+        QTRY_COMPARE(server.chats.size(), 1);
+        QVERIFY(comparison(desk)["running"].toBool());
+        desk.providers.setAutomatic("ollama", true);
+        QVERIFY(!comparison(desk)["running"].toBool() && comparison(desk)["scores"].toList().isEmpty());
+        QVERIFY(!desk.providers.isTryingOut());
+        desk.providers.findBest("ollama");
+        QVERIFY(search(desk)["running"].toBool());
+    }
+
+    // By the name of a model that is somewhere else by now nothing goes anywhere.
+    void aModelThatWentToTheCloudIsAskedNothing() {
+        FakeOllama server;
+        server.says = [&](const QJsonObject &body) {
+            if (isPicture(body) && pictureOf(body) == 4103)
+                server.models[0].remote = "https://ollama.com";
+            return isPicture(body) ? press(body, true) : choose(body);
+        };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        const QStringList did = server.did;
+        QVERIFY(foundIn(desk).isEmpty() && did.last() == "chat");
+        QTest::qWait(100);
+        QCOMPARE(server.did, did);
+        // It is there, but of no use, and that is what is said of it.
+        QTRY_COMPARE(desk.providers.current()["state"].toString(), QString("model"));
+        QCOMPARE(desk.providers.current()["status"].toString(),
+                 QString("qwen3.5:4b can't be used now: it runs in Ollama's cloud, so your screen would leave this PC. Pick another model."));
+        QVERIFY(desk.providers.current()["leftOut"].toStringList().isEmpty());
+        QCOMPARE(desk.providers.current()["models"].toList().first().toMap()["note"].toString(), QString("Can't be used"));
+    }
+
+    // It says how to find out, where that is, and nothing when that is known already.
+    void aRefusedPlaceSaysWhatToDo_data() {
+        QTest::addColumn<bool>("automatic");
+        QTest::addColumn<int>("hits"); // -1 when it was never tried.
+        QTest::addColumn<QString>("says");
+        QTest::newRow("up to Omargo") << true << -1 << "“Find the best settings” in Settings";
+        QTest::newRow("their own") << false << -1 << "“Compare” in Settings";
+        QTest::newRow("up to Omargo, and missed") << true << 2 << "misses too often";
+        QTest::newRow("their own, and missed") << false << 2 << "misses too often";
+    }
+    void aRefusedPlaceSaysWhatToDo() {
+        QFETCH(bool, automatic);
+        QFETCH(int, hits);
+        QFETCH(QString, says);
+        FakeOllama server;
+        server.says = [](const QJsonObject &) { return FakeOllama::call("act", R"({"steps":[{"do":"click","x":500,"y":500,"target":"Canoe"}]})"); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk(automatic ? std::optional<LocalProfile>() : fast);
+        QTRY_VERIFY(desk.ready());
+        const LocalProfile now = automatic ? *LocalProfile::shipped(qwen) : fast;
+        if (hits >= 0)
+            desk.settings.setModelOption("ollama", LocalProfile::endpoint(server.address()), qwen, "calibration", Calibration{"d1", now, hits, 6}.kept());
+        desk.assistant.ask("Press the canoe in the middle of the picture, please");
+        QTRY_COMPARE_WITH_TIMEOUT(desk.assistant.state(), QString("problem"), 15000);
+        const QString said = desk.assistant.problem().value("message").toString();
+        QVERIFY2(said.contains(says), qPrintable(said));
+        QCOMPARE(said.contains("Settings"), hits < 0);
+        QCOMPARE(desk.clicks(), 0);
+    }
+
+    // Who brought a model wants to know why it isn't there, and never something that
+    // isn't known.
+    void aModelThatIsLeftOutSaysWhy() {
+        FakeOllama server;
+        const auto with = [](const QString &name, const QJsonArray &abilities, const QString &remote = {}) {
+            FakeOllama::Model model{name, name + "-version"};
+            model.abilities = abilities;
+            model.remote = remote;
+            return model;
+        };
+        server.models = {with("sees:1b", {"completion", "vision", "tools"}), with("reads:1b", {"completion", "tools"}), with("finds:1b", {"embedding"}), with("looks:1b", {"completion", "vision"})};
+        OllamaProviders::address = server.address();
+        WholeDesk desk({}, "sees:1b");
+        const auto leftOut = [&] { return desk.providers.current()["leftOut"].toStringList(); };
+        QTRY_VERIFY(desk.ready());
+        QCOMPARE(leftOut(), QStringList({"reads:1b isn't in the list: it can't see pictures.", "looks:1b isn't in the list: it can't press buttons."}));
+        QCOMPARE(desk.providers.current()["models"].toList().size(), 1);
+
+        server.models << with("neither:1b", {"completion"}) << with("far:1b", {}, "https://ollama.com") << with("silent:1b", {"completion", "vision", "tools"});
+        server.models.removeAt(1);
+        server.shows = [](const QString &model) {
+            return model == "silent:1b" ? QByteArray() : FakeOllama::line({{"capabilities", model == "neither:1b" ? QJsonArray{"completion"} : model == "finds:1b" ? QJsonArray{"embedding"} : QJsonArray{"completion", "vision"}}});
+        };
+        desk.providers.refreshOne("ollama");
+        QTRY_COMPARE(leftOut().size(), 4);
+        QCOMPARE(leftOut(), QStringList({"looks:1b isn't in the list: it can't press buttons.", "neither:1b isn't in the list: it can't see pictures or press buttons.",
+                                         "far:1b isn't in the list: it runs in Ollama's cloud, so your screen would leave this PC.", "And 1 more."}));
+        // When it didn't answer, that is all there is to say, and the next look asks again.
+        server.models = {with("silent:1b", {"completion", "vision", "tools"})};
+        desk.providers.refreshOne("ollama");
+        QTRY_COMPARE(leftOut(), QStringList({"silent:1b isn't in the list: the server didn't say what it can do. Omargo asks again the next time it looks."}));
+        QCOMPARE(desk.providers.current()["state"].toString(), QString("model"));
+        server.shows = {};
+        desk.providers.refreshOne("ollama");
+        QTRY_VERIFY(leftOut().isEmpty());
+        QCOMPARE(desk.providers.current()["state"].toString(), QString("model"));
     }
 
     void theTestAsksInTheUnitsOfTheModel() {

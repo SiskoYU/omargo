@@ -10,17 +10,19 @@
 #include "presstest.h"
 #include "tools.h"
 
-QVariantMap ModelTrial::Score::map() const {
-    QList<qint64> sorted = times;
+double ModelTrial::Score::seconds(int more) const {
+    QList<qint64> sorted = times + QList<qint64>(more, 0);
     std::sort(sorted.begin(), sorted.end());
     const qsizetype half = sorted.size() / 2;
-    const double median = sorted.isEmpty() ? 0 : sorted.size() % 2 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2.0;
-    return {{"name", name}, {"pointed", pointed}, {"points", points}, {"chosen", chosen}, {"choices", choices}, {"missed", missed},
-            {"timedOut", timedOut}, {"seconds", median / 1000}, {"onCard", onCard}};
+    return (sorted.isEmpty() ? 0 : sorted.size() % 2 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2.0) / 1000;
 }
 
-ModelTrial::ModelTrial(const QList<Setup> &setups, const Placement &placement, QObject *parent)
-    : QObject(parent), m_setups(setups), m_placement(placement) {
+QVariantMap ModelTrial::Score::map() const {
+    return {{"name", name}, {"pointed", pointed}, {"points", points}, {"chosen", chosen}, {"choices", choices}, {"missed", missed},
+            {"timedOut", timedOut}, {"seconds", seconds()}, {"onCard", onCard}};
+}
+
+ModelTrial::ModelTrial(const QList<Setup> &setups, QObject *parent) : QObject(parent), m_setups(setups) {
     for (const Setup &setup : setups) {
         Score score;
         score.name = setup.name;
@@ -75,7 +77,10 @@ Observation ModelTrial::window(Units units) {
 QList<ModelTrial::Choice> ModelTrial::requests() {
     return {{"Where are the settings? Circle the correct button, but don't click it.", "mark", 10, {}},
             {"I want to see who made my music. Click the Artists button once.", "act", 7, {}},
-            {"Type only the word accordion in the search field. Do not press Enter.", "act", 13, "accordion"}};
+            {"Type only the word accordion in the search field. Do not press Enter.", "act", 13, "accordion"},
+            {"I feel like hearing songs in a random order. Press the button for that, please.", "act", 16, {}, false},
+            {"Where would I go for radio shows? Circle that button, but don't click it.", "mark", 19, {}, false},
+            {"I'm looking for accordion music. Fill in accordion where I can search, but don't press Enter yet.", "act", 13, "accordion", false}};
 }
 
 void ModelTrial::start(int limit) {
@@ -88,6 +93,21 @@ void ModelTrial::cancel() {
     delete std::exchange(m_task, nullptr);
 }
 
+void ModelTrial::hold() {
+    if (m_over || m_held)
+        return;
+    m_held = true;
+    delete std::exchange(m_task, nullptr);
+    // Whoever has it now may have it loaded in another way.
+    m_loaded = false;
+    ++m_loads;
+}
+
+void ModelTrial::goOn() {
+    if (std::exchange(m_held, false))
+        next();
+}
+
 void ModelTrial::end(const QString &message) {
     if (m_over)
         return;
@@ -96,60 +116,84 @@ void ModelTrial::end(const QString &message) {
 }
 
 void ModelTrial::next() {
-    if (m_over)
+    if (m_over || m_held || m_task)
         return;
-    constexpr int each = points + choices;
-    const int setup = m_step / each, task = m_step % each;
-    if (m_step > 0 && task == 0) {
-        emit through(setup - 1);
-        if (m_over)
-            return;
-    }
-    if (setup >= m_setups.size())
+    if (m_setup >= m_setups.size())
         return end({});
-    if (task < points)
-        point(task);
+    const Setup &setup = m_setups[m_setup];
+    const Score &score = m_scores[m_setup];
+    if (score.tasks() == points + setup.requests || (score.tasks() > 0 && setup.worth && !setup.worth(score))) {
+        emit through(m_setup++);
+        m_loaded = false;
+        m_lateInARow = 0;
+        // Whoever heard that may be done with it.
+        return next();
+    }
+    if (setup.load && !m_loaded)
+        load();
+    else if (score.points < points)
+        point(score.points);
     else
-        choose(task - points);
+        choose(score.choices);
+}
+
+void ModelTrial::load() {
+    m_setups[m_setup].load([this, guard = QPointer<ModelTrial>(this), mine = ++m_loads](int onCard, const QString &problem) {
+        if (!guard || m_over || mine != m_loads)
+            return;
+        if (!problem.isEmpty())
+            return end(problem);
+        m_loaded = true;
+        m_scores[m_setup].onCard = onCard;
+        emit progress();
+        QTimer::singleShot(0, this, &ModelTrial::next);
+    });
+}
+
+void ModelTrial::count(End how, qint64 took) {
+    Score &score = m_scores[m_setup];
+    const bool picture = score.points < points;
+    // Of the kind it is in, so many come after this one.
+    const int kind = points / 2, left = picture ? points - score.points - 1 : kind - 1 - score.choices % kind;
+    int &tasks = picture ? score.points : score.choices;
+    ++tasks;
+    (picture ? score.pointed : score.chosen) += how == Right;
+    score.missed += how == Wrong;
+    score.timedOut += how == TooLate;
+    score.times << took;
+    m_lateInARow = how == TooLate ? m_lateInARow + 1 : 0;
+    // The others are no easier, so waiting for each of those says nothing new.
+    if (m_lateInARow == 2) {
+        tasks += left;
+        score.timedOut += left;
+        score.slow |= picture;
+    }
+    // The next kind has a chance of its own.
+    if (left == 0 || m_lateInARow == 2)
+        m_lateInARow = 0;
+    emit progress();
+    QTimer::singleShot(0, this, &ModelTrial::next);
 }
 
 void ModelTrial::point(int number) {
-    const int setup = m_step / (points + choices);
     // Any numbers do, as long as they stay the same.
-    auto *test = new PressTest(m_setups[setup].make(), PressTest::draw(4100 + number), this);
+    auto *test = new PressTest(m_setups[m_setup].make(m_scores[m_setup]), PressTest::draw(m_setups[m_setup].first + number), this);
     m_task = test;
-    connect(test, &PressTest::finished, this, [this, test, setup](bool ok, const QString &message) {
+    connect(test, &PressTest::finished, this, [this, test](bool ok, const QString &message) {
         m_task = nullptr;
         test->deleteLater();
         // The way to it is broken. An answer that is no good says something about the model.
         if (test->outcome() == PressTest::Trouble && test->isOutOfReach())
             return end(message);
-        Score &score = m_scores[setup];
-        ++score.points;
-        score.pointed += ok;
-        score.timedOut += test->outcome() == PressTest::TimedOut;
-        score.missed += !ok && test->outcome() != PressTest::TimedOut;
-        score.times << test->took();
-        ++m_step;
-        // Only now it is certain that the model is in memory.
-        if (m_placement && score.points == 1)
-            m_placement([this, guard = QPointer<ModelTrial>(this), setup](int percent) {
-                if (!guard || m_over)
-                    return;
-                m_scores[setup].onCard = percent;
-                emit progress();
-            });
-        emit progress();
-        QTimer::singleShot(0, this, &ModelTrial::next);
+        count(ok ? Right : test->outcome() == PressTest::TimedOut ? TooLate : Wrong, test->took());
     });
     test->start(m_limit, false);
 }
 
 void ModelTrial::choose(int number) {
-    const int setup = m_step / (points + choices);
     auto *task = new QObject(this);
     m_task = task;
-    Engine *engine = m_setups[setup].make();
+    Engine *engine = m_setups[m_setup].make(m_scores[m_setup]);
     engine->setParent(task);
     const Engine::Manner manner = engine->manner();
     const Observation seen = window(manner.units);
@@ -160,23 +204,14 @@ void ModelTrial::choose(int number) {
 
     auto *clock = new QElapsedTimer;
     connect(task, &QObject::destroyed, [clock] { delete clock; });
-    enum End { Right, Wrong, TooLate };
-    const auto over = [this, task, engine, clock, setup](End how) {
+    const auto over = [this, task, engine, clock](End how) {
         if (m_task != task)
             return;
         m_task = nullptr;
         engine->disconnect(task);
         engine->interrupt();
-        Score &score = m_scores[setup];
-        ++score.choices;
-        score.chosen += how == Right;
-        score.missed += how == Wrong;
-        score.timedOut += how == TooLate;
-        score.times << clock->elapsed();
-        ++m_step;
         task->deleteLater();
-        emit progress();
-        QTimer::singleShot(0, this, &ModelTrial::next);
+        count(how, clock->elapsed());
     };
     connect(engine, &Engine::toolCall, task, [over, engine, seen, wanted, compact, manner](const QString &, const QString &name, const QJsonObject &arguments) {
         QString tool = name, error;
@@ -208,7 +243,7 @@ void ModelTrial::choose(int number) {
     });
     connect(engine, &Engine::turnFinished, task, [over] { over(Wrong); });
     connect(engine, &Engine::failed, task, [this, over](Engine::Problem problem, const QString &message) {
-        if (problem == Engine::Problem::Unreachable || problem == Engine::Problem::SignIn || problem == Engine::Problem::NotSetUp)
+        if (PressTest::isOnTheWay(problem))
             end(message);
         else
             over(Wrong);

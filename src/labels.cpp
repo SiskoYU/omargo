@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <functional>
+#include <numeric>
+#include <utility>
 
 namespace {
 
@@ -1682,6 +1684,31 @@ bool Labels::isWithin(const QString &label, const QString &text) {
         return true;
     const QString joined = there.join(QString()), whole = wanted.join(QString());
     return isUnspaced(whole.toUcs4().constFirst()) && joined.contains(whole);
+}
+
+bool Labels::readsTheSame(const QString &one, const QString &other) {
+    static const QRegularExpression number("\\d+");
+    const auto numbers = [](const QString &text) {
+        QStringList all;
+        for (auto found = number.globalMatch(text); found.hasNext();)
+            all << found.next().captured();
+        return all;
+    };
+    const QString a = plainWords(one).join(QString()).left(200), b = plainWords(other).join(QString()).left(200);
+    if (a.isEmpty() || b.isEmpty() || numbers(one) != numbers(other))
+        return false;
+    // How many letters have to be put in, taken out or changed.
+    QList<int> row(b.size() + 1);
+    std::iota(row.begin(), row.end(), 0);
+    for (qsizetype i = 0; i < a.size(); ++i) {
+        int before = std::exchange(row[0], int(i) + 1);
+        for (qsizetype j = 0; j < b.size(); ++j) {
+            const int here = row[j + 1];
+            row[j + 1] = std::min({here + 1, row[j] + 1, before + (a[i] != b[j])});
+            before = here;
+        }
+    }
+    return row.constLast() * 5 <= std::max(a.size(), b.size());
 }
 
 // Where the words of phrase are in those of text, for as long as accepts wants another place.

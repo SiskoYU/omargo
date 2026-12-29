@@ -46,6 +46,11 @@ Binds::Binds(Hyprland *hyprland, QObject *parent) : QObject(parent), m_hyprland(
     });
 }
 
+void Binds::add(const QList<Bind> &own) {
+    m_own += own;
+    m_known = false;
+}
+
 const QList<Binds::Bind> &Binds::all() const {
     if (m_known)
         return m_all;
@@ -75,6 +80,9 @@ const QList<Binds::Bind> &Binds::all() const {
                 keys << name;
         m_all.append({does, keys << key, bind.value("dispatcher").toString().contains("exec")});
     }
+    for (const Bind &own : m_own)
+        if (!there.contains(own.does.toCaseFolded()))
+            m_all.append(own);
     return m_all;
 }
 
@@ -104,22 +112,27 @@ QVariantMap Binds::introduction() const {
     for (const QString &does : std::as_const(wanted)) {
         const Bind *bind = find(does);
         // A key by its number, or one that only some keyboards have, tells nobody anything.
-        if (!bind || taken.contains(bind->does) || bind->keys.constLast().startsWith("code:") || bind->keys.constLast().startsWith("XF86"))
+        if (!bind || bind->keys.isEmpty() || taken.contains(bind->does) || bind->keys.constLast().startsWith("code:") || bind->keys.constLast().startsWith("XF86"))
             continue;
         taken << bind->does;
         examples << QVariantMap{{"does", bind->does}, {"keys", bind->keys.join(" + ")}};
         if (examples.size() == 3)
             break;
     }
-    return {{"count", int(all().size())}, {"examples", examples}};
+    return {{"count", int(std::count_if(all().cbegin(), all().cend(), [](const Bind &bind) { return bind.own.isEmpty(); }))}, {"examples", examples}};
 }
 
 QString Binds::listed() const {
     // Those that differ only in the number at the end are one entry.
-    static const QRegularExpression numbered("^(.* )(\\d+)$");
+    static const QRegularExpression numbered("^(.* )(\\d+)$"), records("^screen ?record", QRegularExpression::CaseInsensitiveOption);
+    const bool ownRecording = std::any_of(m_own.cbegin(), m_own.cend(), [](const Bind &bind) { return bind.own.startsWith("record"); });
     QStringList names;
     QHash<QString, std::pair<int, int>> ranges;
     for (const Bind &bind : all()) {
+        // Omarchy's own key for it begins a recording, ends one, or opens a menu, and
+        // which of the three doesn't show in its name.
+        if (ownRecording && records.match(bind.does).hasMatch())
+            continue;
         const auto match = numbered.match(bind.does);
         const QString name = match.hasMatch() ? match.captured(1) : bind.does;
         const int number = match.captured(2).toInt();

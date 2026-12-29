@@ -1,8 +1,11 @@
 #include "chatengine.h"
 
 #include <QJsonDocument>
+#include <QLocale>
 #include <QPointer>
 #include <QRegularExpression>
+
+#include "loosejson.h"
 
 namespace {
 
@@ -88,9 +91,28 @@ Engine::Manner ChatEngine::manner() const {
 }
 
 QString ChatEngine::tooLong() const {
-    if (!m_native || m_options.profile.context == LocalProfile::large)
+    const int larger = m_native && m_options.larger ? m_options.larger(m_options.model, m_options.profile.context) : 0;
+    if (larger <= m_options.profile.context)
         return {};
-    return tr("There is more on the screen, or in this conversation, than %1 has room for. Choose “16,384 tokens” in Settings, or start over.").arg(m_options.model);
+    return tr("There is more on the screen, or in this conversation, than %1 has room for. Choose “%2 tokens” in Settings, or start over.").arg(m_options.model, QLocale(QLocale::English).toString(larger));
+}
+
+// Its last answer asks for exactly what one of the few before it did.
+bool ChatEngine::isStuck() const {
+    constexpr qsizetype farBack = 4;
+    const auto wanted = [](const Entry &entry) {
+        QJsonArray all;
+        for (const Call &call : entry.calls)
+            all << QJsonArray{call.name, call.arguments};
+        return all;
+    };
+    if (history().isEmpty() || history().last().calls.isEmpty())
+        return false;
+    const QJsonArray last = wanted(history().last());
+    for (qsizetype i = history().size() - 2, seen = 0; i >= 0 && !history().at(i).fromUser && seen < farBack; --i, ++seen)
+        if (wanted(history().at(i)) == last)
+            return true;
+    return false;
 }
 
 QJsonObject ChatEngine::native(const QJsonArray &messages) const {
@@ -98,7 +120,9 @@ QJsonObject ChatEngine::native(const QJsonArray &messages) const {
     // good number of steps. More would take memory that the model itself needs.
     QJsonObject options{{"num_ctx", m_options.profile.context}};
     if (m_options.profile.steady) {
-        options["temperature"] = 0;
+        // Always the likeliest word means the same words every time, so a model that
+        // is stuck stays stuck. Then some chance is what gets it out.
+        options["temperature"] = isStuck() ? 0.7 : 0;
         // Meant to keep a conversation lively. In a coordinate or a number of a
         // control it changes the digits that came by before.
         options["presence_penalty"] = 0;
@@ -541,6 +565,10 @@ void ChatEngine::wrapUp() {
     // what it thought, and some servers insist on having it back.
     if (!m_thoughts.isEmpty() && !answer().calls.isEmpty())
         answer().extra[thoughtsField()] = m_thoughts;
+    for (Call &call : answer().calls)
+        for (const QJsonValue &tool : tools())
+            if (tool["name"].toString() == call.name)
+                call.arguments = LooseJson::asMeant(call.arguments, tool["parameters"].toObject());
     complete();
     show(m_held);
 }

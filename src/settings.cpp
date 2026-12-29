@@ -141,19 +141,30 @@ QJsonObject Settings::modelOption(const QString &provider, const QString &endpoi
 }
 
 void Settings::setModelOption(const QString &provider, const QString &endpoint, const QString &model, const QString &option, const QJsonObject &next) {
-    if (modelOption(provider, endpoint, model, option) == next)
-        return;
+    setModelOptions(provider, endpoint, model, {{option, next}});
+}
+
+void Settings::setModelOptions(const QString &provider, const QString &endpoint, const QString &model, const QJsonObject &next) {
     // Each lies within the one before it, and an empty one isn't kept.
-    const QStringList way{"providers", provider, "models", endpoint, model, option};
-    std::function<QJsonObject(QJsonObject, qsizetype)> with = [&](QJsonObject outer, qsizetype depth) {
-        const QJsonObject inner = depth + 1 == way.size() ? next : with(outer.value(way[depth]).toObject(), depth + 1);
+    const QStringList way{"providers", provider, "models", endpoint, model};
+    const auto put = [](QJsonObject *outer, const QString &name, const QJsonObject &inner) {
         if (inner.isEmpty())
-            outer.remove(way[depth]);
+            outer->remove(name);
         else
-            outer[way[depth]] = inner;
+            outer->insert(name, inner);
+    };
+    std::function<QJsonObject(QJsonObject, qsizetype)> with = [&](QJsonObject outer, qsizetype depth) {
+        if (depth < way.size())
+            put(&outer, way[depth], with(outer.value(way[depth]).toObject(), depth + 1));
+        else
+            for (auto option = next.begin(); option != next.end(); ++option)
+                put(&outer, option.key(), option->toObject());
         return outer;
     };
-    m_values = with(m_values, 0);
+    const QJsonObject values = with(m_values, 0);
+    if (values == m_values)
+        return;
+    m_values = values;
     m_saving.start();
     emit changed();
 }

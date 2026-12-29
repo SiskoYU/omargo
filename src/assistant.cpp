@@ -30,6 +30,7 @@
 #include "ownsettings.h"
 #include "providers.h"
 #include "reader.h"
+#include "recorder.h"
 #include "realpointer.h"
 #include "settings.h"
 #include "speaker.h"
@@ -44,7 +45,10 @@ constexpr int slowAfter = 10000;
 constexpr int letsGoIn = 70; // The panel gives the keyboard back to the app in a frame or two.
 constexpr int stillThatKey = 150; // The compositor tells of a key that Omargo's own window got just as well.
 constexpr int shrinksIn = 160; // The arrow, to the size of an ordinary pointer.
-constexpr int mostCalls = 60; // For one request. A model that goes in circles stops here.
+constexpr int mostCalls = 60; // For one request.
+// A model that is stuck writes the same again and again: so many calls in a row that
+// can't be read, or that it made before and that changed nothing then either.
+constexpr int mostUnread = 4, mostInVain = 5, mostLooks = 12;
 // Nobody says yes to a question that they can't have read or heard yet.
 constexpr int readsIn = 400;
 // So many times in a row was it somebody else who was being talked to, and that
@@ -206,6 +210,10 @@ struct Assistant::Private : QObject {
         // The user takes back what is lined up, so nothing more of it is done.
         bool corrected = false;
         QString say, aside;
+        // What the user asked for after what was opened ahead, and how much they had said
+        // by then.
+        QString rest;
+        qsizetype heard = 0;
     } call;
     // A request that went the short way, and what the model chose for it.
     Compact::Task compact;
@@ -244,6 +252,10 @@ struct Assistant::Private : QObject {
     // Whether the AI has the request yet; until then more can still join it.
     bool sent = false;
     int calls = 0;
+    // Those in a row that came to nothing, and what they were.
+    int unread = 0, inVain = 0, repeated = 0;
+    QSet<QByteArray> triedInVain;
+    QByteArray lastCall;
     bool acted = false;
     // The user opened the panel in the middle of a task, to say something. The
     // steps wait for that, and one that was cut off halfway isn't done again.
@@ -259,6 +271,8 @@ struct Assistant::Private : QObject {
         // for somebody else.
         bool overheard = false;
         bool alone = true; // As in Voice::Said.
+        // What they had in front of them when they said it.
+        Window front = {};
     };
     // All of it for this task, for doing it once more.
     QList<Part> said;
@@ -317,6 +331,12 @@ struct Assistant::Private : QObject {
     QPoint pressedAt;
     // A menu is open, but what it has at the place of this click nobody knows.
     bool maybeInMenu = false;
+    // What the line in a menu of the desktop said when the user was asked about it, and
+    // whether that place looks now as it did in the picture.
+    QString askedRow;
+    bool looksTheSame = false;
+    // The key that comes next is fine without knowing which field has the keyboard.
+    bool anywhere = false;
     QTimer heardFor, countdown, slow, away, holding, still;
     QPoint stillAt;
     int stillTries = 0;
@@ -1340,7 +1360,13 @@ struct Assistant::Private : QObject {
     // somebody access and what is about passwords take a click or a key.
     bool answered(const Voice::Said &what, Instant::Word word, bool held) {
         const bool inTime = what.began >= askedAt + readsIn;
-        if (word == Instant::Word::No) {
+        // "That's not right" is no yes, whatever it is that isn't. With what it should be
+        // behind it, that is for the AI, and a no all the same.
+        const QString wrong = DebugLog::complaint(what.text);
+        static const QRegularExpression letter("\\p{L}", QRegularExpression::UseUnicodePropertiesOption);
+        if (const QString plain = what.text.simplified().replace(QChar(0x2019), '\''); !wrong.isEmpty() && plain.mid(plain.indexOf(wrong) + wrong.size()).contains(letter)) {
+            return false;
+        } else if (word == Instant::Word::No || !wrong.isEmpty()) {
             q->confirm(false);
         } else if (word == Instant::Word::Wait) {
             giveTime();
@@ -1726,6 +1752,7 @@ struct Assistant::Private : QObject {
         written.clear();
         reading = true;
         calls = 0;
+        gotSomewhere();
         acted = false;
         interjecting = held = cutShort = serving = outdated = newFront = false;
         queue.clear();
@@ -1760,13 +1787,12 @@ struct Assistant::Private : QObject {
         fresh = true;
         if (!goesOn && !again) {
             wentTo.clear();
-            askedFrom = {};
-            for (const Window &window : parts.hyprland->windows())
-                if (window.onScreen && !isSidebar(window)) {
-                    askedFrom = window;
-                    break;
-                }
+            closedFor = 0;
+            askedFrom = inFront();
         }
+        for (Part &part : said)
+            if (!part.front.isValid())
+                part.front = inFront();
         // Tried once more, or with more said about it, it is still the same task.
         if (!std::exchange(goesOn, false) && !again && !unsure)
             q->m_progress.clear();
@@ -1824,8 +1850,11 @@ struct Assistant::Private : QObject {
         }
         if (!reach())
             return;
-        if (const Instant::Command first = Instant::ahead(text, *parts.apps, windows, parts.learned); first.isValid() && isForUs(first, all.last())) {
+        QString rest;
+        if (const Instant::Command first = Instant::ahead(text, *parts.apps, windows, parts.learned, &rest); first.isValid() && isForUs(first, all.last())) {
             call.steps = first.actions;
+            call.rest = rest;
+            call.heard = said.size();
             call.say = note = first.say;
             call.ahead = call.open = true;
             certain();
@@ -1895,6 +1924,14 @@ struct Assistant::Private : QObject {
     // them: a video about the program next to it says "press Save" all the time, and
     // people say it to each other. The AI weighs those.
     bool mayPress(const Part &part) const { return !part.overheard || Instant::isAddressed(part.text) || (part.alone && !isTalkingToOthers()); }
+
+    // What the user has in front of them.
+    Window inFront() const {
+        for (const Window &window : parts.hyprland->windows())
+            if (window.onScreen && !isSidebar(window))
+                return window;
+        return {};
+    }
 
     // The AI, or a request that may do without it: one that names a button.
     bool reach() {
@@ -2254,15 +2291,23 @@ struct Assistant::Private : QObject {
             connect(current, &Engine::turnFinished, this, &Private::turnFinished, Qt::UniqueConnection);
             connect(current, &Engine::failed, this, &Private::failed, Qt::UniqueConnection);
         }
-        if (const QString now = instructions(); now != instructed) {
+        const Engine::Manner manner = engine->manner();
+        const QString now = instructions(manner);
+        // To be told something else it has to begin anew. That it may not press at a
+        // place anymore is no reason for that: it hears so when it tries.
+        const auto wasToldItMay = [&] {
+            Engine::Manner before = manner;
+            before.points = true;
+            return !manner.points && engine->idle() >= 0 && instructed == instructions(before);
+        };
+        if (now != instructed && !wasToldItMay()) {
             instructed = now;
-            engine->setUp(now, Tools::definitions(engine->manner().units, isRoomy()));
+            engine->setUp(now, Tools::definitions(manner.units, isRoomy()));
         }
         return true;
     }
 
-    QString instructions() const {
-        const Engine::Manner manner = engine ? engine->manner() : Engine::Manner();
+    QString instructions(const Engine::Manner &manner) const {
         return Tools::instructions(parts.settings->instructions(), parts.binds ? parts.binds->listed() : QString(), parts.settings->cookies(), manner.units, manner.points, isRoomy(),
                                    isRoomy() ? appsHere() : QString());
     }
@@ -2689,6 +2734,13 @@ struct Assistant::Private : QObject {
         // The call before it may have changed the screen, and with it what every
         // number and position means.
         const bool old = next.look != looks;
+        // What it does is judged by what comes of it. The rest is the same every time.
+        const QByteArray whole = next.name.toUtf8() + QJsonDocument(next.arguments).toJson(QJsonDocument::Compact);
+        repeated = next.name != "act" && std::exchange(lastCall, whole) == whole ? repeated + 1 : 0;
+        if (repeated >= (next.name == "look" ? mostLooks : mostUnread)) {
+            stuck();
+            return;
+        }
         if (next.name == "act")
             startSteps(next.id, next.arguments, old);
         else if (next.name == "mark" && old)
@@ -2703,7 +2755,7 @@ struct Assistant::Private : QObject {
             tellWhen(next.id, next.arguments, old);
         else if (next.name == "omargo")
             ownSetting(next.id, next.arguments);
-        else
+        else if (++unread; !isStuck())
             reply(next.id, {QStringLiteral("There is no such tool."), {}}, false);
     }
 
@@ -2725,11 +2777,14 @@ struct Assistant::Private : QObject {
     void mark(const QString &id, const QJsonObject &arguments) {
         QString error;
         const QList<Mark> marks = Tools::marks(arguments, seen, &error);
+        unread = error.isEmpty() ? 0 : unread + 1;
         // What is there stays when this makes no sense.
         if (error.isEmpty())
             showMarks(marks);
         else
             noteStep(QStringLiteral("didn't point at it: %1"), {reason(error)});
+        if (isStuck())
+            return;
         reply(id, {error.isEmpty() ? QStringLiteral("Drawn on the screen.") : error, {}}, error.isEmpty());
     }
     void showMarks(const QList<Mark> &marks) {
@@ -2864,7 +2919,7 @@ struct Assistant::Private : QObject {
         cookies.clear();
         parts.settings->setCookies(choice);
         // It knows now, so the conversation needn't begin again for it.
-        instructed = instructions();
+        instructed = instructions(engine->manner());
         record("step", choice == "accept" ? tr("Cookies: always accept") : choice == "refuse" ? tr("Cookies: always refuse") : tr("Cookies: ask each time"));
         jot(DebugLog::Omargo, QStringLiteral("keeps what to do about cookies"));
         reply(id, {QStringLiteral("Kept, for every website from now on. Go on with what you were doing, and mention in your answer that it can be changed in Settings."), {}}, true);
@@ -2932,6 +2987,12 @@ struct Assistant::Private : QObject {
     }
     // Written down like anything else it does.
     void changeOwn(const OwnSettings::Change &change) {
+        // For now, which is no setting. What was heard already is still answered.
+        if (change.setting == "listening" && change.value == "off") {
+            noteStep(QStringLiteral("stops listening because the AI was asked to: %1"), {change.say});
+            q->listen(false);
+            return;
+        }
         const bool marks = change.setting == "mark", logged = isLogged();
         const QString note = QStringLiteral("changed its own setting %1 to %2").arg(change.setting, "%1");
         // The last line, when it is the debug log that ends here.
@@ -2994,6 +3055,9 @@ struct Assistant::Private : QObject {
         if (request.monitor.isEmpty())
             request.monitor = usual;
         look(request, [this, id, onlyInFront](const Observation &observation, const QString &error) {
+            // There is something to look at then.
+            if (observation.isValid() && observation.changed)
+                repeated = 0;
             if (observation.isValid())
                 saw(observation);
             answer(id, !observation.isValid() ? error : onlyInFront ? QStringLiteral("The user shows only the window in front.") : QString(),
@@ -3067,17 +3131,27 @@ struct Assistant::Private : QObject {
         if (!error.isEmpty())
             noteStep(QStringLiteral("didn't understand all of that: %1"), {reason(error)});
         if (steps.isEmpty()) {
-            reply(id, {error, {}}, false);
+            ++unread;
+            if (!isStuck())
+                reply(id, {error, {}}, false);
             return;
         }
+        unread = 0;
         // Not even once: a miss is a press on something else.
         if (!engine->manner().points && std::any_of(steps.begin(), steps.end(), [](const Action &step) {
                 return step.type == Action::Drag || (step.hasPosition && step.usesPointer() && step.type != Action::Hover && step.type != Action::Scroll);
             })) {
             if (++guesses > 1) {
                 engine->interrupt();
-                problem(tr("What this needs isn't among the controls that the app names, and this model isn't sure enough to press at a place in the picture. "
-                           "“Compare” in Settings finds out whether it can."), "settings");
+                const QVariantMap tuning = parts.providers->current().value("tuning").toMap();
+                const QString what = tr("What this needs isn't among the controls that the app names, and") + ' ';
+                // It was found out since this conversation began, which goes on as it was.
+                if (tuning.value("points").toBool())
+                    problem(what + tr("in this conversation the model may not press at a place in a picture yet. Start over, and it may."), {});
+                else
+                    problem(what + (tuning.contains("tried") ? tr("this model misses too often to press at a place in a picture. Another model may do better.")
+                                                             : tr("this model hasn't shown yet that it can press at a place in a picture. “%1” in Settings finds that out.")
+                                                                   .arg(tuning.value("automatic").toBool() ? tr("Find the best settings") : tr("Compare"))), "settings");
                 return;
             }
             noteStep(QStringLiteral("didn't do it: this model isn't trusted with a place in the picture"));
@@ -3099,6 +3173,34 @@ struct Assistant::Private : QObject {
     }
     QString note;
 
+    // — A model that is stuck —
+
+    void gotSomewhere() {
+        unread = inVain = repeated = 0;
+        triedInVain.clear();
+        lastCall.clear();
+    }
+    void stuck() {
+        engine->interrupt();
+        const bool own = parts.providers->current().value("kind") == "local";
+        problem(own ? tr("This model got stuck: it keeps sending the same thing, and nothing comes of it. Say it in other words or in smaller parts, or choose another model.")
+                    : tr("The AI got stuck: it keeps sending the same thing, and nothing comes of it. Say it in other words or in smaller parts."), own ? "settings" : "retry");
+    }
+    // Whether that was once too often.
+    bool isStuck() {
+        if (unread < mostUnread && inVain < mostInVain)
+            return false;
+        stuck();
+        return true;
+    }
+    // What a call comes down to, whatever it says about it.
+    static QByteArray gist(const QList<Action> &steps) {
+        QStringList all;
+        for (const Action &step : steps)
+            all << Tools::report(step) + QStringLiteral(" %1 %2 %3 %4 %5 %6").arg(step.element).arg(step.position.x()).arg(step.position.y()).arg(step.end.x()).arg(step.end.y()).arg(step.text);
+        return all.join('\n').toUtf8();
+    }
+
     // Whoever is typing to Omargo right now finishes that first.
     void startWhenFree() {
         if (interjecting || !voicePhase.isEmpty())
@@ -3114,7 +3216,7 @@ struct Assistant::Private : QObject {
             stopLookingOut(was);
             return;
         }
-        if (command.own == "fullscreen" || command.own == "lock" || command.own == "screenshot") {
+        if (command.own == "fullscreen" || command.own == "lock" || command.own == "screenshot" || command.own == "record") {
             onTheDesktop(command);
             return;
         }
@@ -3198,6 +3300,31 @@ struct Assistant::Private : QObject {
                 problem(error, {});
             return;
         }
+        if (command.own == "record") {
+            if (!parts.recorder) {
+                problem(tr("Omargo knows no program on this PC that records the screen."), {});
+                return;
+            }
+            // It is done or it isn't, also when they said "wait" meanwhile.
+            parts.recorder->run(command.value, guarded([this, command, asked = said.size()](const Recorder::Outcome &outcome) {
+                if (said.size() > asked) {
+                    if (!reach())
+                        return;
+                    sendRequest(outcome.ok ? QStringLiteral("(Omargo has already done this part itself: %1. %2)").arg(command.say, recorded(command.value, outcome))
+                                           : QStringLiteral("(%1: not done, because %2)").arg(command.say, outcome.error), false);
+                    return;
+                }
+                if (outcome.ok) {
+                    noteDeed(command.say, {});
+                    did(recorded(command.value, outcome));
+                } else if (outcome.already) {
+                    did(outcome.error, true);
+                } else {
+                    problem(outcome.error, {});
+                }
+            }));
+            return;
+        }
         const QList<Window> windows = parts.hyprland->windows();
         const QString front = windows.value(0).address;
         if (const Gate::Verdict verdict = pointingAt(windows.value(0)); verdict.answer == Gate::Refuse) {
@@ -3212,6 +3339,12 @@ struct Assistant::Private : QObject {
         } else {
             problem(error, {});
         }
+    }
+
+    static QString recorded(const QString &own, const Recorder::Outcome &outcome) {
+        if (own != "record stop")
+            return tr("The screen is being recorded. Say “stop the screen recording” when you are done.");
+        return outcome.file.isEmpty() ? tr("The recording has stopped, and is still being saved.") : tr("The recording is saved: %1").arg(QString(outcome.file).replace(QRegularExpression("^" + QRegularExpression::escape(QDir::homePath()) + "(?=/)"), "~"));
     }
 
     // Saying that the screen is locked when it isn't is the worst thing to get
@@ -3380,7 +3513,7 @@ struct Assistant::Private : QObject {
             QTimer::singleShot(qMax<qint64>(0, rest), this, within([this, front, field = action.field] { askField(front, field); }));
             return;
         }
-        if (types && doubt != Sure) {
+        if (types && doubt != Sure && !(std::exchange(anywhere, false) && isHarmless(action))) {
             --q->m_stepCount;
             // Picking a name in a list puts the keyboard in the message box, a
             // moment after the click.
@@ -3565,6 +3698,8 @@ struct Assistant::Private : QObject {
             QTimer::singleShot(60, this, within([this] { nextStep(); }));
             return true;
         }
+        if (opensAgain(action))
+            return true;
         finishSteps(overlay.isEmpty()         ? isApproved() ? menuClosed() : QStringLiteral("the menu that lay over the windows is gone. Look first.")
                     : overlay != seen.overlay ? QStringLiteral("a menu or panel of the desktop came up over the windows. Look at it first.")
                                               : QStringLiteral("a menu or panel of the desktop lies over that window. Choose in it by x and y, or close it first with Escape."), false);
@@ -3796,8 +3931,24 @@ struct Assistant::Private : QObject {
         return before >= 0 && (call.steps[before].type == Action::Key || call.steps[before].type == Action::Shortcut);
     }
 
+    // For this key it doesn't matter which field has the keyboard.
+    static bool isHarmless(const Action &action) {
+        static const QSet<QString> keys{"Escape", "Tab", "ISO_Left_Tab", "Up", "Down", "Left", "Right", "Home", "End", "Page_Up", "Page_Down", "Prior", "Next",
+                                        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F9", "F10", "F11", "F12"};
+        const QStringList with = action.keys.mid(0, action.keys.size() - 1);
+        return action.type == Action::Key && !action.keys.isEmpty() && keys.contains(action.keys.last()) && (with.isEmpty() || with == QStringList{"shift"});
+    }
+
     void findFocus(const Window &window, int tries = 5, bool patient = false) {
         parts.eyes->focused(window, within([this, window, tries, patient](const Element &element, bool slow) {
+            // A key that writes nothing, takes nothing away and agrees to nothing needs only the
+            // right window. What is typed after it still waits for a field.
+            if (!element.isValid() && doubt == Lost && isHarmless(call.steps.value(call.next))) {
+                focus = {};
+                anywhere = true;
+                nextStep();
+                return;
+            }
             if (!element.isValid() && doubt == Lost && !Gate::isTerminal(keyboard)) {
                 if (slow && !patient)
                     findFocus(window, tries, true);
@@ -3971,6 +4122,7 @@ struct Assistant::Private : QObject {
                 finishSteps(QStringLiteral("it looks different there now."), false);
                 return;
             }
+            looksTheSame = found.same;
             Gate::Step step;
             step.action = action;
             step.window = now;
@@ -4037,12 +4189,36 @@ struct Assistant::Private : QObject {
         opener = {};
         // Only one that nobody has to be asked about is done a second time.
         const Gate::Rules rules{"risky", parts.settings->privateApps()};
+        if (action.type == Action::Shortcut && action.own.isEmpty() && action.amount == 1 && seen.overlay.isEmpty() && Gate::judge(step, rules).answer == Gate::Go)
+            opener = {action, step.window, {}, {}, {}};
         if ((action.type == Action::Click || action.type == Action::RightClick) && step.overlay.isEmpty() && step.window.isValid() && step.element.role != "menu item"
             && Gate::judge(step, rules).answer == Gate::Go)
             opener = {action, step.window, step.element, pressedAt, seen};
     }
 
     bool isApproved() const { return !approved.isEmpty() && approvedStep == call.next; }
+    // The line in a menu of the desktop that got a yes is lit up by then, as the pointer is
+    // on it, and is read a little differently for that. It is the same one when it is at
+    // the same place, and says the same but for a letter or two. When nothing of it can be
+    // read, it has to look as it did.
+    bool isSameRow(const Gate::Step &step, const Gate::Verdict &verdict) const {
+        if (!isApproved() || step.overlay.isEmpty() || !step.action.usesPointer() || step.overlay != askedIn || verdict.title != asked.title)
+            return false;
+        // What could not be read when they were asked, they know by what the AI called it.
+        const QString row = rowOf(step);
+        return row.isEmpty() ? looksTheSame : Labels::readsTheSame(row, askedRow.isEmpty() ? step.action.target : askedRow);
+    }
+    // The question leaves out what may be an icon, and so a number of one digit.
+    bool isOtherRow(const Gate::Step &step) const {
+        const QString row = step.overlay.isEmpty() || !step.action.usesPointer() ? QString() : rowOf(step);
+        return !row.isEmpty() && !askedRow.isEmpty() && !Labels::readsTheSame(row, askedRow);
+    }
+    // With the number at the end of it, which alone would be too little to go by.
+    static QString rowOf(const Gate::Step &step) {
+        static const QRegularExpression last("\\d+\\W*$");
+        const QString number = last.match(step.at).captured();
+        return step.clear.isEmpty() || number.isEmpty() || step.clear.endsWith(number) ? step.clear : step.clear + ' ' + number;
+    }
     static QString menuClosed() {
         return QStringLiteral("the user said yes, but a menu closes when they are asked, and Omargo couldn't choose the same thing in it afterwards. Nothing was chosen. "
                               "See how things are now; when there is another way to do this, such as a key or a button, take that.");
@@ -4097,6 +4273,42 @@ struct Assistant::Private : QObject {
             perform(from.action, byPlace ? from.place : found.element.box.center(), {}, within([this, action, front] { findAgain(action, front, 12); }));
         }));
     }
+    // The same for a menu of the desktop, which goes when somebody clicks beside it: also
+    // on the button that says yes. The shortcut that opened it does so once more, and the
+    // line has to be there again as it was in the picture.
+    bool opensAgain(const Action &action) {
+        if (!isApproved() || call.reopened || !overlay.isEmpty() || seen.overlay.isEmpty() || opener.action.type != Action::Shortcut || !action.usesPointer() || !action.hasPosition)
+            return false;
+        const Opener from = std::exchange(opener, {});
+        call.reopened = true;
+        doingIn = {};
+        perform(from.action, {}, {}, within([this, action] { menuAgain(action, 16); }));
+        return true;
+    }
+    void menuAgain(const Action &action, int tries) {
+        if (putsOff(within([this, action, tries] { menuAgain(action, tries); })))
+            return;
+        parts.hands->forgetPointer();
+        const auto notYet = [this, action, tries] {
+            if (tries > 1)
+                QTimer::singleShot(80, this, within([this, action, tries] { menuAgain(action, tries - 1); }));
+            else
+                finishSteps(menuClosed(), false);
+        };
+        setOverlay(parts.hyprland->overlay());
+        if (overlay != seen.overlay) {
+            notYet();
+            return;
+        }
+        const QPoint point = action.position.toPoint();
+        parts.eyes->inspect(seen, point, {}, {}, covering(point), within([this, action, notYet](const Eyes::Inspection &found) {
+            if (found.same)
+                approach(action, parts.hyprland->windows());
+            else
+                notYet();
+        }));
+    }
+
     void findAgain(const Action &action, const Window &front, int tries) {
         if (putsOff(within([this, action, front, tries] { findAgain(action, front, tries); })))
             return;
@@ -4204,6 +4416,40 @@ struct Assistant::Private : QObject {
         return Gate::isNamed(all, Apps::isAddress(last) ? last : Gate::nameOf(window));
     }
 
+    // Whoever asks for a recording of the screen has said yes to it. With the microphone
+    // only when they spoke of that as well.
+    bool asksToRecord(const QString &own) const {
+        Instant::Recording wish;
+        for (const Part &part : said) {
+            const Instant::Recording one = Instant::recording(withoutAsking(part.text));
+            const bool theirs = !part.overheard || Instant::isAddressed(part.text);
+            if (one.denied)
+                wish.asked = false;
+            else if (one.asked && theirs)
+                wish.asked = true;
+            wish.microphone |= one.microphone && theirs;
+        }
+        return wish.asked && (wish.microphone || !own.contains("microphone"));
+    }
+
+    // The same for one window, which is what they had in front of them or what they named.
+    // Whoever says it to an open microphone has to have said it to Omargo.
+    bool asksToClose(const Window &window) const {
+        Instant::Closing wish;
+        Window front;
+        for (qsizetype i = qMin(closedFor, said.size()); i < said.size(); ++i) {
+            const Instant::Closing one = Instant::closing(withoutAsking(said[i].text));
+            if (one.denied || (one.asked && mayPress(said[i]))) {
+                wish = one;
+                front = said[i].front;
+            }
+        }
+        bool named = false;
+        return wish.asked && Gate::isMeant(wish.called, window, &named) && (named || window.isSame(front));
+    }
+    // How much of what was said has had its window closed: it was about one.
+    qsizetype closedFor = 0;
+
     // Most steps go ahead at once. Only for a question does it matter what the launcher
     // calls the app, and whether the user had asked for this very thing.
     Gate::Verdict judged(Gate::Step step, const Gate::Rules &rules) const {
@@ -4214,6 +4460,8 @@ struct Assistant::Private : QObject {
             if (app.windowClass.compare(step.window.appClass, Qt::CaseInsensitive) == 0)
                 step.window.appName = app.name;
         step.signsIn = verdict.kind == "signin" && asksToSignIn(step.window);
+        step.recordsAsAsked = asksToRecord(step.action.own);
+        step.closesAsAsked = verdict.kind == "close" && asksToClose(step.window);
         step.besidePassword = step.window.isSame(seen.window) && std::any_of(seen.elements.begin(), seen.elements.end(), [](const Element &element) { return element.password; });
         return Gate::judge(step, rules);
     }
@@ -4289,18 +4537,19 @@ struct Assistant::Private : QObject {
                 finishSteps(forTheModel(verdict, step), false);
             return;
         }
-        if (verdict.answer == Gate::Ask && (approved != what || approvedStep != call.next)) {
+        if (verdict.answer == Gate::Ask && (approved != what || approvedStep != call.next || isOtherRow(step)) && !isSameRow(step, verdict)) {
             // Another question would only close the menu once more.
             if (call.reopened) {
                 finishSteps(menuClosed(), false);
                 return;
             }
+            askedRow = step.overlay.isEmpty() ? QString() : rowOf(step);
+            askedIn = step.window.appClass;
             askedOn = step.action.usesPointer() && !maybeInMenu ? step.element : Element();
             if (maybeInMenu)
                 askedOn.role = "menu item";
             askedFor = Tools::inWords(step.action, seen);
             askedNames = namesOf(step);
-            askedIn = step.window.appClass;
             askedWindow = step.window;
             jot(DebugLog::Omargo, QStringLiteral("asks you first, before step %1 in %2 (%3): ").arg(call.next + 1).arg(appOf(step.window), verdict.kind) + "%1 — %2" + aboutStep(step.action),
                  {reason(verdict.title), inLog(step.action)});
@@ -4309,6 +4558,10 @@ struct Assistant::Private : QObject {
         }
         if (verdict.answer == Gate::Go && verdict.kind == "signin")
             jot(DebugLog::Omargo, QStringLiteral("doesn't ask first in %1: you asked to sign in there").arg(appOf(step.window)));
+        if (verdict.answer == Gate::Go && verdict.kind == "close") {
+            jot(DebugLog::Omargo, QStringLiteral("doesn't ask first in %1: you asked to close it").arg(appOf(step.window)));
+            closedFor = said.size();
+        }
         approved.clear();
         nodded = verdict.answer == Gate::Ask;
         // The answer may have come in while the user opened the panel.
@@ -4447,6 +4700,19 @@ struct Assistant::Private : QObject {
         }
         doingIn = step.window;
         pressedAt = where.value_or(QPoint());
+        if (action.type == Action::Shortcut && !action.own.isEmpty()) {
+            if (!parts.recorder) {
+                finishSteps(QStringLiteral("Omargo can't do that here."), false);
+                return;
+            }
+            parts.recorder->run(action.own, within([this, step](const Recorder::Outcome &outcome) {
+                if (outcome.ok)
+                    stepDone(step, ". " + recorded(step.action.own, outcome));
+                else
+                    finishSteps(outcome.error, false);
+            }));
+            return;
+        }
         if (action.type == Action::Shortcut) {
             const Binds::Bind *bind = parts.binds ? parts.binds->find(action.text) : nullptr;
             // What it sets off may show before the keys are up again.
@@ -4750,6 +5016,15 @@ struct Assistant::Private : QObject {
         }
         if (finished.ahead) {
             call = {};
+            // Only what can't be about what has just opened: that may have a voice, a model or
+            // a log of its own. With more said since, all of it is for the AI.
+            static const QStringList only{"listening", "presentation", "fast_mode"};
+            const bool isAll = ok && !finished.corrected && said.size() == finished.heard;
+            if (const Instant::Command more = isAll ? known(finished.rest, parts.hyprland->windows()) : Instant::Command(); (more.own == "setting" && only.contains(more.setting)) || more.own == "lock") {
+                jot(DebugLog::Omargo, QStringLiteral("knows the rest without the AI as well: %1").arg(more.setting.isEmpty() ? more.own : more.setting));
+                instantly(more);
+                return;
+            }
             sendRequest(ok ? QStringLiteral("(Omargo has already done this part itself: %1.%2 The picture is from after that.)")
                                  .arg(finished.say, finished.came.isEmpty() ? QString() : " Of that: " + finished.came + '.')
                            : QStringLiteral("(%1: not done, because %2)").arg(finished.say, wrong), true);
@@ -4791,7 +5066,8 @@ struct Assistant::Private : QObject {
         const bool inside = finished.in.isValid() && !finished.wide;
         if (inside)
             request.within = finished.in.geometry;
-        look(request, [this, id = finished.id, told, all, inside, changed = finished.changed](const Observation &observation, const QString &error) {
+        const bool waits = std::all_of(finished.steps.begin(), finished.steps.end(), [](const Action &step) { return step.type == Action::Wait; });
+        look(request, [this, id = finished.id, told, all, inside, waits, tried = gist(finished.steps), changed = finished.changed](const Observation &observation, const QString &error) {
             QStringList lines = told;
             if (observation.isValid()) {
                 const bool same = !changed && !observation.changed && isAsBefore(seen, observation);
@@ -4800,6 +5076,17 @@ struct Assistant::Private : QObject {
                 if (same)
                     lines << QStringLiteral("Nothing seems to have changed %1, except maybe right at the pointer. If something should have, this may not have worked.")
                                  .arg(inside ? "in that window" : "on the screen");
+                // Waiting for something is no circle.
+                if (!same) {
+                    gotSomewhere();
+                } else if (!waits && !triedInVain.contains(tried)) {
+                    triedInVain << tried;
+                } else if (!waits) {
+                    ++inVain;
+                    if (isStuck())
+                        return;
+                    lines << QStringLiteral("You did exactly this before, and nothing changed then either. Do something else, or tell the user what is in the way.");
+                }
             } else {
                 lines << "There is no new picture: " + error;
             }
@@ -4845,7 +5132,11 @@ struct Assistant::Private : QObject {
                 order.words << word;
             else if (order.words.isEmpty() && word == action.words.first()) {
                 call.steps[call.next].target = word;
-                finishSteps(QStringLiteral("that is there already. Wait for words that aren't there yet."), false);
+                // With nothing after it that counts on it, there is no harm in that.
+                if (call.next + 1 == call.steps.size() && action.gone.isEmpty())
+                    stepDone(step, ", but it was there before this call as well, so it says nothing about what the steps before it did");
+                else
+                    finishSteps(QStringLiteral("that is there already. Wait for words that aren't there yet."), false);
                 return;
             }
         }
@@ -5616,6 +5907,7 @@ void Assistant::Private::take(const Part &part) {
         // this, and it may be about dinner. A no costs only a look to be sure, and
         // going on after one that was meant could do what they don't want.
         said << part;
+        said.last().front = inFront();
         if (engine && sent)
             engine->steer(forTheAi({part}, !unsure));
         if (!unsure)
@@ -5633,6 +5925,7 @@ void Assistant::Private::take(const Part &part) {
     keepRequest(request);
     said << part;
     said.last().overheard = false;
+    said.last().front = inFront();
     if (cookies == "accept" && saidToRefuse(true))
         cookies.clear();
     if (!request.isEmpty())
@@ -5769,7 +6062,9 @@ void Assistant::prepare() {
     if (d->running || d->parts.hyprland->locked() || !d->attach(true))
         return;
     d->sincePrepared.start();
-    d->engine->warmUp();
+    // Loaded for this, it would have to be loaded all over again for that.
+    if (!d->parts.providers->isTryingOut())
+        d->engine->warmUp();
     d->parts.hands->getReady();
     // The first look at an app's controls is the slow one; have it over with.
     d->parts.eyes->look(d->looking(), [](const Observation &, const QString &) {});
@@ -5934,7 +6229,7 @@ void Assistant::confirm(bool yes) {
     d->record(yes ? "confirmed" : unanswered == Private::Answered ? "declined" : "unanswered", asked.title, d->askedIn, d->askedFor);
     d->jot(DebugLog::You, d->leftIt ? QStringLiteral("didn't answer in time, so it isn't done")
                                     : yes ? QStringLiteral("said yes") : unanswered == Private::Instead ? QStringLiteral("said something else than yes or no") : QStringLiteral("said no"));
-    const QString why = d->leftIt ? nobodyAnswered : unanswered == Private::Instead ? QStringLiteral("the user said something else instead of yes or no. Go by that.") : QStringLiteral("the user said no.");
+    const QString why = d->leftIt ? nobodyAnswered : unanswered == Private::Instead ? QStringLiteral("the user said something else instead of yes or no. Go by that.") : "the user said no. Omargo had asked them: " + asked.title;
     d->setKeyboard(false);
     if (const QString id = std::exchange(d->cookieCall, {}); !id.isEmpty()) {
         d->setState("thinking");

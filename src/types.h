@@ -189,6 +189,7 @@ struct Action {
     int field = 0; // The control that a text is for, also when a click before it has already gone there.
     QString text; // What to type, the app, file or address to open, or where a window goes.
     QStringList keys; // As Input::parseCombination() gives them, or those of a Binds::Bind.
+    QString own; // Shortcut: no keys, but something Omargo has the desktop do. See Binds::Bind.
     int amount = 0; // Wheel notches down (or right when horizontal), or milliseconds to wait.
     bool horizontal = false;
     QString window; // The address of the window to focus, close or move.

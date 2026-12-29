@@ -681,21 +681,27 @@ QList<Action> Tools::atTabs(Action action) {
 
 QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &seen, QString *error, const Binds *binds) {
     QList<Action> found;
-    QJsonValue steps = arguments.value("steps");
+    const QJsonValue steps = arguments.value("steps");
     // Small models hand over the list as text, or one step without a list.
-    if (steps.isString())
-        steps = QJsonDocument::fromJson(steps.toString().toUtf8()).array();
-    QJsonArray list = steps.toArray();
+    QJsonArray list = steps.isString() ? QJsonDocument::fromJson(steps.toString().toUtf8()).array() : steps.toArray();
     if (list.isEmpty() && arguments.contains("do"))
         list = {arguments};
-    if (list.isEmpty())
-        *error = "There are no steps in this call.";
+    if (list.isEmpty()) {
+        // One that hears only that it is wrong writes the same again.
+        const QString example = R"("steps": [{"do": "open", "text": "Firefox"}])";
+        *error = steps.isString() ? QStringLiteral("\"steps\" can't be read. It has to be a list of objects that each have a \"do\", such as %1.").arg(example)
+                                  : QStringLiteral("There are no steps in this call. Give at least one, such as %1. When there is nothing to do, answer the user in words.").arg(example);
+    }
     // What there is to press by then has no number yet, so nothing that has one
     // comes after it. All waits together aren't endless either.
     bool pressedNew = false;
     int waited = 0;
 
     for (qsizetype i = 0; i < list.size(); ++i) {
+        if (!list.at(i).isObject()) {
+            *error = QStringLiteral("Step %1 has to be an object with a \"do\", such as {\"do\": \"click\", \"element\": 3}.").arg(i + 1);
+            return found;
+        }
         const QJsonObject from = list.at(i).toObject();
         const bool fills = from.value("do").toString() == "fill";
         const auto wrong = [&](const QString &what) {
@@ -741,6 +747,19 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
                 return wrong(QStringLiteral("x and y are outside the picture (%1x%2).").arg(seen.image.width()).arg(seen.image.height()));
             action.position = *spot;
             action.hasPosition = true;
+        }
+        // A control gets the keyboard by a click. Only a window is gone to, and then a
+        // place in the one that is in front now says nothing.
+        if (action.type == Action::Focus) {
+            const QString window = from.value("window").toString().simplified().toLower();
+            const auto isFront = [&](const Window &one) { return windowNumber(&one - seen.windows.constData()) == window && one.isSame(seen.window); };
+            const bool here = std::any_of(seen.windows.cbegin(), seen.windows.cend(), isFront);
+            if (window.isEmpty() ? action.element > 0 || action.hasPosition : here && action.element > 0) {
+                action.type = Action::Click;
+            } else {
+                action.element = 0;
+                action.hasPosition = false;
+            }
         }
         const bool placed = action.element > 0 || action.hasPosition;
         if (placed && pressedNew)
@@ -865,7 +884,11 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
                 return wrong("there is no shortcut called \"" + shortened(name, 60) + "\". Use a name from the list in your instructions, exactly.");
             action.text = bind->does;
             action.keys = bind->keys;
+            action.own = bind->own;
             action.amount = qBound(1, hasAmount ? action.amount : 1, 20);
+            // That is about the monitor, whichever window is meant.
+            if (!action.own.isEmpty())
+                break;
             const QString number = from.value("window").toString().simplified().toLower();
             for (qsizetype w = 0; w < seen.windows.size(); ++w) {
                 if (windowNumber(w) != number || seen.windows[w].focused)

@@ -12,6 +12,7 @@ Ask your desktop. Press a shortcut and just talk, or type, and Omargo shows you 
 - **"Open Firefox and search for tea"** opens Firefox at once, while the AI thinks about the rest.
 - **"Open my notes"** is worked out by the AI once. After that Omargo knows what you mean, and it is instant too.
 - **It keeps listening** until you turn it off, so there is nothing to click between one thing and the next. It can answer aloud too, when it has something to explain or to ask.
+- **"Record the screen with sound"** and **"stop the screen recording"** use Omarchy's own recorder, at once and without any AI, and tell you where the file is.
 - **"Tell me when the export is done"** keeps an eye on that window, or on the command in a terminal, and tells you. It does that by itself, without the AI. The next step of a task doesn't wait longer than it has to either: it goes on as soon as the button or text is there.
 - It fills in **a whole form** in one go, reads back what the fields hold, and asks before it sends it.
 - **"Make a budget in a spreadsheet"** puts a whole table in at once, formulas included, and finds the cells by their names.
@@ -47,9 +48,9 @@ The shortcut works while Omargo runs. To have it after a restart too, turn on **
 
 ## Talking
 
-Press Super + Alt + O and Omargo listens. Say what you want, wait for it or go on talking, and say the next thing. It goes on listening until you press the shortcut again, say **"stop listening"**, or click its icon in the bar.
+Press Super + Alt + O and Omargo listens. Say what you want, wait for it or go on talking, and say the next thing. It goes on listening until you press the shortcut again, say **"stop listening"**, or click its icon in the bar. That is a pause: the next time you have it listen, it does so in the way you chose in Settings.
 
-- **"Stop"** ends what it is doing, **"wait"** and **"go on"** do what they say, and **"yes"** or **"no"** answers its question, also as "ja, verstuur maar", or with what it says on the button. **"Quiet"** ends only what it reads out. These work without any AI.
+- **"Stop"** ends what it is doing, **"wait"** and **"go on"** do what they say, and **"yes"** or **"no"** answers its question, also as "ja, verstuur maar", or with what it says on the button. **"Quiet"** ends only what it reads out. These work without any AI. "This is not right" while it asks something is a no as well.
 - Something else you say while it works is added to the task. When that begins with "no", "wait" or "not that one", it finishes the step it is at and thinks again. After "wait", the next thing you say within 20 seconds is for Omargo, and it goes on with that. After you took over the mouse it waits for "go on", or for a sentence that begins with its name: "Omargo, make them blue".
 - What isn't meant for Omargo it leaves alone. The AI decides that, so what you say to somebody else reaches the AI too: turn listening off for a conversation. After eight things in a row within ten minutes that weren't for it, Omargo only reacts to what begins with its name, and the AI hears nothing of the rest. That is over once you call it. Without Voxtype it stops listening then. While you type to it, it only listens for "stop".
 - The sound of your speakers is taken out of what it hears, and it waits while another app uses the microphone, such as a call. Only when you turn listening on during a call it does listen, because you ask for it then. When the microphone is unplugged, it goes on once there is one again.
@@ -89,7 +90,7 @@ With a picture go the titles of your open windows, the names and contents of the
 
 Omargo is young. Of the AIs outside your PC only Codex was tried with a real account so far; the others are marked **Preview** in Settings. [Choosing an AI](docs/providers.md) says what was really tried with each of them and what wasn't, and what goes out while you type.
 
-For a local model with 6 GB of video memory, start with `ollama pull qwen3.5:4b`. Bigger models do better. **Test model** in Settings lets the model press a button in a made-up picture, so you know beforehand whether it can point at something. A model that misses can still use what an app names itself. For a model that just fits, [Small models on your own PC](docs/local-models.md) has settings that are meant to make plain requests faster, and a way to see what they do for yours.
+For a local model with 6 GB of video memory, start with `ollama pull qwen3.5:4b`. Bigger models do better. **Test model** in Settings lets the model press a button in a made-up picture, so you know beforehand whether it can point at something. A model that misses can still use what an app names itself. Omargo also chooses how to ask a local model, and **Find the best settings** tries out what suits yours on your graphics card. On a PC with 6 GB that made plain requests about ten times as fast: see [Small models on your own PC](docs/local-models.md).
 
 With a ChatGPT plan you can turn on **fast mode**. Answers come sooner, and it uses up your plan 2 to 2.5 times as quickly.
 
@@ -102,6 +103,7 @@ You don't have to open Settings for what you change often. These work at once an
 - "Voice mode off", "stop talking back", "praat maar weer terug"
 - "Switch to Sol", "use the Terra model", "schakel over naar 6.1 Sol": a model of the AI you use, by its name. Without a number you get the newest. When an app or a window has that name too, say "model" with it
 - "Fast mode on", "zet fast mode uit"
+- "Listen all the time", "only listen while I hold the key", "blijf luisteren"
 - "Debug log on", and "log that" to put a mark in it
 
 In other words it works as well, except with a model on your own PC or server: "take a faster model", "why don't you talk?", "only look at the window in front from now on". Another model goes on with the same conversation; another AI begins a new one.
@@ -130,7 +132,7 @@ Everything can be done from the command line too, so you can bind your own keys:
 
 An AI that works your mouse reads whatever is on your screen, and somebody may have written that to fool it. So the rules are in Omargo's own code, not in the AI's instructions:
 
-- **It asks first** before it sends, publishes, pays, deletes, installs, signs in, changes security settings, closes a window or runs a command. It looks at what the button itself says, not only at what the AI says about it. When you asked to sign in yourself, it presses the plain button for that, on the site or in the app you were in or named, without asking you again. It waits for your answer. After ten minutes without one, not counting the time that the screen is locked, it leaves it alone and says so. You can still say yes after that, and then it asks once more. A question closes an open menu, so after your yes Omargo opens it again if it had opened it itself, and only chooses what has the same name in it. It also asks before it clicks in a menu of the desktop, because that doesn't say what is in it; only picking an emoji or a picture goes without. Taking out text or cells in a document isn't asked about: undo brings those back. A web address can carry text away too. Omargo asks about one only when it holds a lot, so a short piece of what is on your screen could reach a website without a question.
+- **It asks first** before it sends, publishes, pays, deletes, installs, signs in, changes security settings, closes a window or runs a command. When you said "close this window" yourself it does so at once, except with a terminal, in which something may be running, and the app still asks about what isn't saved. It looks at what the button itself says, not only at what the AI says about it. When you asked to sign in yourself, it presses the plain button for that, on the site or in the app you were in or named, without asking you again. It waits for your answer. After ten minutes without one, not counting the time that the screen is locked, it leaves it alone and says so. You can still say yes after that, and then it asks once more. A question closes an open menu, so after your yes Omargo opens it again if it had opened it itself, and only chooses what has the same name in it. It also asks before it clicks in a menu of the desktop, because that doesn't say what is in it; only picking an emoji or a picture goes without. Taking out text or cells in a document isn't asked about: undo brings those back. A web address can carry text away too. Omargo asks about one only when it holds a lot, so a short piece of what is on your screen could reach a website without a question.
 - **Cookies** are up to you. The first time a website asks about them, so does Omargo: always refuse, always accept, or ask each time. An AI can't choose to always accept by itself: you say so, or Omargo asks you.
 - **It refuses** to type passwords, to run commands as administrator, and to do anything in an app on your private list.
 - **You always win.** Your own mouse, keyboard or Escape interrupts it at once, and it goes on only when you say so.
@@ -142,6 +144,8 @@ An AI that works your mouse reads whatever is on your screen, and somebody may h
 No such list is complete, and an AI makes mistakes. Keep an eye on it, and don't let it work unattended on something that matters.
 
 ## When something goes wrong
+
+An AI, and a small one on your own PC most of all, can get stuck and send the same thing again and again. When nothing comes of that, Omargo stops it after a few times and says so. Say it in other words then, or in smaller parts.
 
 Turn on the **debug log** in Settings, Privacy, or with `omargo debug on`. It is off until you do. While it is on, the panel says so and the icon in the bar has a red dot.
 

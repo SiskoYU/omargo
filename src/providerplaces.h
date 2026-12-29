@@ -42,6 +42,10 @@ struct ProviderPlaces {
     int stale = 60000;
     // How long it waits for Ollama to say that a model is still there, also in milliseconds.
     int patience = 15000;
+    // How long a made-up task of a comparison or a search may take, how long nothing
+    // may be asked of Omargo before a search goes on, and how long after its last
+    // answer a conversation keeps the settings it began with.
+    int limit = 60000, quiet = 10000, conversation = 5 * 60 * 1000;
     std::function<void(QObject *context, std::function<void(bool installed, bool signedIn, const QString &plan)> done)>
         codexAccount;
     std::function<void(QObject *context, std::function<void(const QList<CodexEngine::Model> &models)> done)> codexModels;
@@ -65,6 +69,8 @@ struct ProviderPlaces {
         // Which version of the model there was by then. That isn't something the
         // user wants: another one is no reason for another engine.
         QString version = {};
+        // The settings are Omargo's own choice. What the user chooses counts at once.
+        bool automatic = false;
 
         bool operator==(const Recipe &other) const { return isSameModel(other) && profile == other.profile && points == other.points; }
         bool operator!=(const Recipe &other) const { return !(*this == other); }

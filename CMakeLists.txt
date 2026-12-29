@@ -93,9 +93,11 @@ endif()
 # Measures local models with the app itself; see bin/benchmark-local.
 option(OMARGO_BENCHMARK "Build the benchmark of local models in tests/bench" OFF)
 if(OMARGO_BENCHMARK)
-  add_executable(benchmark_local tests/bench/benchmark_local.cpp tests/bench/stage.h)
-  target_include_directories(benchmark_local PRIVATE tests)
-  target_link_libraries(benchmark_local PRIVATE omargo_core Qt6::Test)
+  foreach(tool benchmark_local try_local)
+    add_executable(${tool} tests/bench/${tool}.cpp tests/bench/stage.h)
+    target_include_directories(${tool} PRIVATE tests)
+    target_link_libraries(${tool} PRIVATE omargo_core Qt6::Test)
+  endforeach()
 endif()
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher

@@ -19,11 +19,17 @@ public:
         QString does; // As the desktop describes it: "Move window to left monitor".
         QStringList keys; // For Input::combination().
         bool starts = false; // Runs a program, which takes a moment to show.
+        // No keys of the desktop's, but something that Omargo does by a name of its own,
+        // because the key for it does one thing now and another a moment later:
+        // "record", "record sound microphone", "record stop".
+        QString own = QString();
     };
 
     explicit Binds(Hyprland *hyprland, QObject *parent = nullptr);
 
     const QList<Bind> &all() const;
+    // Those without keys, that go with them.
+    void add(const QList<Bind> &own);
     // By what it does, however it is capitalised. Null when there is none.
     const Bind *find(const QString &does) const;
     // By what is pressed, as Input::parseCombination() gives it.
@@ -36,6 +42,7 @@ public:
 
 private:
     Hyprland *m_hyprland;
+    QList<Bind> m_own;
     mutable QList<Bind> m_all;
     mutable bool m_known = false;
 };

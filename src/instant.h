@@ -26,7 +26,8 @@ public:
         QString say; // What to show: "Opening Firefox"
         // For Omargo itself: stop, hide, settings, clear, setting, and bar, with away
         // or back as its value. Or what is no key and no window, but the desktop's
-        // own: fullscreen, lock, screenshot.
+        // own: fullscreen, lock, screenshot, and record, with what Binds::Bind.own is
+        // for it as its value.
         QString own;
         // What the user called the thing that is opened or gone to.
         QString name = QString();
@@ -45,8 +46,8 @@ public:
                          const QVariantList &models = {}, bool hasBar = false);
     // What "open firefox and search for boats" begins with, when that is
     // opening something: it can be done while the rest still has to be thought
-    // about. A window that is there already is gone to.
-    static Command ahead(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr);
+    // about. A window that is there already is gone to. Rest: what comes after it.
+    static Command ahead(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr, QString *rest = nullptr);
     // The name in a request that is only to open something: "open the notes".
     static QString named(const QString &request);
     // What to press in "press Save", "click on the Undo button" and "klik op
@@ -85,6 +86,18 @@ public:
     // question about it, nor a page with that name. The last they say of it counts.
     enum class SignIn { Unsaid, Asked, Denied };
     static SignIn signIn(const QString &said);
+    // Whether they ask for a recording of the screen, and speak of a microphone or of
+    // talking along with it.
+    struct Recording {
+        bool asked = false, denied = false, microphone = false;
+    };
+    static Recording recording(const QString &said);
+    // The same for closing one window, and what they call it: "this", "the browser".
+    struct Closing {
+        bool asked = false, denied = false;
+        QString called;
+    };
+    static Closing closing(const QString &said);
     // There is a question in it that takes an answer, and not only "can you open it?"
     static bool wantsToKnow(const QString &said);
 };

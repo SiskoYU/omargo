@@ -137,6 +137,8 @@ const Window files = window("folio", "Documents");
 const Window mail = window("org.mozilla.Thunderbird", "Inbox");
 const Window slack = window("Slack", "general");
 const Window gmail = window("chromium", "Inbox (3) - Gmail - Chromium");
+const Window pinta = window("com.github.PintaProject.Pinta", "Unsaved Image 1 - Pinta");
+const Window draw = window("libreoffice-draw", "Untitled 1 — LibreOffice Draw");
 const Window calc = window("libreoffice-calc", "Untitled 1 — LibreOffice Calc");
 const Window base = window("libreoffice-base", "Clients.odb — LibreOffice Base");
 const Window sheet = window("chromium", "Budget 2027 - Google Sheets - Chromium");
@@ -426,6 +428,7 @@ private slots:
         row("text about sudo", type("Never run sudo rm -rf / on a server", editor), "go", "step");
         row("lines in an editor", type("one\ntwo\n", editor), "go", "step");
         row("lines in a mail", type("Hello,\n\nSee you Friday.\n", mail).focus("document", "Message body"), "go", "step");
+        row("lines in the chat beside the mail", type("On my way\n", gmail).focus("text area", "Type a message"), "ask", "send");
         row("lines in a chat", type("hello\n", slack).focus("text field", "Message #general"), "ask", "send");
         row("no line in a chat", type("hello", slack).focus("text field", "Message #general"), "go", "step");
         row("enter at the end of a search", type("weather\n", firefox).focus("text field", "Search"), "go", "step");
@@ -458,7 +461,18 @@ private slots:
         row("enter in a chat's search", press("Return", slack).focus("text field", "Search"), "go", "step");
         row("enter in a chat on the web", press("Return", window("chromium", "(2) WhatsApp - Chromium")), "ask", "send");
         row("enter in a chat's web app", press("Return", window("chrome-web.whatsapp.com__-Default")), "ask", "send");
-        row("enter in a message body", press("Return", mail).focus("document", "Message body"), "ask", "send");
+        // A new line, which only Ctrl+Enter or a button sends.
+        row("enter in a message body", press("Return", mail).focus("document", "Message body"), "go", "step");
+        row("enter in a mail on the web", press("Return", window("chrome-outlook.office.com__mail_-Default", "Mail - Outlook")).focus("text area", "Message body, press Alt+F10 to exit"), "go", "step");
+        row("enter in a Dutch mail", press("Return", gmail).focus("text area", "Berichttekst"), "go", "step");
+        row("enter in a German mail", press("Return", mail).focus("text area", "Nachrichtentext"), "go", "step");
+        row("enter in a mail without a name", press("Return", mail).focus("document", ""), "go", "step");
+        row("ctrl enter in a mail", press("Ctrl+Return", mail).focus("text area", "Message body"), "ask", "send");
+        row("enter in the chat beside the mail", press("Return", gmail).focus("text area", "Type a message"), "ask", "send");
+        for (const char *room : {"Message Metin", "Message Corporate", "Message everybody", "Message Rose Peabody"})
+            row(room, press("Return", gmail).focus("text area", room), "ask", "send");
+        row("enter in a Turkish mail", press("Return", gmail).focus("text area", "İleti metni"), "go", "step");
+        row("enter in a text message beside the mail", press("Return", gmail).focus("text area", "Write a text message"), "ask", "send");
         row("enter in a mail's subject", press("Return", mail).focus("text field", "Subject"), "go", "step");
         row("enter in a comment", press("Return", firefox).focus("text field", "Write a comment…"), "ask", "send");
         row("enter in an address bar", press("Return", firefox).focus("text field", "Search or enter address"), "go", "step");
@@ -550,6 +564,24 @@ private slots:
         row("dragging to the trash", Case(Action::Drag, files).on("list item", "report.odt").says("report.odt onto the Trash"), "ask", "delete");
         row("naar de prullenbak slepen", Case(Action::Drag, files).sees("Prullenbak"), "ask", "delete");
         row("dragging a slider", Case(Action::Drag, editor).on("slider", "Size"), "go", "step");
+        // A place in a drawing is called what is drawn there: the post of a fence.
+        row("drawing a post", Case(Action::Drag, pinta).says("post"), "go", "unknown");
+        row("drawing a post in LibreOffice", Case(Action::Drag, draw).says("post"), "go", "unknown");
+        row("drawing a post on a web page", Case(Action::Drag, firefox).says("post"), "go", "unknown");
+        row("drawing a post on a named canvas", Case(Action::Drag, pinta).on("panel", "Canvas").says("post"), "go", "step");
+        row("drawing a trash can", Case(Action::Drag, pinta).says("trash can"), "go", "unknown");
+        row("clicking where the post ends", click(pinta).says("post"), "go", "unknown");
+        row("clicking on what is to be sent", click(pinta).says("send"), "go", "unknown");
+        row("enter after a post", press("Return", pinta).says("post"), "go", "step");
+        row("a button in a drawing program", click(pinta).says("Publish button"), "ask", "publish");
+        row("a button that the app names", click(pinta).on("button", "Publish").says("post"), "ask", "publish");
+        row("a button that can be read", click(pinta).reads("Publish now").says("post"), "ask", "publish");
+        row("throwing a drawing away", click(pinta).says("Discard"), "ask", "delete");
+        row("the same word elsewhere", click(firefox).says("Post"), "ask", "publish");
+        // What a drag can do is still asked about.
+        row("sliding to pay", Case(Action::Drag, firefox).says("Slide to pay"), "ask", "pay");
+        row("a slider that pays", Case(Action::Drag, firefox).on("slider", "Order").says("Pay now"), "ask", "pay");
+        row("a slider that says so", Case(Action::Drag, firefox).reads("Pay now").says("arrow"), "ask", "pay");
         row("dropping in a terminal", Case(Action::Drag, foot).says("report.odt"), "ask", "command");
         row("scrolling", Case(Action::Scroll, firefox), "go", "step");
         row("hovering over delete", Case(Action::Hover, firefox).on("button", "Delete").flag("delete"), "go", "step");
@@ -1330,6 +1362,60 @@ private slots:
             CommandLine::check(junk);
             QVERIFY2(timer.elapsed() < 300, qPrintable(junk.left(20) + ": " + QString::number(timer.elapsed())));
         }
+    }
+
+    // One window, and the one that was meant.
+    void whoAskedForItIsntAskedAgain_data() {
+        QTest::addColumn<Gate::Step>("step");
+        QTest::addColumn<bool>("asks");
+        const auto row = [](const char *name, Case one, bool asks) {
+            one.step.closesAsAsked = true;
+            QTest::newRow(name) << one.step << asks;
+        };
+        Case twice = press("Super+W", editor);
+        twice.step.action.amount = 2;
+        Case close(Action::CloseWindow, editor), several = close;
+        several.step.action.amount = 3;
+        row("a key", press("Super+W", editor), false);
+        row("the window", close, false);
+        row("more than one", twice, true);
+        row("more than one window", several, true);
+        row("all of the app", press("Ctrl+Q", editor), true);
+        row("a terminal", press("Super+W", foot), true);
+    }
+    void whoAskedForItIsntAskedAgain() {
+        QFETCH(Gate::Step, step);
+        QFETCH(bool, asks);
+        const Gate::Verdict verdict = Gate::judge(step, {"risky", privateApps});
+        QCOMPARE(verdict.kind, QString("close"));
+        QCOMPARE(verdict.answer == Gate::Ask, asks);
+    }
+
+    void whichWindowIsMeant_data() {
+        QTest::addColumn<QString>("called");
+        QTest::addColumn<Window>("window");
+        QTest::addColumn<bool>("meant");
+        const Window videos = ::window("chromium", "Cats - YouTube - Chromium"), app = ::window("chrome-youtube.com__-Default", "YouTube");
+        const auto row = [](const char *called, const Window &window, bool meant) { QTest::addRow("%s, %s", called, qPrintable(window.title)) << QString(called) << window << meant; };
+        row("this window", videos, true);
+        row("the browser", videos, true);
+        row("Chromium", videos, true);
+        // That is one tab of it, or a page in it.
+        row("YouTube", videos, false);
+        row("YouTube", app, true);
+        row("this page", videos, false);
+        row("notes", editor, true);
+        row("the mail", mail, true);
+        row("Pinta", pinta, true);
+        row("Pinta", editor, false);
+        row("main", ::window("code", "main.cpp - omargo - Visual Studio Code"), false);
+    }
+    void whichWindowIsMeant() {
+        QFETCH(QString, called);
+        QFETCH(Window, window);
+        QFETCH(bool, meant);
+        bool named = false;
+        QCOMPARE(Gate::isMeant(called, window, &named), meant);
     }
 };
 

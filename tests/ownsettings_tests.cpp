@@ -150,6 +150,13 @@ private slots:
         QVERIFY(goes("voice_goes_to", "this_pc", false) && desk.settings.hearing() == "here");
         QVERIFY(goes("voice_goes_to", "ai", true) && desk.settings.hearing() == "ai");
         QVERIFY(goes("listening", "held", false) && desk.settings.talking() == "held");
+        // To stop listening for now changes nothing that is kept.
+        desk.settings.setTalking("always");
+        const OwnSettings::Change off = own.change("listening", "off");
+        QVERIFY(off.isPossible() && !off.already && off.title.isEmpty() && off.value == "off");
+        own.make(off);
+        QCOMPARE(desk.settings.talking(), QString("always"));
+        desk.settings.setTalking("held");
         QVERIFY(goes("listening", "always", true) && desk.settings.talking() == "always");
         QVERIFY(goes("pointer_speed", "calm", false) && desk.settings.speed() == "calm");
         QVERIFY(goes("language", "Dutch", false) && desk.settings.speechLanguage() == "nl");
@@ -189,6 +196,10 @@ private slots:
         QVERIFY(own.change("ai", "Codex").already || own.change("ai", "codex").already);
         QVERIFY(own.change("ai", "HAL").why.contains("There is no AI “HAL”"));
         QVERIFY(own.change("ai", "anthropic").why.contains("isn't ready"));
+        // A model of the AI in use, called an AI.
+        const OwnSettings::Change model = own.change("ai", "Astra");
+        QCOMPARE(model.setting, QString("model"));
+        QVERIFY(model.isPossible() && model.say.contains("Astra"));
         desk.providers.choose("ollama");
         const OwnSettings::Change back = own.change("ai", "codex");
         QVERIFY(back.isPossible() && !back.title.isEmpty() && back.detail.contains("OpenAI"));
@@ -261,7 +272,7 @@ private slots:
         const OwnSettings own = of(desk);
         all.addData(own.described().toUtf8());
         all.addData(OwnSettings::names().join(' ').toUtf8());
-        QCOMPARE(QString::fromLatin1(all.result().toHex()), QString("499a2b6c196336ad191156adc703a690e32c291cce3366bf636cb6402ef67b65"));
+        QCOMPARE(QString::fromLatin1(all.result().toHex()), QString("625eae1c934a3220d88faaf9f5c70eb14a36f59f059f65275ce6ad53458a0d50"));
     }
 };
 

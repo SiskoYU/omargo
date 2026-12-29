@@ -7,6 +7,7 @@
 #include "hyprland.h"
 #include "input.h"
 #include "instant.h"
+#include "recorder.h"
 
 namespace {
 
@@ -564,6 +565,111 @@ private slots:
         QCOMPARE(Instant::match("omarchy menu", apps, {}, nullptr, &binds).say, QString("Omarchy menu"));
     }
 
+    // Only what is plainly about the screen, and only where something records it.
+    void recordsTheScreen_data() {
+        QTest::addColumn<QString>("request");
+        QTest::addColumn<QString>("does");
+        const auto row = [](const char *request, const char *does) { QTest::newRow(request) << QString::fromUtf8(request) << does; };
+        row("Record my screen", "record");
+        row("can you start a screen recording, please", "record");
+        row("Start recording the screen with sound", "record sound");
+        row("record the screen with my microphone", "record microphone");
+        row("start a screen recording with sound and microphone", "record sound microphone");
+        row("start een schermopname", "record");
+        row("neem mijn scherm op met geluid", "record sound");
+        row("Stop the screen recording.", "record stop");
+        row("stop recording my screen", "record stop");
+        row("stop de schermopname", "record stop");
+        row("stop met het opnemen van het scherm", "record stop");
+        row("start a screen recording with the sound of this pc", "record sound");
+        // An app may be recording, or something else is meant.
+        row("stop recording", "");
+        row("start recording", "");
+        row("record the screen with Fred", "");
+        row("stop", "stop");
+    }
+    void recordsTheScreen() {
+        QFETCH(QString, request);
+        QFETCH(QString, does);
+        Apps apps({m_mine});
+        FakeHyprland desktop;
+        desktop.answer("j/binds", someBinds);
+        Hyprland hyprland(desktop.directory.path());
+        Binds binds(&hyprland);
+        const Instant::Command without = Instant::match(request, apps, {}, nullptr, &binds);
+        QVERIFY(without.own != "record");
+        binds.add(Recorder("/bin/sh").offers());
+        const Instant::Command command = Instant::match(request, apps, {}, nullptr, &binds);
+        QCOMPARE(command.own == "record" ? command.value : command.own, does);
+        QVERIFY(command.actions.isEmpty());
+    }
+
+    void askingToCloseAWindow_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<QString>("wish");
+        const auto row = [](const char *said, const char *wish) { QTest::newRow(said) << QString::fromUtf8(said) << wish; };
+        row("Okay, you can close this window.", "asked: this window");
+        row("Can you please close that window?", "asked: that window");
+        row("Close the browser.", "asked: the browser");
+        row("Okay, close this as well", "asked: this");
+        row("Send it, and then close Outlook", "asked: Outlook");
+        row("Je mag dit venster sluiten", "asked: dit venster");
+        row("Sluit de browser maar", "asked: de browser");
+        row("Doe Pinta maar dicht", "asked: Pinta");
+        row("shut this window please", "asked: this window");
+        row("Don't close this window", "denied: ");
+        row("Close this. No, don't close it", "denied: ");
+        row("Laat dit staan, niet sluiten", "denied: ");
+        row("Close all windows", "");
+        row("Close the other one", "");
+        row("Close this tab", "");
+        row("Close this page", "");
+        row("Sluit deze pagina", "");
+        row("Close the website", "");
+        row("Close the dialog", "");
+        row("When you are done, close it when the mail is gone", "");
+        row("How do I close this window?", "");
+        row("I'll close this window", "");
+        row("Write that we close at five", "");
+        row("That was close", "");
+        row("Get it close to the edge", "");
+        row("Open the shop", "");
+    }
+    void askingToCloseAWindow() {
+        QFETCH(QString, said);
+        QFETCH(QString, wish);
+        const Instant::Closing found = Instant::closing(said);
+        QCOMPARE(found.asked ? "asked: " + found.called : found.denied ? "denied: " + found.called : QString(), wish);
+    }
+
+    void askingForARecording_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<QString>("wish");
+        const auto row = [](const char *said, const char *wish) { QTest::newRow(said) << QString::fromUtf8(said) << wish; };
+        row("Record my screen while you make the drawing", "asked");
+        row("Record a video of this, and I will talk over it with my microphone", "asked microphone");
+        row("Neem het scherm op en doe mijn microfoon erbij", "asked microphone");
+        row("Kun je een schermopname maken?", "asked");
+        row("Don't record my screen", "denied");
+        row("Stop the screen recording and open Files", "denied");
+        row("Stop the screen recording. Then record the screen again", "asked");
+        row("Film my screen while you do it", "asked");
+        row("Record my screen while you open Microsoft Word", "asked");
+        row("Record the screen with the sound of the speakers", "asked");
+        row("Record the screen while I speak", "asked microphone");
+        row("Play the film on the big screen", "");
+        row("Zet de film op het grote scherm", "");
+        row("Record the total in the last cell", "");
+        row("Open the video on the desktop", "");
+        row("Make the screen brighter", "");
+    }
+    void askingForARecording() {
+        QFETCH(QString, said);
+        QFETCH(QString, wish);
+        const Instant::Recording found = Instant::recording(said);
+        QCOMPARE(QStringList({found.asked ? "asked" : found.denied ? "denied" : "", found.microphone ? "microphone" : ""}).join(' ').trimmed(), wish);
+    }
+
     void usesWhatWasLearned() {
         fillDesktop();
         Apps apps({m_mine, m_shared});
@@ -601,6 +707,9 @@ private slots:
         QTest::newRow("then") << "please open firefox then make it full screen" << app;
         QTest::newRow("site") << "open example.org and read me the first title" << "open https://example.org";
         QTest::newRow("long") << "open firefox and " + QString("write a rather long story about it ").repeated(8) << app;
+        QTest::newRow("a sentence of its own") << "Open Firefox. Then look for boats." << app;
+        QTest::newRow("after a greeting") << "Okay, open Firefox. And do permanent listening." << app;
+        QTest::newRow("only after a greeting") << "Okay, open Firefox." << QString();
         QTest::newRow("only that") << "open firefox" << QString();
         QTest::newRow("unknown") << "open the blue thing and write hello" << QString();
         QTest::newRow("not opening") << "close window and open firefox" << QString();
@@ -619,6 +728,48 @@ private slots:
         if (begins == "open firefox.desktop")
             QCOMPARE(shown(Instant::ahead(request, apps, windows)), QString("focus 0x1"));
         QCOMPARE(shown(Instant::ahead("open foot and run top", apps, windows)), QString("open foot.desktop"));
+    }
+
+    // What comes after it is known as well then, or it isn't.
+    void whatIsLeftAfterTheFirstPart_data() {
+        QTest::addColumn<QString>("request");
+        QTest::addColumn<QString>("left");
+        QTest::newRow("a sentence") << "Okay, open Firefox. And do permanent listening." << "do permanent listening.";
+        QTest::newRow("and") << "open firefox and search for boats" << "search for boats";
+        QTest::newRow("dutch") << "Open Firefox en blijf luisteren" << "blijf luisteren";
+        QTest::newRow("nothing") << "open firefox" << QString();
+    }
+    void whatIsLeftAfterTheFirstPart() {
+        QFETCH(QString, request);
+        QFETCH(QString, left);
+        put(m_shared + "/firefox.desktop", entry("Firefox"));
+        Apps apps({m_mine, m_shared});
+        QString rest = "something";
+        QCOMPARE(Instant::ahead(request, apps, {}, nullptr, &rest).isValid(), !left.isEmpty());
+        QCOMPARE(rest, left);
+    }
+
+    void listeningAllTheTimeIsASetting_data() {
+        QTest::addColumn<QString>("request");
+        QTest::addColumn<QString>("value"); // Nothing when it is something else.
+        const auto row = [](const char *request, const char *value) { QTest::newRow(request) << QString::fromUtf8(request) << value; };
+        row("do permanent listening", "always");
+        row("Turn on permanent listening", "always");
+        row("keep listening to me", "always");
+        row("always listen", "always");
+        row("Blijf luisteren", "always");
+        row("Zet altijd luisteren aan", "always");
+        row("turn off permanent listening", "held");
+        row("only listen while I hold the key", "held");
+        row("listen to this song", "");
+        row("keep listening to the radio", "");
+    }
+    void listeningAllTheTimeIsASetting() {
+        QFETCH(QString, request);
+        QFETCH(QString, value);
+        Apps apps({m_mine});
+        const Instant::Command command = Instant::match(request, apps, {});
+        QCOMPARE(command.setting == "listening" ? command.value : QString(), value);
     }
 
     void looksAtTheWindow() {
@@ -665,6 +816,16 @@ private slots:
         add("Stop listening.", Word::Deaf);
         add("Omargo, stop met luisteren.", Word::Deaf);
         add("Zet de microfoon uit", Word::Deaf);
+        add("Okay, you can stop listening.", Word::Deaf);
+        add("You can stop listening now, thanks", Word::Deaf);
+        add("Could you please stop listening?", Word::Deaf);
+        add("Je mag nu stoppen met luisteren.", Word::Deaf);
+        add("Oké, je kunt wel stoppen met luisteren", Word::Deaf);
+        add("You can stop now.", Word::Stop);
+        add("You may continue", Word::GoOn);
+        // What somebody can do is no yes to a question.
+        add("You can do it", Word::None);
+        add("Can you do it?", Word::None);
         add("Wacht even.", Word::Wait);
         add("Hold on", Word::Wait);
         add("Ga verder.", Word::GoOn);

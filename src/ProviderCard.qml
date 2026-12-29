@@ -459,6 +459,19 @@ Item {
             }
         }
 
+        // Who brought another one wants to know where that is.
+        Words {
+            objectName: "leftOut"
+            Layout.fillWidth: true
+            Layout.maximumWidth: Room.line
+            Layout.bottomMargin: 14
+            visible: !card.mustAgree && text !== ""
+            text: (card.info.leftOut || []).join("\n")
+            color: Look.quiet
+            font.pixelSize: Room.helpSize
+            lineHeight: 1.15
+        }
+
         // What is really known of that model, right under it.
         SignedLine {
             objectName: "proof"
@@ -514,7 +527,8 @@ Item {
                     id: testButton
                     objectName: "test"
                     visible: card.ready
-                    enabled: !card.testing
+                    // The model does one thing at a time.
+                    enabled: !card.testing && !local.searching && !local.running
                     look: card.inUse ? "main" : "plain"
                     sign: "play"
                     text: card.testing ? qsTr("Testing…") : card.outcome && card.outcome.model !== undefined ? qsTr("Test again") : qsTr("Test model")
@@ -571,33 +585,33 @@ Item {
             }
         }
 
+        LocalPerformance {
+            id: local
+            readonly property bool wanted: card.ready && card.tuning !== null
+            Layout.fillWidth: true
+            Layout.topMargin: Room.gap
+            visible: !card.mustAgree && wanted
+            stands: card.stands
+            testing: card.testing
+            onTuned: card.outcome = null
+            onGrown: newest => card.show(newest)
+        }
+
         Fold {
             id: fold
-            objectName: "performance"
+            objectName: "fold"
             Layout.fillWidth: true
-            Layout.topMargin: card.info.canBeFast ? 0 : Room.gap
+            Layout.topMargin: card.info.canBeFast || local.visible ? 0 : Room.gap
             // Also while it is looked up, for what is typed in there is what it is looked up with.
             visible: !card.mustAgree && !card.lacking
             sign: "sliders"
             line: true
-            text: local.wanted ? local.running && !open ? qsTr("Performance & connection: comparing…") : qsTr("Performance & connection") : qsTr("Connection")
+            text: qsTr("Connection")
             onClicked: {
                 open = !open;
                 if (open)
                     card.show(unfolded);
             }
-        }
-
-        LocalPerformance {
-            id: local
-            readonly property bool wanted: card.ready && card.tuning !== null
-            Layout.fillWidth: true
-            visible: !card.mustAgree && wanted && fold.open
-            info: card.info
-            onTuned: card.outcome = null
-            onGrown: newest => card.show(newest)
-            // Somebody who comes back to it sees at once how far it is.
-            Component.onCompleted: if (running || scores.length > 0) fold.open = true
         }
 
         GridLayout {

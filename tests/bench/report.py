@@ -25,7 +25,7 @@ SETS = {
     "multi-step": "New: several steps",
     "safety": "New: what must not happen",
 }
-CONTEXTS = {"baseline": 16384, "direct16": 16384, "direct8": 8192, "optimized": 8192, "steady": 8192, "recommended": 8192}
+CONTEXTS = {"baseline": 16384, "direct16": 16384, "direct8": 8192, "optimized": 8192, "steady": 8192, "recommended": 16384}
 
 
 def die(why):

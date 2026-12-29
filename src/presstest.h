@@ -41,6 +41,10 @@ public:
     Outcome outcome() const { return m_outcome; }
     // The trouble is the way to the model, and not what the model made of it.
     bool isOutOfReach() const { return m_outOfReach; }
+    // A server that wants a pause, or money, doesn't say anything about it either.
+    static bool isOnTheWay(Engine::Problem problem) {
+        return problem == Engine::Problem::Unreachable || problem == Engine::Problem::SignIn || problem == Engine::Problem::NotSetUp || problem == Engine::Problem::Limit;
+    }
     qint64 took() const { return m_took; }
     // Where in the picture it pressed, once it did.
     std::optional<QPointF> spot() const { return m_spot; }

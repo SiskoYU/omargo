@@ -493,7 +493,7 @@ private slots:
 
         const QJsonObject body = server.requests.at(1).body;
         QCOMPARE(flawIn(kind, body), QString());
-        QCOMPARE(picturesIn(body), kind == Ollama ? 1 : 2);
+        QCOMPARE(picturesIn(body), 2);
         const QByteArray sent = json(body);
         QVERIFY(sent.contains("Clicked."));
         QVERIFY(sent.contains("There is no window."));
@@ -556,8 +556,9 @@ private slots:
                                {QString("Look %1").arg(i), {{"picture " + QByteArray::number(i), "image/png"}}}, true);
         }
         QTRY_COMPARE(heard.finished.size(), 1);
-        // Six at most, and then back to three. A model on this PC sees one.
-        const QList<int> kept = kind == Ollama ? QList<int>(9, 1) : QList<int>{1, 2, 3, 4, 5, 6, 3, 4, 5};
+        // Six at most, and then back to three. A model on this PC keeps them all as long
+        // as there is room, as there is here: see aLongTaskFitsAModelOnThisPc().
+        const QList<int> kept = kind == Ollama ? QList<int>{1, 2, 3, 4, 5, 6, 7, 8, 9} : QList<int>{1, 2, 3, 4, 5, 6, 3, 4, 5};
         // The conversation without the marks for Claude's cache, which move along.
         const auto told = [&](int i) {
             QByteArray all = json({{"all", server.requests.at(i).body[kind == Responses ? "input" : "messages"]}});
@@ -573,11 +574,11 @@ private slots:
         }
         const QByteArray last = json(server.requests.last().body);
         QVERIFY(last.contains(QByteArray("picture 7").toBase64()));
-        QCOMPARE(last.contains(QByteArray("picture 3").toBase64()), kind != Ollama);
-        QVERIFY(!last.contains(QByteArray("picture 2").toBase64()));
+        QVERIFY(last.contains(QByteArray("picture 3").toBase64()));
+        QCOMPARE(last.contains(QByteArray("picture 2").toBase64()), kind == Ollama);
         // The words that came with an old picture stay.
         QVERIFY(last.contains("Look 0"));
-        QVERIFY(last.contains("out of date"));
+        QCOMPARE(last.contains("out of date"), kind != Ollama);
     }
 
     void aLongTaskFitsAModelOnThisPc() {
@@ -599,15 +600,26 @@ private slots:
             engine.send({"Compare <screen> with this:\n<screen>\nmine\n</screen>\n\n" + list, {picture}});
             QTRY_COMPARE(heard.finished.size(), 1);
             QCOMPARE(server.requests.size(), steps + 1);
+            // Of Ollama is known how much fits. As long as it does nothing changes, for what
+            // is as it was needn't be read again. Any other has the newest screen and no more.
+            qsizetype most = 0;
             for (int i = 0; i <= steps; ++i) {
                 const QByteArray sent = json(server.requests.at(i).body);
-                QCOMPARE(sent.count("Windows:"), 1);
-                QCOMPARE(sent.count("list of windows and controls that was here"), i);
+                const qsizetype screens = sent.count("Windows:");
+                QCOMPARE(picturesIn(server.requests.at(i).body), screens);
+                QCOMPARE(sent.count("list of windows and controls that was here"), i + 1 - screens);
+                if (kind == Ollama && screens > 1)
+                    QVERIFY(QJsonDocument(server.requests.at(i).body["messages"].toArray()).toJson(QJsonDocument::Compact)
+                                .startsWith(QJsonDocument(server.requests.at(i - 1).body["messages"].toArray()).toJson(QJsonDocument::Compact).chopped(1)));
+                else
+                    QCOMPARE(screens, 1);
+                most = qMax(most, screens);
                 QVERIFY(sent.contains(request));
                 for (int outcome = 1; outcome <= i; ++outcome)
                     QVERIFY(sent.contains(QString("Outcome %1.").arg(outcome).toUtf8()));
                 QCOMPARE(flawIn(kind, server.requests.at(i).body), QString());
             }
+            QVERIFY(kind == Ollama ? most > 4 && most < steps : most == 1);
         }
     }
 
@@ -1458,7 +1470,8 @@ private slots:
         engine->answerTool(heard.calls.first().first().toString(), {"Seen", {picture}}, true);
         QTRY_COMPARE(heard.finished.size(), 1);
         const QJsonValue messages = server.requests.at(2).body["messages"];
-        QVERIFY(messages[1]["images"].isUndefined());
+        // Nothing before the end changes, or it would read everything again.
+        QCOMPARE(messages[1], first["messages"][1]);
         QVERIFY(messages[2]["tool_calls"][0]["function"]["arguments"].isObject());
         QCOMPARE(messages[3]["tool_name"].toString(), "look");
         QCOMPARE(messages[3]["images"].toArray().size(), 1);

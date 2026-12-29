@@ -19,6 +19,7 @@ public:
         QJsonValue thinking = QJsonObject{{"values", QJsonArray{false, true}}, {"default", true}};
         // Where it really runs, when that is somewhere else.
         QString remote = {};
+        int most = 262144;
     };
     QList<Model> models{{"qwen3.5:4b", "d1"}, {"bonsai-2:9b", "d2"}};
     // The body of every request for an answer, and of those that only load a model.
@@ -28,6 +29,19 @@ public:
     // How long it takes to say which models it has.
     int slowly = 0;
     std::function<QByteArray(const QJsonObject &body)> says;
+    // What it did, in order: "load <tokens>", "unload", and "chat".
+    QStringList did;
+    // How much of a model is on the card with so much room, in percent, what goes
+    // wrong with that much, and whether it never finishes loading.
+    std::function<int(int context)> onCard = [](int) { return 75; };
+    std::function<QString(int context)> trouble;
+    bool hangs = false;
+    // The status of an answer, where that isn't that all is well.
+    std::function<QByteArray(const QJsonObject &body)> refuses;
+    // What it says about the models that are loaded, and about one of them, where
+    // that is something else than what is true. An empty one is an error.
+    std::function<QByteArray()> loaded;
+    std::function<QByteArray(const QString &model)> shows;
 
     FakeOllama() {
         connect(this, &QTcpServer::newConnection, this, [this] {
@@ -59,6 +73,9 @@ public:
     }
 
 private:
+    QString m_loaded;
+    int m_context = 0;
+
     void serve(QTcpSocket *socket) {
         const QByteArray all = socket->property("read").toByteArray() + socket->readAll();
         socket->setProperty("read", all);
@@ -75,7 +92,7 @@ private:
         socket->setProperty("read", all.mid(end + 4 + size));
         const QByteArray path = lines.first().split(' ').value(1);
         const QJsonObject body = QJsonDocument::fromJson(all.mid(end + 4, size)).object();
-        QByteArray answer = "{}";
+        QByteArray answer = "{}", status = "200 OK";
         if (path == "/api/tags") {
             QJsonArray list;
             for (const Model &model : std::as_const(models)) {
@@ -88,20 +105,51 @@ private:
         } else if (path == "/api/show") {
             for (const Model &model : std::as_const(models))
                 if (body["model"] == model.name)
-                    answer = line({{"capabilities", model.abilities}, {"thinking", model.thinking}});
+                    answer = line({{"capabilities", model.abilities}, {"thinking", model.thinking},
+                                   {"model_info", QJsonObject{{"general.architecture", "made"}, {"made.context_length", model.most}}}});
+            if (shows)
+                answer = shows(body["model"].toString());
         } else if (path == "/api/ps") {
-            answer = line({{"models", QJsonArray{QJsonObject{{"name", "qwen3.5:4b"}, {"model", "qwen3.5:4b"}, {"size", 4e9}, {"size_vram", 3e9}}}}});
+            QJsonArray list;
+            if (!m_loaded.isEmpty())
+                list << QJsonObject{{"name", m_loaded}, {"model", m_loaded}, {"size", 4e9}, {"size_vram", 4e7 * onCard(m_context)}, {"context_length", m_context}};
+            answer = loaded ? loaded() : line({{"models", list}});
+        } else if (path == "/api/generate") {
+            did << "unload";
+            m_loaded.clear();
         } else if (path == "/api/chat") {
-            if (body["messages"].toArray().isEmpty()) {
-                loads << body;
+            const int context = body["options"]["num_ctx"].toInt();
+            const bool loads = body["messages"].toArray().isEmpty();
+            did << (loads ? "load " + QString::number(context) : "chat");
+            if (loads) {
+                this->loads << body;
+                if (hangs)
+                    return;
+            }
+            if (const QString wrong = loads && trouble ? trouble(context) : QString(); !wrong.isEmpty()) {
+                status = "500 Internal Server Error";
+                answer = line({{"error", wrong}});
             } else {
+                m_loaded = body["model"].toString();
+                m_context = context;
+            }
+            if (!loads) {
                 chats << body;
                 if (!says && answers.isEmpty())
                     return;
                 answer = says ? says(body) : answers.takeFirst();
+                if (const QByteArray no = refuses ? refuses(body) : QByteArray(); !no.isEmpty()) {
+                    status = no;
+                    answer = line({{"error", "Too many requests."}});
+                }
+                // Still thinking about it.
+                if (answer.isNull())
+                    return;
             }
         }
-        const QByteArray reply = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: " + QByteArray::number(answer.size()) + "\r\n\r\n" + answer;
+        if (answer.isEmpty())
+            status = "500 Internal Server Error";
+        const QByteArray reply = "HTTP/1.1 " + status + "\r\nContent-Type: application/x-ndjson\r\nContent-Length: " + QByteArray::number(answer.size()) + "\r\n\r\n" + answer;
         if (path == "/api/tags" && slowly > 0)
             QTimer::singleShot(slowly, socket, [socket, reply] { socket->write(reply); });
         else

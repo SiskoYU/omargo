@@ -121,8 +121,9 @@ bool has(const QJsonObject &body, const QString &tool) {
 // or a corner without any.
 Reply press(const QJsonObject &body, bool right) {
     const QString asked = lastWords(body), picture = body["messages"].toArray().last()["content"][1]["image_url"]["url"].toString();
-    for (int number = 0; number < ModelTrial::points; ++number) {
-        const PressTest::Scene scene = PressTest::draw(4100 + number);
+    // The ones that are the same every time, and those the best way is checked with.
+    for (int number = 0; number < 2 * ModelTrial::points; ++number) {
+        const PressTest::Scene scene = PressTest::draw(number < ModelTrial::points ? 4100 + number : 4200 + number - ModelTrial::points);
         QByteArray png;
         QBuffer buffer(&png);
         scene.picture.save(&buffer, "PNG");
@@ -355,7 +356,7 @@ private slots:
             providers.refreshOne(id);
             QTRY_COMPARE(of(providers, id, "proof"), "found");
             if (id == "ollama")
-                providers.preset(id);
+                providers.tune(id, "direct", true);
             Setup::test(providers, id);
             QCOMPARE(of(providers, id, "proof"), "tested");
             Providers later(&setup.settings, &setup.keys, setup.places);
@@ -534,7 +535,7 @@ private slots:
         ask(1);
         const QJsonObject usual = server.chats().last();
         QVERIFY(!json(usual).contains("0 to 1000") && !json(usual).contains("never click or drag at x and y"));
-        QCOMPARE(QStringList(desk.tuning().keys()), QStringList({"compact", "measured", "normalized", "suggested", "usual"}));
+        QCOMPARE(QStringList(desk.tuning().keys()), QStringList({"against", "automatic", "compact", "from", "normalized", "points", "usual"}));
 
         // The same units in the rules, the tools and what goes with the picture. A place may
         // only be pressed by who has shown to be good at it.
@@ -593,7 +594,7 @@ private slots:
         LocalProviders::address = server.address();
         WholeDesk desk("llamacpp");
         QTRY_VERIFY(desk.ready());
-        desk.providers.preset("llamacpp");
+        desk.providers.tune("llamacpp", "compact", true);
         desk.eyes.elements = {WholeDesk::button("Albums")};
         desk.assistant.ask("I want to browse my albums. Click the Albums button once.");
         QTRY_VERIFY(desk.pressed());
@@ -604,30 +605,91 @@ private slots:
         QCOMPARE(desk.log.count("left down"), 1);
     }
 
-    void thePresetFitsTheModel() {
-        QStringList ids{"unsloth/Qwen3.5-4B-GGUF", "gemma-4-12b"};
+    // What was measured was measured in Ollama. Anywhere else a model gets what any
+    // model gets, until somebody looks for something better.
+    void nothingIsShippedForOtherServers() {
+        QStringList ids{"qwen3.5:4b", "gemma-4-12b"};
         Server server([&](const Asked &one) { return one.path == "/v1/models" ? Reply{200, listOf(ids)} : llama(one, {}); });
         LocalProviders::address = server.address();
         WholeDesk desk("llamacpp");
         QTRY_VERIFY(desk.ready());
         for (const QString &id : std::as_const(ids)) {
             desk.providers.setModel("llamacpp", id);
-            QVERIFY(desk.tuning().value("usual").toBool());
-            desk.providers.preset("llamacpp");
-            QVERIFY(desk.tuning().value("suggested").toBool() && desk.tuning().value("compact").toBool());
-            QCOMPARE(desk.tuning().value("normalized").toBool(), id.contains("Qwen"));
-            QVERIFY(!desk.providers.engine()->manner().points);
+            QVERIFY(desk.tuning().value("usual").toBool() && desk.tuning().value("automatic").toBool() && desk.tuning().value("points").toBool());
+            QCOMPARE(desk.tuning().value("from").toString(), QString("standard"));
         }
         // What only Ollama can do has no place here, and neither has any of it on the internet.
         desk.providers.tune("llamacpp", "direct", true);
         desk.providers.tune("llamacpp", "context", 8192);
-        QVERIFY(desk.tuning().value("suggested").toBool() && !desk.tuning().contains("direct") && !desk.tuning().contains("context"));
+        QVERIFY(desk.tuning().value("usual").toBool() && !desk.tuning().contains("direct") && !desk.tuning().contains("context"));
         for (const char *id : {"chatgpt", "codex", "openai", "anthropic", "gemini", "mistral", "openrouter"}) {
-            desk.providers.preset(id);
+            desk.providers.setAutomatic(id, false);
             desk.providers.compare(id);
-            QVERIFY(desk.providers.find(id).value("tuning").toMap().isEmpty());
-            QVERIFY(desk.providers.find(id).value("comparison").toMap().isEmpty());
+            desk.providers.findBest(id);
+            for (const char *what : {"tuning", "comparison", "search"})
+                QVERIFY(desk.providers.find(id).value(what).toMap().isEmpty());
         }
+    }
+
+    // Two ways at the most, and nothing that only Ollama understands.
+    void otherServersCanBeSearchedToo_data() {
+        QTest::addColumn<bool>("inPixels");
+        QTest::newRow("from 0 to 1000") << false;
+        QTest::newRow("in pixels") << true;
+    }
+    void otherServersCanBeSearchedToo() {
+        QFETCH(bool, inPixels);
+        const QString model = "gemma-4-12b";
+        Server server;
+        server.says = [&](const Asked &one) {
+            if (!one.path.endsWith("/chat/completions"))
+                return llama(one, model, 3e9);
+            return has(one.body, "press") ? press(one.body, lastWords(one.body).contains("0 to 1000") != inPixels) : streamed({{"content", "Fine."}}, "stop");
+        };
+        LocalProviders::address = server.address();
+        WholeDesk desk("llamacpp");
+        QTRY_VERIFY(desk.ready());
+        const auto search = [&] { return desk.providers.current().value("search").toMap(); };
+        QVERIFY(!search()["running"].toBool());
+        desk.providers.findBest("llamacpp");
+        QVERIFY(search()["running"].toBool());
+        QCOMPARE(search()["ways"].toInt(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(!search()["running"].toBool(), 30000);
+        QCOMPARE(search()["message"].toString(), QString());
+        QCOMPARE(server.chats().size(), inPixels ? 12 + 12 + 6 : 12 + 6);
+        // One word, once, before anything else: loading it isn't the time of a task.
+        const auto isWarm = [](const Asked &one) { return one.path.endsWith("/chat/completions") && one.body["max_tokens"].toInt() == 1; };
+        QCOMPARE(std::count_if(server.asked.cbegin(), server.asked.cend(), isWarm), 1);
+        QVERIFY(isWarm(*std::find_if(server.asked.cbegin(), server.asked.cend(), [](const Asked &one) { return one.path.endsWith("/chat/completions"); })));
+        for (const QJsonObject &body : server.chats())
+            for (const char *key : {"options", "think", "keep_alive", "truncate"})
+                QVERIFY(!body.contains(key));
+        const QVariantMap now = desk.tuning();
+        QCOMPARE(now["from"].toString(), QString("found"));
+        QVERIFY(now["compact"].toBool() && now["normalized"].toBool() != inPixels && now["points"].toBool());
+        QCOMPARE(now["found"].toMap()["right"].toInt(), 6);
+        QVERIFY(desk.providers.engine()->manner().points);
+        QCOMPARE(desk.providers.current().value("proof").toString(), QString("tested"));
+    }
+
+    // They share the graphics card, so what one measures would be about both.
+    void oneServerAtATime() {
+        Server server;
+        server.says = [&](const Asked &one) { return one.path.endsWith("/chat/completions") ? Reply{} : llama(one, "gemma-4-12b", 3e9); };
+        LocalProviders::address = server.address();
+        WholeDesk desk("llamacpp");
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("llamacpp");
+        QVERIFY(desk.providers.current().value("search").toMap().value("running").toBool());
+        QSignalSpy tested(&desk.providers, &Providers::tested);
+        desk.providers.test("lmstudio");
+        QCOMPARE(tested.size(), 1);
+        QVERIFY(!tested[0][1].toBool());
+        QCOMPARE(tested[0][2].toString(), QString("Omargo is trying out a model of llama.cpp now. Try this again when that is over."));
+        desk.providers.findBest("lmstudio");
+        QVERIFY(!desk.providers.find("lmstudio").value("search").toMap().value("running").toBool());
+        desk.providers.stopFinding("llamacpp");
+        QVERIFY(!desk.providers.current().value("search").toMap().value("running").toBool());
     }
 
     // — Setting one up —

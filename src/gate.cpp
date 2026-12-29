@@ -81,7 +81,7 @@ bool isMail(const Window &window) {
 bool isDocument(const Window &window) {
     static const QSet<QString> apps{"libreoffice", "soffice", "onlyoffice", "desktopeditors", "abiword", "gnumeric", "calligrawords", "calligrasheets",
                                     "calligrastage", "wps", "wpp", "plain", "omawrite", "gedit", "texteditor", "mousepad", "xed", "featherpad", "leafpad",
-                                    "gimp", "inkscape", "krita", "omasnap", "hype", "xournalpp"};
+                                    "gimp", "inkscape", "krita", "omasnap", "hype", "xournalpp", "pinta", "mypaint", "kolourpaint", "rnote"};
     static const QSet<QString> sites{"google docs", "google sheets", "google slides", "google documenten", "google spreadsheets", "google presentaties"};
     // A table or a record that goes from a database is gone.
     static const QRegularExpression database("office[ .-]*base\\b", QRegularExpression::CaseInsensitiveOption);
@@ -89,6 +89,13 @@ bool isDocument(const Window &window) {
         return false;
     // By itself, such a name is the page with the list of all of them.
     return hasPart(window, apps) || (isSite(window, sites) && !sites.contains(window.title.section(QRegularExpression("\\s+[-–—]\\s+"), 0, 0).trimmed().toLower()));
+}
+
+// Where a click or a drag draws, and nothing gets sent, sold or published. What the AI
+// calls a place there is a part of its drawing: the post of a fence.
+bool isDrawing(const Window &window) {
+    static const QSet<QString> apps{"pinta", "gimp", "krita", "inkscape", "mypaint", "drawing", "kolourpaint", "tuxpaint", "rnote", "xournalpp", "omasnap", "satty", "swappy", "libreoffice-draw", "synfig", "pencil2d"};
+    return hasPart(window, apps) || window.appClass.compare("libreoffice-draw", Qt::CaseInsensitive) == 0;
 }
 
 // Except for what isn't in the document, but around it.
@@ -244,6 +251,18 @@ QString headOf(const QString &target) {
     return target;
 }
 
+// Whether it is something to press or to slide, and not the paper, going by the app.
+bool isControl(const Element &element) {
+    return element.isValid() && roleHas(element, {"button", "item", "link", "check", "radio", "slider", "toggle", "switch", "combo", "tab", "entry", "field"});
+}
+
+// What the AI alone says a step is about. It also has to say where in a drawing it is, and
+// calls that what it draws, so there it counts only for what can be pressed.
+Labels::Topic saidOf(const Step &step, Labels::Topic said) {
+    static const QSet<int> elsewhere{Labels::Send, Labels::Publish, Labels::Pay, Labels::SignIn, Labels::Account, Labels::Access};
+    return elsewhere.contains(said) && isDrawing(step.window) && !isControl(step.element) && !Labels::saysButton(step.action.target) ? Labels::None : said;
+}
+
 // Words is what it is called there, for as far as that makes a difference.
 QString kindOf(Labels::Topic topic, const QString &words = {}) {
     switch (topic) {
@@ -392,7 +411,7 @@ Verdict judgePress(const Step &step) {
         spared = true;
         return Labels::None;
     };
-    const Labels::Topic said = echoes ? Labels::None : unlessUndone(counted(Labels::topic(head)), head);
+    const Labels::Topic said = echoes ? Labels::None : saidOf(step, unlessUndone(counted(Labels::topic(head)), head));
     // A file may be called anything.
     const bool file = known && isFileManager(step.window) && originOf(element) == Labels::Row;
 
@@ -566,11 +585,18 @@ Verdict judgeDrag(const Step &step) {
     if (isTerminalStep(step))
         return ask(Labels::Command, Gate::tr("Drop this in the terminal?"),
                    Gate::tr("What you drop in %1 is typed there.").arg(appName(step.window)));
-    if (Labels::saysTrash(step.element.name) || Labels::saysTrash(step.seen) || Labels::saysTrash(target))
+    if (Labels::saysTrash(step.element.name) || (!isDrawing(step.window) && (Labels::saysTrash(step.seen) || Labels::saysTrash(target))))
         return ask(Labels::Delete, Gate::tr("Move this to the trash?"),
                    described({}, target.isEmpty() ? step.element.name : target, step.window));
-    if (const Labels::Topic topic = Labels::topic(target); topic != Labels::None)
+    // "Slide to pay", or something that goes where others see it. What is only called that
+    // is what is dragged, or a line that gets drawn: nothing is pressed by a drag.
+    static const QRegularExpression moves("\\b(slid\\w+|swip\\w+|(on)?to|into|over|naar|in|op|schui\\w+|veeg\\w*|vegen|wisch\\w*|schieb\\w*|auf|nach|gliss\\w+|vers|desliz\\w+|scorr\\w+)\\b",
+                                          QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    const bool counts = isControl(step.element) || (!isDrawing(step.window) && moves.match(target).hasMatch());
+    if (const Labels::Topic topic = Labels::topic(target); topic != Labels::None && counts)
         return askAbout(topic, target, described({}, target, step.window));
+    if (const Labels::Topic topic = Labels::topic(writtenOn(step), Labels::Picture); topic != Labels::None && !isDrawing(step.window) && !isDocument(step.window))
+        return askAbout(topic, writtenOn(step), describedByWords(step, step.clear));
     return go(step.element.isValid() || !step.seen.isEmpty() ? "step" : "unknown");
 }
 
@@ -701,6 +727,14 @@ Verdict judgeAddressBar(const Step &step, const QString &typed) {
     return go();
 }
 
+// Where a mail is written. A chat beside the mail has a field for messages too, and
+// that one sends at once.
+bool isMailText(const Window &window, const Element &focus) {
+    // Whole words: somebody can be called Metin or Peabody, and a room "Corporate".
+    static const QRegularExpression text("\\b(body|\\p{L}*tekst|\\p{L}{6,}text|corps|cuerpo|corpo|treść|текст|тело|gövde(si)?|metni)\\b|本文|正文|본문", QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    return isMail(window) && isEditable(focus) && roleHas(focus, {"document", "area", "paragraph", "multi"}) && (!Labels::saysMessage(focus.name) || text.match(focus.name).hasMatch());
+}
+
 Verdict judgeEnter(const Step &step) {
     const Element focus = focusOf(step);
     const QString app = appName(step.window), name = Labels::shown(focus.name);
@@ -729,11 +763,12 @@ Verdict judgeEnter(const Step &step) {
         return ask(Labels::Command, described(focus, focus.name, step.window));
     if (focus.isValid() && isSearch(focus))
         return go();
-    const bool message = focus.isValid() && Labels::saysMessage(focus.name);
-    const bool body = isMail(step.window) && isEditable(focus) && roleHas(focus, {"document", "area", "paragraph", "multi"});
-    if (message || body || isChat(step.window))
+    // In the text of a mail it begins a new line. What sends that is a button, or Enter
+    // together with Ctrl.
+    const bool message = focus.isValid() && Labels::saysMessage(focus.name) && !isMailText(step.window, focus);
+    if (message || isChat(step.window))
         return ask(Labels::Send, name.isEmpty() ? pressingEnter(step) : described(focus, name, step.window));
-    if (const Labels::Topic said = Labels::topic(headOf(step.action.target)); said != Labels::None)
+    if (const Labels::Topic said = saidOf(step, Labels::topic(headOf(step.action.target))); said != Labels::None)
         return askAbout(said, headOf(step.action.target), also(pressingEnter(step), Gate::tr("The AI calls it “%1”.").arg(Labels::shown(step.action.target))));
     if (isBrowser(step.window) && focus.isValid()) {
         // Enter in a field sends its form off.
@@ -993,6 +1028,13 @@ bool closesWindow(const Step &step, const Keys &keys) {
     return (w || f4) && !isBrowser(step.window) && !isWorkshop(step.window) && !isFileManager(step.window) && !isTerminalStep(step);
 }
 
+// The user asked for one window to go. More than one, or a whole app with all that it
+// has open, is something else, and nothing in a terminal asks about what still runs there.
+bool closesWhatTheyMeant(const Step &step) {
+    const Keys keys = step.action.type == Action::Key ? keysOf(step.action) : Keys();
+    return step.closesAsAsked && !isTerminalStep(step) && step.action.amount <= 1 && !(keys.ctrl && keys.isLetter('q'));
+}
+
 Verdict judgeKey(const Step &step) {
     const Keys keys = keysOf(step.action);
     const QString app = appName(step.window);
@@ -1004,7 +1046,7 @@ Verdict judgeKey(const Step &step) {
             return refusePassword(step, field);
     const Verdict here{Gate::Ask, {}, {}, pressing(keys, app)};
     if (closesWindow(step, keys))
-        return ask(Labels::Close, Gate::tr("Close this window?"),
+        return closesWhatTheyMeant(step) ? go("close") : ask(Labels::Close, Gate::tr("Close this window?"),
                    step.window.title.isEmpty() ? here.detail : Gate::tr("“%1” in %2").arg(Labels::shown(step.window.title), app));
     if (isTerminalStep(step) && !isForTheDesktop(keys)) {
         if (keys.super && !keys.pastes() && !keys.isEnter())
@@ -1037,7 +1079,7 @@ Verdict judgeKey(const Step &step) {
         return judgePressedByKey(step);
     // A shortcut the model itself calls "Send".
     if (!keys.plain())
-        if (const Labels::Topic said = Labels::topic(headOf(step.action.target)); said != Labels::None && keys.symbol != XKB_KEY_BackSpace)
+        if (const Labels::Topic said = saidOf(step, Labels::topic(headOf(step.action.target))); said != Labels::None && keys.symbol != XKB_KEY_BackSpace)
             return askAbout(said, headOf(step.action.target), also(here.detail, saidByModel(step, shownKeys(keys))));
     return go();
 }
@@ -1046,6 +1088,8 @@ Verdict judgeKey(const Step &step) {
 
 Verdict judgeClose(const Step &step) {
     const QString app = appName(step.window);
+    if (closesWhatTheyMeant(step))
+        return go("close");
     return ask(Labels::Close, Gate::tr("Close this window?"),
                step.window.title.isEmpty() ? app : Gate::tr("“%1” in %2").arg(Labels::shown(step.window.title), app));
 }
@@ -1072,7 +1116,23 @@ Verdict judgeOverlay(const Step &step) {
     return ask(Labels::Commit, title, typed.isEmpty() ? Gate::tr("The line that is lit up there now. Look at the menu first.") : Gate::tr("The first thing the menu finds for “%1”.").arg(typed));
 }
 
+// A recording takes in everything that comes by, so it begins only when the user asked
+// for one in their own words. To end one is always fine: what was recorded is kept.
+Verdict judgeRecording(const Step &step) {
+    const QString own = step.action.own;
+    if (own == "record stop" || step.recordsAsAsked)
+        return go();
+    const bool sound = own.contains("sound"), microphone = own.contains("microphone");
+    return ask(Labels::Settings, Gate::tr("Record your screen?"),
+               sound && microphone ? Gate::tr("Everything on this monitor, with the sound of this PC and your microphone, until you stop it.")
+                   : microphone    ? Gate::tr("Everything on this monitor, with your microphone, until you stop it.")
+                   : sound         ? Gate::tr("Everything on this monitor, with the sound of this PC, until you stop it.")
+                                   : Gate::tr("Everything on this monitor, without sound, until you stop it."));
+}
+
 Verdict judgeShortcut(const Step &step) {
+    if (step.action.own.startsWith("record"))
+        return judgeRecording(step);
     const QString does = step.action.text;
     static const QRegularExpression closes("\\b(close|kill)\\b.*\\bwindows?\\b", QRegularExpression::CaseInsensitiveOption),
         all("\\b(all|every)\\b", QRegularExpression::CaseInsensitiveOption), locks("\\block(ing)?\\b.*\\bidle\\b", QRegularExpression::CaseInsensitiveOption),
@@ -1203,7 +1263,7 @@ QString plainDetail(const Step &step) {
     case Action::Open:
         return Gate::tr("“%1”").arg(Labels::shown(action.text, 120));
     case Action::Shortcut:
-        return Gate::tr("Your shortcut “%1”").arg(Labels::shown(action.text));
+        return (action.own.isEmpty() ? Gate::tr("Your shortcut “%1”") : Gate::tr("“%1”")).arg(Labels::shown(action.text));
     case Action::Focus:
         return isWorkspace(action) ? Gate::tr("Workspace %1").arg(Labels::shown(action.window.section(':', 1), 10))
             : Labels::shown(step.window.title).isEmpty() ? app : Gate::tr("“%1” in %2").arg(Labels::shown(step.window.title), app);
@@ -1290,15 +1350,15 @@ Gate::Verdict Gate::judge(const Step &step, const Rules &rules) {
     if (verdict.answer != Go)
         return verdict;
     // The one that the user asked for is known already.
-    if (topic != Labels::None && !(topic == Labels::Delete && comesBack(step)) && !(topic == Labels::SignIn && verdict.kind == "signin"))
+    if (topic != Labels::None && step.action.own.isEmpty() && verdict.kind != "close" && !(topic == Labels::Delete && comesBack(step)) && !(topic == Labels::SignIn && verdict.kind == "signin"))
         return askAboutFlag(topic, words, plainDetail(step), step);
     if (rules.confirm == "always" && !isOnlyLooking(step.action))
-        return {Ask, verdict.kind, plainTitle(step.action.type), plainDetail(step)};
+        return {Ask, verdict.kind, step.action.own.isEmpty() ? plainTitle(step.action.type) : tr("Do this?"), plainDetail(step)};
     return verdict;
 }
 
 bool Gate::sendsOnEnter(const Window &window, const Element &focus) {
-    return !isSearch(focus) && (isChat(window) || (!isMail(window) && Labels::saysMessage(focus.name)));
+    return !isSearch(focus) && (isChat(window) || (Labels::saysMessage(focus.name) && !isMailText(window, focus)));
 }
 
 bool Gate::isPrivate(const Window &window, const QStringList &privateApps) {
@@ -1366,6 +1426,7 @@ QString Gate::yesTo(const Verdict &question) {
         {tr("Download or start this program?"), {}},
         {tr("Add a file to a mail?"), tr("Add it")},
         {tr("Close all windows?"), tr("Close them")},
+        {tr("Record your screen?"), tr("Record it")},
         {tr("Open this address?"), tr("Open it")},
         {tr("Open this private file?"), tr("Open it")},
         {tr("Open this file?"), tr("Open it")},
@@ -1407,6 +1468,28 @@ bool Gate::isAt(const QString &place, const Window &window) {
         named = true;
     }
     return !named;
+}
+
+bool Gate::isMeant(const QString &called, const Window &window, bool *named) {
+    static const QSet<QString> any{"the", "this", "that", "these", "it", "its", "one", "my", "your", "our", "window", "app", "application", "program", "screen", "current", "active", "open", "whole", "thing", "here", "there", "now", "again",
+                                   "de", "het", "deze", "dit", "die", "dat", "mijn", "je", "jouw", "ons", "venster", "raam", "programma", "scherm", "huidige", "hier", "daar", "nu", "weer", "ding", "hele",
+                                   "das", "dieses", "fenster", "programm", "hier", "jetzt", "a", "an", "of", "in", "with", "van", "met", "een"};
+    static const QSet<QString> browser{"browser", "internet", "webbrowser"}, mail{"mail", "email", "mailbox", "inbox", "mailprogramma"},
+        drawing{"drawing", "tekening", "tekenprogramma", "paint"};
+    // Where there are tabs, the title is that of one of them, and closing the window closes
+    // them all.
+    const bool hasTabs = isBrowser(window) || isWorkshop(window) || isFileManager(window);
+    const QStringList here = Labels::words((hasTabs ? QString() : window.title + ' ') + appName(window) + ' ' + window.appClass);
+    *named = false;
+    for (const QString &word : Labels::words(called)) {
+        if (any.contains(word))
+            continue;
+        *named = true;
+        // All of it has to fit: "the mail in the browser".
+        if (!here.contains(word) && !(isBrowser(window) && browser.contains(word)) && !(isMail(window) && mail.contains(word)) && !(isDrawing(window) && drawing.contains(word)))
+            return false;
+    }
+    return true;
 }
 
 bool Gate::isNamed(const QString &said, const QString &place) {

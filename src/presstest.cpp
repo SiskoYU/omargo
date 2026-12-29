@@ -50,7 +50,7 @@ PressTest::PressTest(Engine *engine, const Scene &scene, QObject *parent) : QObj
     connect(engine, &Engine::toolCall, this, &PressTest::pressed);
     connect(engine, &Engine::turnFinished, this, &PressTest::gaveUp);
     connect(engine, &Engine::failed, this, [this](Engine::Problem problem, const QString &message) {
-        m_outOfReach = problem == Engine::Problem::Unreachable || problem == Engine::Problem::SignIn || problem == Engine::Problem::NotSetUp;
+        m_outOfReach = isOnTheWay(problem);
         // Only this one says something about the model; the rest is about the way to it.
         if (problem == Engine::Problem::Unsupported)
             gaveUp();
