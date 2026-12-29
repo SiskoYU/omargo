@@ -38,10 +38,12 @@ LocalProfile LocalProfile::suggested(const QString &model, bool *measured) {
     LocalProfile profile;
     profile.direct = profile.compact = true;
     profile.context = known ? small : large;
+    // Both of them finish more when they are kept from changing their own digits
+    // and names.
+    profile.steady = known;
     // Bonsai misses nearly everything it points at, in any units. It does well
-    // with the numbers of controls. Qwen hits nearly everything, as long as it is
-    // kept from changing its own digits.
-    profile.normalized = profile.steady = points;
+    // with the numbers of controls.
+    profile.normalized = points;
     return profile;
 }
 

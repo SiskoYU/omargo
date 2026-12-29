@@ -716,8 +716,9 @@ private slots:
         bool measured = false;
         QVERIFY(LocalProfile::suggested(qwen, &measured) == profile(true, 8192, true, true, true) && measured);
         // Bonsai doesn't point well in any units.
-        QVERIFY(LocalProfile::suggested("bonsai-2:9b", &measured) == profile(true, 8192, true, false) && measured);
-        QVERIFY(!LocalProfile::suggested("other:7b", &measured).normalized && !measured);
+        QVERIFY(LocalProfile::suggested("bonsai-2:9b", &measured) == profile(true, 8192, true, false, true) && measured);
+        const LocalProfile other = LocalProfile::suggested("other:7b", &measured);
+        QVERIFY(!other.normalized && !other.steady && !measured);
     }
 
     void oneServerHasOneName() {

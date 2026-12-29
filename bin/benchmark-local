@@ -17,9 +17,8 @@ while (($#)); do
 done
 if [[ -z "$fixtures" || -z "$out" ]]; then
     echo "Usage: bin/benchmark-local --fixtures <the extracted Omargo-benchmark> --out <a new folder>" >&2
-    echo "           [--models qwen3.5:4b,bonsai-2:9b] [--profiles baseline,direct16,direct8,optimized] [--repetitions 3]" >&2
+    echo "           [--models qwen3.5:4b,bonsai-2:9b] [--profiles baseline,direct16,direct8,optimized,steady,recommended] [--repetitions 3]" >&2
     echo "           [--pause <a file>]: it takes a break between two parts for as long as that file is there" >&2
-    echo "The profile \"steady\" is \"optimized\" with steady answers." >&2
     exit 2
 fi
 

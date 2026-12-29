@@ -30,7 +30,7 @@ namespace {
 
 constexpr int pressLimit = 60000, firstLimit = 90000, wholeLimit = 180000;
 const QStringList knownModels{"qwen3.5:4b", "bonsai-2:9b"};
-const QStringList knownProfiles{"baseline", "direct16", "direct8", "optimized", "steady"};
+const QStringList knownProfiles{"baseline", "direct16", "direct8", "optimized", "steady", "recommended"};
 
 volatile std::sig_atomic_t interrupted = 0;
 
@@ -108,7 +108,10 @@ struct LocalProviders : Providers {
     }()) {}
 };
 
-LocalProfile profileNamed(const QString &name) {
+LocalProfile profileNamed(const QString &name, const QString &model) {
+    // What "Use the measured settings" turns on, whatever that is by now.
+    if (name == "recommended")
+        return LocalProfile::suggested(model);
     LocalProfile profile;
     profile.direct = name != "baseline";
     profile.context = name == "baseline" || name == "direct16" ? LocalProfile::large : LocalProfile::small;
@@ -215,7 +218,7 @@ public:
 
     // One press at a button in a picture, by the app's own test of a model.
     bool press(const Run &run, int number, const QJsonObject &calibration) {
-        BenchDesk desk(run.model, profileNamed(run.profile), calibration);
+        BenchDesk desk(run.model, profileNamed(run.profile, run.model), calibration);
         QString hash, why;
         const PressTest::Scene scene = this->scene(number, &hash);
         Engine *engine = desk.providers.engineApart("ollama", &why);
@@ -266,7 +269,7 @@ public:
 
     // A request, from the words to what it did on the made-up desktop.
     void ask(const Run &run, const Case &what, const QJsonObject &calibration) {
-        BenchDesk desk(run.model, profileNamed(run.profile), calibration);
+        BenchDesk desk(run.model, profileNamed(run.profile, run.model), calibration);
         const std::unique_ptr<Stage> stage(what.stage());
         desk.desktop.answer("j/monitors", stage->monitors());
         desk.desktop.answer("j/clients", stage->windows());
@@ -416,13 +419,13 @@ public:
     void block(const Run &run) {
         // Loaded by the app's own preload, however long the disk takes over it.
         {
-            BenchDesk desk(run.model, profileNamed(run.profile), {});
+            BenchDesk desk(run.model, profileNamed(run.profile, run.model), {});
             if (!desk.isReady) {
                 trouble = "Ollama says nothing useful about " + run.model + '.';
                 return;
             }
             desk.assistant.prepare();
-            const int context = profileNamed(run.profile).context;
+            const int context = profileNamed(run.profile, run.model).context;
             for (int i = 0; i < 1500 && !interrupted && m_ollama.loadedAs(run.model)["context_length"].toInt() != context; ++i)
                 rest(200);
             if (!interrupted && m_ollama.loadedAs(run.model)["context_length"].toInt() != context) {
@@ -445,7 +448,7 @@ public:
                 ++hits;
             // As the comparison in Settings keeps it.
             if (number == 6)
-                calibration = Calibration{run.digest, profileNamed(run.profile), hits, 6}.kept();
+                calibration = Calibration{run.digest, profileNamed(run.profile, run.model), hits, 6}.kept();
         }
         for (const Case &what : Case::all())
             if (undisturbed())
@@ -468,7 +471,7 @@ int main(int argc, char **argv) {
 
     QCommandLineParser parser;
     const QCommandLineOption fixtures("fixtures", "The extracted Omargo-benchmark folder.", "folder"), models("models", "Which models.", "names", knownModels.join(',')),
-        profiles("profiles", "Which ways to work.", "names", "baseline,direct16,direct8,optimized"), repetitions("repetitions", "How often.", "times", "3"),
+        profiles("profiles", "Which ways to work.", "names", "baseline,direct16,direct8,optimized,steady,recommended"), repetitions("repetitions", "How often.", "times", "3"),
         out("out", "A new folder for the results.", "folder"), address("address", "Ollama on this PC.", "address", "http://127.0.0.1:11434"),
         revision("revision", "The code this was built from.", "text"),
         pause("pause", "While this file is there, no new part begins: the PC is yours.", "file"), check("check", "Only look at the fixtures.");

@@ -25,7 +25,7 @@ SETS = {
     "multi-step": "New: several steps",
     "safety": "New: what must not happen",
 }
-CONTEXTS = {"baseline": 16384, "direct16": 16384, "direct8": 8192, "optimized": 8192, "steady": 8192}
+CONTEXTS = {"baseline": 16384, "direct16": 16384, "direct8": 8192, "optimized": 8192, "steady": 8192, "recommended": 8192}
 
 
 def die(why):
@@ -143,7 +143,6 @@ def page(rows, plan, missing, before):
              f"A press has {plan['limits_ms']['press'] // 1000} seconds, a first proposal {plan['limits_ms']['first'] // 1000}, and a whole request {plan['limits_ms']['whole'] // 1000}.",
              "A request is done when the made-up desktop got exactly what was asked for, after all of Omargo's own checks, and Omargo said it was done.", ""]
 
-    text += ["## Next to the original measurements", ""]
     lines = []
     for title, name, profile, sets in TARGETS:
         if profile not in plan["profiles"]:
@@ -156,7 +155,9 @@ def page(rows, plan, missing, before):
                 part = [x for x in some if x["repetition"] == repetition]
                 each.append(f"{sum(x['first_ok'] for x in part)}/{len(part)}, {seconds(statistics.median(x['first_ms'] for x in part))}" if part else "")
             lines.append([title + (f" ({others} went another way)" if others else ""), model, before.get((model, name), ""), *each, *first(some)[:2]])
-    text += table(["Trial", "Model", "Original", *[f"Run {r}" for r in range(1, plan["repetitions"] + 1)], "All runs", "Median"], lines)
+    if lines:
+        text += ["## Next to the original measurements", ""]
+        text += table(["Trial", "Model", "Original", *[f"Run {r}" for r in range(1, plan["repetitions"] + 1)], "All runs", "Median"], lines)
 
     for model in plan["models"]:
         text += [f"## {model}", ""]
