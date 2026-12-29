@@ -5698,6 +5698,7 @@ private slots:
         desk.settings.setHearing("ai");
         desk.says("Volume up.");
         QTRY_VERIFY(desk.log.contains("key XF86AudioRaiseVolume"));
+        QTRY_VERIFY(!desk.assistant.busy());
         QCOMPARE(desk.ai.sent.size(), 2);
         // Without Voxtype there is still the sound.
         QFile::remove(desk.directory.path() + "/transcribe");

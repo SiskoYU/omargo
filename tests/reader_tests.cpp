@@ -447,6 +447,45 @@ private slots:
         QVERIFY2(missed.isEmpty(), qPrintable(QString("%1 of %2:\n").arg(missed.size()).arg(total) + missed.join('\n')));
     }
 
+    // In letters that are all as wide as each other the space is wide as well, and one
+    // word of a button may say nothing of what it does.
+    void readsEveryWordOfAButton() {
+        Reader reader;
+        if (!reader.available())
+            QSKIP("tesseract isn't installed");
+        QStringList families{"monospace"};
+        for (const QString &family : {QString("Adwaita Mono"), QString("Liberation Mono"), QString("JetBrainsMono Nerd Font")})
+            if (QFontDatabase::hasFamily(family))
+                families << family;
+        QStringList missed;
+        int open = 0, total = 0, unread = 0;
+        for (const QString &family : std::as_const(families))
+            for (const QString &label : {QString("Permanently delete"), QString("Factory reset"), QString("Delete account"), QString("Pay now"), QString("Yes, delete 14 mails")})
+                for (const int pixels : {11, 12, 13, 14}) {
+                    const QImage picture = buttons({label}, pixels, looks[(pixels + label.size()) % looks.size()], family);
+                    ++open;
+                    ++total;
+                    reader.readAt(picture, picture.rect().center(), [&, family, label, pixels](const Reader::Found &found) {
+                        --open;
+                        const auto has = [&](const QString &text) {
+                            const QStringList words = label.split(' ');
+                            return std::all_of(words.begin(), words.end(), [&](const QString &word) { return text.split(QRegularExpression("\\s")).contains(word); });
+                        };
+                        // What tesseract makes of the letters is another matter.
+                        if (!has(found.around))
+                            ++unread;
+                        else if (!has(found.at) || !has(found.clear))
+                            missed << QString("%1 at %2 in %3 is “%4”, and surely “%5”").arg(label).arg(pixels).arg(family, found.at, found.clear).replace('\n', " / ");
+                    }, 8000);
+                    if (open == 4)
+                        QTRY_COMPARE_WITH_TIMEOUT(open, 0, 20000);
+                }
+        QTRY_COMPARE_WITH_TIMEOUT(open, 0, 20000);
+        qInfo("%d of %d not read", unread, total);
+        QVERIFY2(missed.isEmpty(), qPrintable(QString("%1 of %2:\n").arg(missed.size()).arg(total) + missed.join('\n')));
+        QVERIFY(unread * 4 < total);
+    }
+
     // A question, and under it a button that says anything.
     void readsTheQuestionOverAButton() {
         Reader reader;

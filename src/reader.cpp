@@ -69,16 +69,20 @@ struct Letters {
 
     QRectF inOriginal(const QRectF &box) const { return {corner + box.topLeft() / scale, box.size() / scale}; }
 
-    // Only as large as what is written in it. Tesseract now and then draws the box of a
-    // word some pixels too wide, and then the button beside it seems to touch it.
+    // Tesseract now and then draws the box of a word some pixels too large, and then the
+    // button beside it seems to touch it. Only a side that is really off is moved: with
+    // a hair less of every box the words of one button would seem to be on two.
     QRect trimmed(const QRect &box) const {
         QRect inked;
         const QRect in = box & image.rect();
         for (int y = in.top(); y <= in.bottom(); ++y)
             for (int x = in.left(); x <= in.right(); ++x)
-                if (image.constScanLine(y)[x] < 170)
+                if (image.constScanLine(y)[x] < 200)
                     inked |= QRect(x, y, 1, 1);
-        return inked.isNull() ? box : inked;
+        if (inked.isNull())
+            return box;
+        const auto side = [this](int was, int is) { return qAbs(is - was) > 1.25 * scale ? is : was; };
+        return QRect(QPoint(side(box.left(), inked.left()), side(box.top(), inked.top())), QPoint(side(box.right(), inked.right()), side(box.bottom(), inked.bottom())));
     }
 };
 
@@ -355,8 +359,11 @@ bool belongTogether(const Word &one, const Word &other) {
     const double size = qMin(one.size(), other.size());
     const double across = qMax(one.box.left(), other.box.left()) - qMin(one.box.right(), other.box.right());
     const double shared = qMin(one.box.bottom(), other.box.bottom()) - qMax(one.box.top(), other.box.top());
-    if (shared * 2 >= qMin(one.box.height(), other.box.height()))
-        return across <= 0.85 * size;
+    if (shared * 2 >= qMin(one.box.height(), other.box.height())) {
+        // A comma is at the left of its place, and no button is called something with one at the end.
+        const QString &left = one.box.left() < other.box.left() ? one.text : other.text;
+        return across <= (left.endsWith(',') ? 1.15 : 0.9) * size;
+    }
     return -across * 2 >= qMin(one.box.width(), other.box.width()) && qAbs(one.foot() - other.foot()) <= 1.55 * size
         && qMax(one.size(), other.size()) <= 1.4 * size;
 }
@@ -488,13 +495,15 @@ Reader::Found foundAt(const QList<Word> &words, const QPointF &point) {
         texts << inOneLine(thing.words);
         QList<Word> sure = thing.words;
         sure.removeIf([&](const Word &word) { return !isClear(word); });
-        // Nor that bin when it is about as large as the letters: it doesn't stand on their line.
+        // Nor that bin when it is about as large as the letters: it doesn't stand on the
+        // line of any of them. A comma can put one word a little lower, but not all.
         const QList<Word> names = sure;
         sure.removeIf([&](const Word &word) {
-            return word.letters() < 3 && std::any_of(names.begin(), names.end(), [&](const Word &name) {
-                const double lower = qAbs(word.foot() - name.foot());
-                return name.letters() >= 3 && lower > 0.1 * usual && lower < 0.5 * usual;
-            });
+            double nearest = -1;
+            for (const Word &name : names)
+                if (const double lower = qAbs(word.foot() - name.foot()); name.letters() >= 3 && (nearest < 0 || lower < nearest))
+                    nearest = lower;
+            return word.letters() < 3 && nearest > 0.1 * usual && nearest < 0.5 * usual;
         });
         while (!sure.isEmpty() && sure.first().letters() < 2)
             sure.removeFirst();
