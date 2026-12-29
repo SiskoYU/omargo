@@ -73,6 +73,10 @@ public:
     };
 
     static Verdict judge(const Step &step, const Rules &rules);
+    // Whether something is made there that can be looked over: a drawing, a text, a table.
+    static bool isForMaking(const Window &window);
+    // The same, for an app to draw in.
+    static bool isForDrawing(const Window &window);
     // What the button says that agrees to it: "Sign in" to "Sign in?".
     static QString yesTo(const Verdict &question);
 

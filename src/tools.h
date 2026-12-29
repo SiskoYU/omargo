@@ -28,9 +28,14 @@ public:
     // positions in; everything it reads about them has to agree. Points says
     // whether it may press at a position at all, and roomy whether there is room
     // for the rest of what Omargo can do: filling in a whole form, and looking out
-    // for something. Apps is what the PC has, by name.
+    // for something. Apps is what the PC has, by name. Checks: after its answer it sees
+    // its work once more, see lookOver().
     static QString instructions(const QString &own, const QString &shortcuts = {}, const QString &cookies = {}, Units units = Units::Pixels,
-                                bool points = true, bool roomy = true, const QString &apps = {});
+                                bool points = true, bool roomy = true, const QString &apps = {}, bool checks = false);
+    // What it hears when it has answered and gets to see once more what it made. Closer:
+    // the picture is of that part alone. And its answer when there is nothing to do.
+    static QString lookOver(bool closer);
+    static QString isRight() { return QStringLiteral("[right]"); }
     static QJsonArray definitions(Units units = Units::Pixels, bool roomy = true);
 
     // The screen in words, to go with the picture: windows by a short number,

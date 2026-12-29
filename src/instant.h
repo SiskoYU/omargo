@@ -67,6 +67,15 @@ public:
         Filler, // "Okay", "thanks": nothing to do anything with.
     };
     static Word word(const QString &said);
+    // "Log that", which counts at any moment: it is about what just went wrong. Words:
+    // how they put it. Rest: what they want besides, as in "log that, and no".
+    struct Noted {
+        QString words = QString(), rest = QString();
+        bool isValid() const { return !words.isEmpty(); }
+    };
+    // Logging: the debug log is on, so what sounds like it counts as well. Busy: there is
+    // a question or a wait, when "log that call in the sheet" can't be a task of its own.
+    static Noted noted(const QString &said, bool logging, bool busy = false);
     // A yes to this question, and nothing more: "ga door", or "ja, verstuur maar"
     // when it asks whether to send. Saying what is to be done is one as well: "send it",
     // or what the button it is about is called, "nu inloggen". Any other word in it, and

@@ -18,6 +18,9 @@ class Settings : public QObject {
     Q_PROPERTY(QString confirm READ confirm WRITE setConfirm NOTIFY changed)
     // "calm", "balanced" or "fast": how quickly the pointer travels.
     Q_PROPERTY(QString speed READ speed WRITE setSpeed NOTIFY changed)
+    // Whether it looks once more at what it made, after the answer, and puts right what
+    // isn't. That takes one more question to the AI.
+    Q_PROPERTY(bool checks READ checks WRITE setChecks NOTIFY changed)
     Q_PROPERTY(QString instructions READ instructions WRITE setInstructions NOTIFY changed)
     // Window classes that are never captured, read or acted on.
     Q_PROPERTY(QStringList privateApps READ privateApps WRITE setPrivateApps NOTIFY changed)
@@ -76,6 +79,8 @@ public:
     void setConfirm(const QString &value) { set("confirm", value); }
     QString speed() const { return text("speed"); }
     void setSpeed(const QString &value) { set("speed", value); }
+    bool checks() const { return value("checks").toBool(); }
+    void setChecks(bool value) { set("checks", value); }
     QString instructions() const { return text("instructions"); }
     void setInstructions(const QString &value) { set("instructions", value); }
     QStringList privateApps() const;

@@ -227,6 +227,8 @@ public:
     Q_INVOKABLE void clearMarks();
     // Looks out for nothing any more.
     Q_INVOKABLE void stopAwaiting();
+    // The graphics card was full, and this is a new Omargo.
+    void saysItStartedAgain();
     // Forgets the conversation so far.
     Q_INVOKABLE void startOver();
     // Where the panel is, in the global layout: it is cut out of what the AI

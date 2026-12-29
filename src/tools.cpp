@@ -357,7 +357,19 @@ QString fillIn(const QString &lines, const Action &from, const Observation &seen
 
 } // namespace
 
-QString Tools::instructions(const QString &own, const QString &shortcuts, const QString &cookies, Units units, bool points, bool roomy, const QString &apps) {
+QString Tools::lookOver(bool closer) {
+    return QStringLiteral(
+        "(This is Omargo, not the user, who has your answer already and sees nothing of this. Look once more at what you made or changed for them, now that nobody waits for it. %1"
+        "Go over it part by part: is all of it there; is each thing in its place, and in the middle of what it stands on, in or belongs to; is it the right size and colour; are "
+        "the words right; is nothing double, cut off, left over or on top of something else? Compare the positions in the picture, for what is a little off looks fine at a "
+        "glance.\n"
+        "Is it right: answer with exactly %2 and call no tools. Is something off: put it right with `act`, all of it, and see in the new picture that it is right now. Then say in "
+        "one short sentence, in the user's language, what you put right. Only what you did for their last requests: begin nothing new, leave what they made themselves alone, "
+        "don't do what is theirs to do, and send, save or close nothing.)")
+        .arg(closer ? QStringLiteral("The picture is the part of the screen you worked in, from nearer by; `look` without a place shows all of it. ") : QString(), isRight());
+}
+
+QString Tools::instructions(const QString &own, const QString &shortcuts, const QString &cookies, Units units, bool points, bool roomy, const QString &apps, bool checks) {
     static const QHash<QString, QString> consent{
         {"", "the user hasn't said yet what to do with these. The first time one is in the way, stop and ask what they want from now on: always "
              "accept, always refuse, or be asked every time. Keep what they answer with `cookies`, and then go on with what you were doing."},
@@ -373,7 +385,7 @@ QString Tools::instructions(const QString &own, const QString &shortcuts, const 
         "- The user asks where something is, how something works, or what they are looking at: don't click. Use `mark` to point at it "
         "and answer in a sentence or two.\n"
         "- The user asks you to do something: do it with `act`, right away, without announcing it.\n"
-        "- A plain question: just answer.\n"
+        "- A plain question: just answer.\n%6"
         "- When it isn't clear which of two things they mean and a wrong guess would matter, ask one short question.\n"
         "\n"
         "Acting\n"
@@ -390,7 +402,7 @@ QString Tools::instructions(const QString &own, const QString &shortcuts, const 
         "name in the list below, and is done at once. Never open a terminal or type a command for something a step or a shortcut does.\n"
         "- What you open comes on the workspace the user is on, also when that is empty and the app is open somewhere else. Go to another workspace or monitor first only when "
         "they ask for it there.\n"
-        "- Check in the new picture that it worked. If the same thing fails twice, try another way; if that fails too, say so.\n"
+        "%7"
         "- Do what was asked and nothing beyond it. Never say something is done when you haven't seen that it is.\n"
         "- A website that asks about cookies: %1\n"
         "- The small coloured arrow on screen is your own pointer, not a part of any app.\n"
@@ -433,7 +445,22 @@ QString Tools::instructions(const QString &own, const QString &shortcuts, const 
             "\"[done] The first tab is open.\" Omargo doesn't read that out.\n"
             "- An answer with anything in it that they have to hear gets no [done], or they miss it: what they wanted to know, a question, that you didn't get what they said, "
             "something else than they asked, a doubt, a step you left out, what didn't work and why, what they have to do or know first. They only hear what you write after your "
-            "last call, so say it there."));
+            "last call, so say it there."),
+        !roomy ? QString() : QStringLiteral(
+            "- The user asks whether what you did is right (\"does that seem right to you?\"), or says that it isn't: look at it closely. What is off you put right at once "
+            "with `act`, and then you say what you changed. Don't only point at it or say what it should have been.\n"),
+        !roomy ? QStringLiteral("- Check in the new picture that it worked. If the same thing fails twice, try another way; if that fails too, say so.\n")
+               : (checks ? QStringLiteral(
+            "- See in the new picture that what they asked for is there, and put right before you answer only what is plainly wrong: something that is missing, in the wrong place, "
+            "double or cut off. Then answer at once, for the user is waiting for it. What is only a little off, such as a letter that isn't quite in the middle, you leave for after your "
+            "answer: Omargo then shows you your work once more, from nearer by, and there you put it right.\n")
+                         : QStringLiteral(
+            "- You are done when it is right, not when the steps are. Before you answer, look at the new picture for mistakes, as the one who asked for it would: is all of it "
+            "there, each thing in its place, in the middle of or in line with what it belongs to, the right size and colour, the words right, nothing double, cut off, left over "
+            "or on top of something else? What isn't, you put right first, with another `act`. A little off is off.\n"))
+                + QStringLiteral(
+            "- Don't give up soon. If the same thing fails twice, do it in another way, and then in one more: from a menu, with the keyboard, by typing the numbers for "
+            "place and size, or undone and made again. Only when that fails as well, say what is still not right.\n"));
     if (!shortcuts.isEmpty())
         told += "\n\nThe desktop's shortcuts, for `shortcut` (they work on the window in front)\n" + shortcuts;
     if (!apps.isEmpty())

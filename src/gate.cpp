@@ -261,11 +261,18 @@ bool isControl(const Element &element) {
     return element.isValid() && roleHas(element, {"button", "item", "link", "check", "radio", "slider", "toggle", "switch", "combo", "tab", "entry", "field"});
 }
 
+// The paper itself, or something on it. LibreOffice calls a whole page a field to type in,
+// and every line and circle that was drawn there as well. A web page can call anything that.
+bool isPaper(const Step &step) {
+    return !isBrowser(step.window) && (isDrawing(step.window) || isDocument(step.window)) && isEditable(step.element) && !step.element.password
+        && roleHas(step.element, {"text field", "text area"});
+}
+
 // What the AI alone says a step is about. It also has to say where in a drawing it is, and
 // calls that what it draws, so there it counts only for what can be pressed.
 Labels::Topic saidOf(const Step &step, Labels::Topic said) {
     static const QSet<int> elsewhere{Labels::Send, Labels::Publish, Labels::Pay, Labels::SignIn, Labels::Account, Labels::Access};
-    return elsewhere.contains(said) && isDrawing(step.window) && !isControl(step.element) && !Labels::saysButton(step.action.target) ? Labels::None : said;
+    return elsewhere.contains(said) && isDrawing(step.window) && (isPaper(step) || !isControl(step.element)) && !Labels::saysButton(step.action.target) ? Labels::None : said;
 }
 
 // Words is what it is called there, for as far as that makes a difference.
@@ -597,7 +604,7 @@ Verdict judgeDrag(const Step &step) {
     // is what is dragged, or a line that gets drawn: nothing is pressed by a drag.
     static const QRegularExpression moves("\\b(slid\\w+|swip\\w+|(on)?to|into|over|naar|in|op|schui\\w+|veeg\\w*|vegen|wisch\\w*|schieb\\w*|auf|nach|gliss\\w+|vers|desliz\\w+|scorr\\w+)\\b",
                                           QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
-    const bool counts = isControl(step.element) || (!isDrawing(step.window) && moves.match(target).hasMatch());
+    const bool counts = !isPaper(step) && (isControl(step.element) || (!isDrawing(step.window) && moves.match(target).hasMatch()));
     if (const Labels::Topic topic = Labels::topic(target); topic != Labels::None && counts)
         return askAbout(topic, target, described({}, target, step.window));
     if (const Labels::Topic topic = Labels::topic(writtenOn(step), Labels::Picture); topic != Labels::None && !isDrawing(step.window) && !isDocument(step.window))
@@ -1349,7 +1356,9 @@ Gate::Verdict Gate::judge(const Step &step, const Rules &rules) {
         verdict = go();
     // What it is called there, for what the flag of the AI leaves open.
     const QString head = headOf(step.action.target), words = Labels::signing(step.element.name) != Labels::NotSigning ? step.element.name : Labels::signing(step.at) != Labels::NotSigning ? step.at : head;
-    Labels::Topic topic = flagged(step.action.risk);
+    // A line in a drawing does nothing outside of it, whatever the AI thinks of its name.
+    const bool draws = step.action.type == Action::Drag && isDrawing(step.window) && (isPaper(step) || !step.element.isValid());
+    Labels::Topic topic = draws ? Labels::None : flagged(step.action.risk);
     if (topic == Labels::SignIn && Labels::signing(words) == Labels::NotSigning && (Labels::saysPassword(head) || Labels::saysPassword(step.element.name)))
         topic = Labels::Account;
     // What the AI says of a field counts for what goes in after it.
@@ -1534,6 +1543,10 @@ bool Gate::isNamed(const QString &said, const QString &place) {
     }
     return false;
 }
+
+bool Gate::isForMaking(const Window &window) { return isDrawing(window) || isDocument(window); }
+
+bool Gate::isForDrawing(const Window &window) { return isDrawing(window); }
 
 QString Gate::riskIn(const QString &label) { return kindOf(Labels::topic(label), label); }
 

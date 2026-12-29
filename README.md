@@ -96,6 +96,12 @@ With a ChatGPT plan you can turn on **fast mode**. Answers come sooner, and it u
 
 A Claude subscription isn't among them: Anthropic asks apps like this one to use an API key.
 
+## It looks over its own work
+
+When the AI drew, wrote or filled in something, Omargo gives you the answer first. Right after that it shows the AI the result once more, from nearer by, and what is off gets put right: a letter that isn't in the middle, a line that sticks out, a word that is there twice. You don't have to wait for it. Whatever you do or say next goes first, and when that is a new request, the AI takes along what it hadn't looked over yet. When something was changed, the answer says so in one more sentence.
+
+It presses nothing then that needs your yes. It costs one more question to the AI, and a few when there is something to put right. You turn it off in Settings, General, More settings, with **Look over its own work**. A model on your own PC doesn't do it, since it would keep the PC busy for too long, and neither does Omargo when it asks you before every step.
+
 ## Changing its settings by asking
 
 You don't have to open Settings for what you change often. These work at once and without any AI, in English and Dutch:
@@ -104,7 +110,7 @@ You don't have to open Settings for what you change often. These work at once an
 - "Switch to Sol", "use the Terra model", "schakel over naar 6.1 Sol": a model of the AI you use, by its name. Without a number you get the newest. When an app or a window has that name too, say "model" with it
 - "Fast mode on", "zet fast mode uit"
 - "Listen all the time", "only listen while I hold the key", "blijf luisteren"
-- "Debug log on", and "log that" to put a mark in it
+- "Debug log on", and "log that" to put a mark in it, at any moment: also while it works, waits or has a question for you
 
 In other words it works as well, except with a model on your own PC or server: "take a faster model", "why don't you talk?", "only look at the window in front from now on". Another model goes on with the same conversation; another AI begins a new one.
 
@@ -145,11 +151,13 @@ No such list is complete, and an AI makes mistakes. Keep an eye on it, and don't
 
 ## When something goes wrong
 
+When the graphics card has no memory left, because of a large local model for example, Omargo can't draw its windows with it. It then starts again by itself, draws without the card from there on, and tells you so.
+
 An AI, and a small one on your own PC most of all, can get stuck and send the same thing again and again. When nothing comes of that, Omargo stops it after a few times and says so. Say it in other words then, or in smaller parts.
 
 Turn on the **debug log** in Settings, Privacy, or with `omargo debug on`. It is off until you do. While it is on, the panel says so and the icon in the bar has a red dot.
 
-Omargo then writes down step by step what happens, with the time: what you asked, what it saw, what the AI wanted, what was done, and why something was refused or didn't work. When it does something wrong, say **"that's not right"** (or "dat klopt niet"), press that button in the panel, or run `omargo debug mark`. (When only the AI understands your voice, without Voxtype, use the button or the command.) That puts a mark in the log which points back at the last step and at your request, so it is easy to find:
+Omargo then writes down step by step what happens, with the time: what you asked, what it saw, what the AI wanted, what was done, and why something was refused or didn't work. When it does something wrong, say **"that's not right"** (or "dat klopt niet"), press that button in the panel, or run `omargo debug mark`. Say **"log that"** when it only has to go in the log: Omargo goes on with what it was doing, and a question it had for you stays open. (When only the AI understands your voice, without Voxtype, use the button or the command.) That puts a mark in the log which points back at the last step and at your request, so it is easy to find:
 
 ```
 ==== MARK 1 ==== You said that something was wrong here.

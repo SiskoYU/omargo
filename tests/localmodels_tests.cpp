@@ -3086,7 +3086,8 @@ private slots:
         server.onCard = [](int) { return 100; };
         server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : isTask(body) ? choose(body) : FakeOllama::text("Fine."); };
         OllamaProviders::address = server.address();
-        OllamaProviders::conversation = 1500;
+        // Longer than the search takes on a busy machine.
+        OllamaProviders::conversation = 5000;
         WholeDesk desk({});
         OllamaProviders::conversation = 5 * 60 * 1000;
         QTRY_VERIFY(desk.ready());
@@ -3109,7 +3110,7 @@ private slots:
         QVERIFY(engine && desk.providers.engine() == engine);
         // It was made for one that may not press at a place, and stays that way.
         QVERIFY(!engine->manner().points);
-        QTest::qWait(1600);
+        QTest::qWait(5100);
         ask("What is this?");
         QCOMPARE(server.chats.constLast()["options"]["num_ctx"].toInt(), 32768);
         QVERIFY(desk.providers.engine()->manner().points);

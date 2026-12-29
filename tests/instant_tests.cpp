@@ -1114,6 +1114,46 @@ private slots:
                  "is voice mode on?", "is debugging going on, in Omargo?", "turn debugging on", "what is fast mode", "open Terra", "praat", "talk", "talk back to the customer", "turn on voice mode and open the mail", "log that call in the sheet",
                  "write that down", "open the log", "neem maar een sneller model", "Which model are you?", "stop", "praat met Anna", "zet dat in het document"});
     }
+    // Words: whether it is a mark. Rest: what else is to be done with it.
+    void hearsThatSomethingHasToBeLogged_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<bool>("busy");
+        QTest::addColumn<bool>("marks");
+        QTest::addColumn<QString>("rest");
+        const auto row = [](const char *said, bool marks, const char *rest = "", bool busy = false) { QTest::newRow(qPrintable(QString(said) + (busy ? " (busy)" : ""))) << said << busy << marks << rest; };
+        for (const char *said : {"log that", "Log that.", "Can you log that?", "Lock that.", "Blog that", "log dat even", "Omargo, log that please", "Log that, that went wrong", "Log that it asks me again.",
+                                 "log that you did nothing with it", "Log that: something is wrong with the E", "Log dat hij weer om toestemming vraagt", "Log that it went wrong in the sheet", "put that in the log"})
+            row(said, true);
+        row("Log that, and no.", true, "no.");
+        row("log that and fix it", true, "fix it");
+        row("Log that. Open Firefox", true, "Open Firefox");
+        row("Stop. Log that.", true, "Stop.");
+        row("No, log that.", true, "No,");
+        // A task of its own, unless there is something else first.
+        for (const char *said : {"log that call in the sheet", "Log that the meeting was moved in my notes", "log it in the sheet", "log this in the document"}) {
+            row(said, false);
+            row(said, true, "", true);
+        }
+        // With a mark of its own, or about something else.
+        for (const char *said : {"That's not right, log that", "log in", "log out", "lock it", "lock this", "look at that", "unlock that", "I told them to log that", "the log that he kept", "catalog that", "yes", "no", ""}) {
+            row(said, false);
+            row(said, false, "", true);
+        }
+    }
+    void hearsThatSomethingHasToBeLogged() {
+        QFETCH(QString, said);
+        QFETCH(bool, busy);
+        QFETCH(bool, marks);
+        QFETCH(QString, rest);
+        const Instant::Noted noted = Instant::noted(said, true, busy);
+        QCOMPARE(noted.isValid(), marks);
+        QCOMPARE(noted.rest, rest);
+        if (marks)
+            QCOMPARE(noted.words, said.simplified());
+        // Without a log only what can mean nothing else.
+        if (Instant::noted(said, false, busy).isValid())
+            QVERIFY(marks && rest.isEmpty() && !said.contains("lock", Qt::CaseInsensitive));
+    }
     void changesItsOwnSettings() {
         QFETCH(QString, said);
         QFETCH(QString, what);

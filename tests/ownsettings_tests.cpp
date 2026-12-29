@@ -266,13 +266,17 @@ private slots:
                 for (const bool points : {true, false})
                     all.addData(Tools::instructions("Mine.", "Close window", "refuse", units, points, roomy, "Firefox").toUtf8());
             }
+        for (const bool yes : {true, false}) {
+            all.addData(Tools::instructions({}, {}, {}, Units::Pixels, true, true, {}, yes).toUtf8());
+            all.addData(Tools::lookOver(yes).toUtf8());
+        }
         all.addData(Compact::instructions().toUtf8());
         all.addData(QJsonDocument(Compact::definitions()).toJson());
         PlanDesk desk;
         const OwnSettings own = of(desk);
         all.addData(own.described().toUtf8());
         all.addData(OwnSettings::names().join(' ').toUtf8());
-        QCOMPARE(QString::fromLatin1(all.result().toHex()), QString("625eae1c934a3220d88faaf9f5c70eb14a36f59f059f65275ce6ad53458a0d50"));
+        QCOMPARE(QString::fromLatin1(all.result().toHex()), QString("390cbe89cebb10c0eb77346b28e76be0fc99de2a50854c9778406fe01be77083"));
     }
 };
 

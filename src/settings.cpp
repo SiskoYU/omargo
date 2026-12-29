@@ -23,6 +23,7 @@ const QJsonObject &defaults() {
         {"view", "screen"},
         {"confirm", "risky"},
         {"speed", "balanced"},
+        {"checks", true},
         {"instructions", ""},
         // Password managers and key tools. Whatever is in them is nobody's
         // business, least of all a model's.

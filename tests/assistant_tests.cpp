@@ -4176,6 +4176,30 @@ private slots:
         }
     }
 
+    // Such an app nudges with the arrows, and with Alt by less. In a browser it goes back.
+    void nudgesInADrawing_data() {
+        QTest::addColumn<QByteArray>("app");
+        QTest::addColumn<bool>("goes");
+        QTest::newRow("a drawing") << QByteArray("libreoffice-draw") << true;
+        QTest::newRow("a page") << QByteArray("browser") << false;
+        QTest::newRow("a letter") << QByteArray("libreoffice-writer") << false;
+    }
+    void nudgesInADrawing() {
+        QFETCH(QByteArray, app);
+        QFETCH(bool, goes);
+        Desk desk;
+        for (const char *what : {"j/clients", "j/activewindow"})
+            if (desk.desktop.answers.contains(what))
+                desk.desktop.answers[what].replace("\"class\":\"browser\"", "\"class\":\"" + app + "\"");
+        desk.eyes.elements = {Desk::field("Page")};
+        desk.eyes.holder = Element();
+        ASKED(desk, "move it a little to the left");
+        desk.ai.act(R"([{"do":"key","keys":"Escape"},{"do":"key","keys":"Alt+Left"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok == goes, qPrintable(desk.ai.answers[0].text));
+        QCOMPARE(desk.log.contains("key alt+Left"), goes);
+    }
+
     void theScreenIsRecorded() {
         Desk desk;
         desk.records();
@@ -7727,6 +7751,239 @@ private slots:
         QCOMPARE(desk.assistant.answer(), QString("Stopped.\n\nGPT-6.2 Sol from now on"));
     }
 
+    // — Looking it over after the answer —
+
+    // A drawing with one line in it, and the answer to that.
+    static void draws(PlanDesk &desk, const QString &answer = "[done] The E is there. What is your next letter?") {
+        for (const char *what : {"j/clients", "j/activewindow"})
+            if (desk.desktop.answers.contains(what))
+                desk.desktop.answers[what].replace("\"class\":\"browser\"", "\"class\":\"libreoffice-draw\"");
+        desk.assistant.ask("draw the letter E on the fifth line");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(R"([{"do":"drag","x":600,"y":60,"to_x":640,"to_y":80}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY(desk.ai.answers[0].ok);
+        emit desk.ai.turnFinished(answer);
+        QCOMPARE(desk.assistant.state(), QString("done"));
+    }
+    void looksItOverAfterTheAnswer() {
+        PlanDesk desk;
+        desk.debugLog.set(true);
+        desk.listens();
+        draws(desk);
+        const QString answer = desk.assistant.answer();
+        QVERIFY(!desk.assistant.busy());
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY(desk.ai.sent[1].startsWith(Tools::lookOver(true)) && desk.ai.sent[1].contains("[right]"));
+        // From nearer by: that part and what is around it, and not the whole monitor.
+        const QRect part = desk.eyes.requests.last().area;
+        QVERIFY(part.isValid() && part.width() >= 600 && part.width() * part.height() < 1920 * 1080 * 0.6);
+        // Nothing shows of it.
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(!desk.assistant.busy() && desk.assistant.answer() == answer);
+        // To look closer is no reason to show anything either.
+        desk.ai.call("look", {{"x", 10}, {"y", 10}, {"width", 300}, {"height", 200}}, "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY(desk.ai.answers[1].ok && desk.ai.answers[1].pictures == 1 && !desk.assistant.busy());
+        // And nothing else can be done then.
+        desk.ai.call("omargo", {{"setting", "asks_first"}, {"value", "risky_steps"}}, "3");
+        QTRY_COMPARE(desk.ai.answers.size(), 3);
+        QVERIFY(!desk.ai.answers[2].ok && !desk.assistant.busy());
+        emit desk.ai.turnFinished("[right]");
+        QTest::qWait(400);
+        QCOMPARE(desk.assistant.answer(), answer);
+        QCOMPARE(desk.ai.sent.size(), 2);
+        QVERIFY(desk.logged().contains("has the AI look over what it made") && desk.logged().contains("looked over what it made, after"));
+        // Whoever goes on has a conversation like any other.
+        desk.assistant.ask("what is this?");
+        QTRY_COMPARE(desk.ai.sent.size(), 3);
+        QVERIFY(!desk.ai.sent[2].contains("hadn't looked over"));
+        QCOMPARE(desk.ai.interrupted, 0);
+        emit desk.ai.turnFinished("A drawing.");
+        QTest::qWait(400);
+        QCOMPARE(desk.ai.sent.size(), 3);
+    }
+    void putsRightWhatIsOff() {
+        PlanDesk desk;
+        desk.speaks();
+        desk.listens();
+        draws(desk);
+        const QString request = desk.assistant.request();
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        const qsizetype known = desk.log.count("left down");
+        desk.ai.act(R"([{"do":"drag","x":600,"y":60,"to_x":610,"to_y":60}])", "2");
+        QTRY_VERIFY(desk.assistant.busy());
+        // The answer they have stays there, also when the AI thinks aloud.
+        QCOMPARE(desk.assistant.answer(), QString("The E is there. What is your next letter?"));
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY(desk.ai.answers[1].ok);
+        QCOMPARE(desk.log.count("left down"), known + 1);
+        // And what it sees then is that same part.
+        QVERIFY(desk.eyes.requests.last().area.isValid());
+        emit desk.ai.textDelta("Let me see");
+        QCOMPARE(desk.assistant.answer(), QString("The E is there. What is your next letter?"));
+        emit desk.ai.turnFinished("[done] I moved the E to the middle of its line.");
+        QCOMPARE(desk.assistant.answer(), QString("The E is there. What is your next letter?\n\nI moved the E to the middle of its line."));
+        QCOMPARE(desk.assistant.request(), request);
+        QVERIFY(!desk.assistant.busy());
+        // Once is enough.
+        QTest::qWait(400);
+        QCOMPARE(desk.ai.sent.size(), 2);
+        QVERIFY(!desk.spoken().contains("moved"));
+    }
+    void whatTheUserWantsGoesFirst_data() {
+        QTest::addColumn<QString>("when");
+        QTest::addColumn<QString>("what");
+        for (const char *when : {"watching", "asking", "mending"})
+            for (const char *what : {"asks", "says", "yes", "clicks", "types", "escape", "stops", "waits", "volume", "chatter"})
+                QTest::addRow("%s-%s", when, what) << when << what;
+    }
+    void whatTheUserWantsGoesFirst() {
+        QFETCH(QString, when);
+        QFETCH(QString, what);
+        PlanDesk desk;
+        desk.listens();
+        desk.says("Omargo, what is this?");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        emit desk.ai.turnFinished("A drawing.");
+        desk.ai.sent.clear();
+        draws(desk, "[done] The E is there. Shall we go on?");
+        const QString answer = desk.assistant.answer();
+        if (when != "watching")
+            QTRY_COMPARE(desk.ai.sent.size(), 2);
+        if (when == "mending") {
+            desk.ai.act(R"([{"do":"wait","amount":9000},{"do":"wait","amount":10}])", "2");
+            QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+        }
+        const qsizetype sent = desk.ai.sent.size();
+        const int interrupted = desk.ai.interrupted;
+        if (what == "asks")
+            desk.assistant.ask("now the letter A");
+        else if (what == "clicks")
+            desk.user("mouse");
+        else if (what == "types")
+            desk.user("key");
+        else if (what == "escape")
+            desk.user("escape");
+        else if (what == "stops")
+            desk.assistant.stop();
+        else
+            desk.says(what == "says" ? "Now the letter A." : what == "yes" ? "Yes." : what == "waits" ? "Wait." : what == "volume" ? "Volume up." : "and then I told her that");
+        if (what == "asks" || what == "says" || what == "yes") {
+            QTRY_VERIFY(desk.ai.sent.last().contains("hadn't looked over yet"));
+            QVERIFY(desk.ai.steered.isEmpty());
+            QCOMPARE(desk.assistant.state(), QString("thinking"));
+            emit desk.ai.turnFinished("There it is.");
+            QCOMPARE(desk.assistant.answer(), QString("There it is."));
+            return;
+        }
+        if (what == "chatter") {
+            QTRY_VERIFY(desk.ai.sent.last().contains("told her that"));
+            const qsizetype now = desk.ai.sent.size();
+            emit desk.ai.turnFinished("[not for me]");
+            QCOMPARE(desk.assistant.answer(), answer);
+            // Nothing came of that, so it still has a look.
+            QTRY_COMPARE(desk.ai.sent.size(), now + 1);
+            QVERIFY(desk.ai.sent.last().startsWith(Tools::lookOver(true)));
+            return;
+        }
+        if (what == "volume") {
+            QTRY_VERIFY(!desk.log.filter("XF86AudioRaiseVolume").isEmpty());
+            QTRY_VERIFY(desk.ai.sent.last().startsWith(Tools::lookOver(true)) && !desk.assistant.busy());
+            return;
+        }
+        // It lets go of it, and the answer stays.
+        if (what == "waits" && when != "mending")
+            return;
+        QTRY_VERIFY(!desk.assistant.busy());
+        if (when != "watching")
+            QTRY_VERIFY(desk.ai.interrupted > interrupted);
+        QCOMPARE(desk.assistant.answer(), answer);
+        QTest::qWait(400);
+        QCOMPARE(desk.ai.sent.size(), sent);
+        // What the AI still sends for it does nothing.
+        desk.ai.act(R"([{"do":"click","x":600,"y":60}])", "9");
+        QTest::qWait(100);
+        QVERIFY(!desk.assistant.busy());
+    }
+    // Nobody waits for that, so nobody has to answer a question about it either.
+    void asksNothingWhileItLooksOver() {
+        PlanDesk desk;
+        draws(desk);
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        desk.eyes.elements = {Desk::button("Send")};
+        const qsizetype known = desk.log.count("left down");
+        desk.ai.act(R"([{"do":"close_window","window":"w1"}])", "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY(!desk.ai.answers[1].ok && desk.ai.answers[1].text.contains("takes a yes"));
+        QCOMPARE(desk.log.count("left down"), known);
+        // Nor does what goes wrong with it become their problem.
+        const QString answer = desk.assistant.answer();
+        emit desk.ai.failed(Engine::Problem::Unreachable, "The server is gone.");
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.assistant.problem().isEmpty());
+        QCOMPARE(desk.assistant.answer(), answer);
+    }
+    void doesntGoOnForEverWithIt() {
+        PlanDesk desk;
+        draws(desk);
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        for (int i = 2; i < 40 && desk.ai.interrupted == 0; ++i) {
+            desk.ai.act(QByteArray(R"([{"do":"drag","x":600,"y":60,"to_x":)") + QByteArray::number(600 + i) + R"(,"to_y":70}])", QByteArray::number(i));
+            QTRY_VERIFY(desk.ai.answers.size() == i || desk.ai.interrupted > 0);
+        }
+        QCOMPARE(desk.ai.interrupted, 1);
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.assistant.answer().startsWith("The E is there.") && desk.assistant.problem().isEmpty());
+    }
+    void hasNothingToLookOver_data() {
+        QTest::addColumn<QString>("why");
+        for (const char *why : {"off", "every-step", "another-window", "typing", "one-word", "it-failed", "on-this-pc"})
+            QTest::newRow(why) << why;
+    }
+    void hasNothingToLookOver() {
+        QFETCH(QString, why);
+        PlanDesk desk;
+        if (why == "on-this-pc") {
+            desk.settings.setConsented("ollama", true);
+            desk.providers.choose("ollama");
+            QCOMPARE(desk.providers.current().value("kind").toString(), QString("local"));
+        }
+        if (why == "off")
+            desk.settings.setChecks(false);
+        if (why == "one-word") {
+            desk.eyes.elements = {Desk::field("Search")};
+            ASKED(desk, "look for boats");
+            desk.ai.act(R"([{"do":"type","text":"boats"},{"do":"key","keys":"Enter"}])");
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+            emit desk.ai.turnFinished("[done] These are boats.");
+        } else if (why == "every-step") {
+            desk.settings.setConfirm("always");
+            desk.assistant.ask("draw a line");
+            QTRY_COMPARE(desk.ai.sent.size(), 1);
+            desk.ai.act(R"([{"do":"drag","x":600,"y":60,"to_x":640,"to_y":80},{"do":"drag","x":600,"y":60,"to_x":640,"to_y":90}])");
+            for (int i = 0; i < 2; ++i) {
+                QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+                desk.assistant.confirm(true);
+                QTRY_VERIFY(desk.assistant.state() != "confirming" || i == 0);
+            }
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+            emit desk.ai.turnFinished("[done] There it is.");
+        } else {
+            draws(desk);
+        }
+        if (why == "typing")
+            desk.assistant.setProperty("draft", true);
+        else if (why == "another-window")
+            desk.desktop.answers["j/clients"].replace("0x2", "0x9");
+        else if (why == "it-failed")
+            desk.eyes.fails = "The screen can't be seen.";
+        QTest::qWait(500);
+        QCOMPARE(desk.ai.sent.size(), 1);
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QVERIFY(desk.assistant.problem().isEmpty());
+    }
+
     void logsThatWhenAsked() {
         PlanDesk desk;
         desk.assistant.ask("log that");
@@ -7751,6 +8008,97 @@ private slots:
         QVERIFY(desk.ai.answers[0].ok);
         QCOMPARE(desk.debugLog.marked(), 3);
         QVERIFY(desk.logged().section("==== MARK 3 ====", 1).contains("maak daar een aantekening van voor de bouwer"));
+    }
+
+    // Whatever Omargo is at, and whatever there is to choose from at that moment.
+    void logsThatAtAnyMoment_data() {
+        QTest::addColumn<QString>("busy");
+        QTest::addColumn<QString>("moment");
+        QTest::newRow("question") << "question" << "had a question open at that mark: “Send this?”, before step 1 of 2 in browser — Click “Send”";
+        QTest::newRow("paused") << "paused" << "was waiting at that mark: they had the mouse or the keyboard";
+        QTest::newRow("step") << "step" << "was busy at that mark with step 1 of 2: Wait";
+        QTest::newRow("thinking") << "thinking" << "was waiting for the AI at that mark, for ";
+        QTest::newRow("draft") << "draft" << "was doing nothing at that mark";
+        QTest::newRow("playing") << "playing" << "was doing nothing at that mark";
+        QTest::newRow("name") << "name" << "was doing nothing at that mark";
+        QTest::newRow("nothing") << "nothing" << "was doing nothing at that mark";
+    }
+    void logsThatAtAnyMoment() {
+        QFETCH(QString, busy);
+        QFETCH(QString, moment);
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Send")};
+        desk.debugLog.set(true);
+        desk.listens();
+        if (busy == "name") {
+            for (int i = 1; i <= 8; ++i) {
+                desk.says("and then I told her that");
+                QTRY_COMPARE(desk.ai.sent.size(), i);
+                emit desk.ai.turnFinished("[not for me]");
+            }
+            QVERIFY(desk.assistant.nameFirst());
+            desk.assistant.hide();
+        } else if (busy == "question" || busy == "paused" || busy == "step" || busy == "thinking") {
+            ASKED(desk, "answer that mail");
+        }
+        if (busy == "question") {
+            desk.ai.act(R"([{"do":"click","element":1},{"do":"wait","amount":50}])");
+            QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        } else if (busy == "paused" || busy == "step") {
+            desk.ai.act(R"([{"do":"wait","amount":9000},{"do":"wait","amount":9000}])");
+            QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+        }
+        if (busy == "paused") {
+            desk.user("mouse");
+            QTRY_COMPARE(desk.assistant.state(), QString("paused"));
+        } else if (busy == "draft") {
+            desk.assistant.show();
+            desk.assistant.setProperty("draft", true);
+        }
+        const QString before = desk.assistant.state();
+        const qsizetype sent = desk.ai.sent.size();
+        if (busy == "playing")
+            desk.microphone.others = true;
+        int marked = 0;
+        for (const char *said : {"Log that.", "Log that it does this again.", "Lock that."}) {
+            desk.says(said);
+            ++marked;
+            QTRY_COMPARE(desk.debugLog.marked(), marked);
+        }
+        const QString log = desk.logged().section("==== MARK 1 ====", 1);
+        QVERIFY2(log.contains("Log that.") && log.contains("Log that it does this again."), qPrintable(log));
+        QCOMPARE(log.count(moment), 3);
+        // Nothing is decided by it, and nothing else begins.
+        QCOMPARE(desk.ai.sent.size(), sent);
+        QVERIFY(desk.ai.steered.isEmpty() && desk.ai.answers.isEmpty() && !desk.pressed());
+        if (busy == "question") {
+            QCOMPARE(desk.assistant.state(), QString("confirming"));
+            QCOMPARE(desk.assistant.confirmation().value("note").toString(), QString("Marked in the debug log"));
+            QVERIFY(desk.assistant.confirmation().value("seconds").toInt() >= 44);
+            QTest::qWait(3700);
+            // An answer that comes with it is still an answer.
+            desk.says("Log that, and no.");
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+            QVERIFY(!desk.ai.answers[0].ok && !desk.pressed());
+            QCOMPARE(desk.debugLog.marked(), 4);
+        } else if (busy == "nothing" || busy == "playing" || busy == "name") {
+            QCOMPARE(desk.assistant.answer(), QString("Marked in the debug log"));
+            QCOMPARE(desk.assistant.nameFirst(), busy == "name");
+        } else {
+            QCOMPARE(desk.assistant.state(), before);
+        }
+        if (busy == "draft")
+            QVERIFY(desk.assistant.wantsKeyboard() && desk.assistant.property("draft").toBool());
+    }
+    // It says what made it ask, for a question that makes no sense.
+    void logsWhyItAsks() {
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Send")};
+        desk.debugLog.set(true);
+        ASKED(desk, "answer that mail");
+        desk.ai.act(R"([{"do":"click","element":1,"risk":"send"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QVERIFY2(desk.logged().contains("(the app calls what is there a button, the AI flagged it as send)"), qPrintable(desk.logged()));
     }
 
     void theAiKnowsAndChangesOmargosSettings() {

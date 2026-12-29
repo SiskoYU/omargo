@@ -284,8 +284,8 @@ SettingsPage {
         id: seeing
         sign: "window"
         title: qsTr("What it sees")
-        about: settings.view === "window" ? qsTr("Omargo looks only while it works on a request. The AI still gets the titles of your other open windows.")
-                                          : qsTr("Omargo looks only while it works on a request. The AI also gets the titles of your open windows.")
+        about: settings.view === "window" ? qsTr("Omargo looks only while it works on a request or checks the result. The AI still gets the titles of your other open windows.")
+                                          : qsTr("Omargo looks only while it works on a request or checks the result. The AI also gets the titles of your open windows.")
         visible: page.more
         end: Choice {
             objectName: "view"
@@ -326,6 +326,18 @@ SettingsPage {
             options: [{ value: "refuse", text: qsTr("Refuse") }, { value: "accept", text: qsTr("Accept") }, { value: "ask", text: qsTr("Ask me") }]
             value: settings.cookies
             onPicked: value => settings.cookies = value
+        }
+    }
+    SettingRow {
+        sign: "check"
+        title: qsTr("Look over its own work")
+        about: qsTr("After a drawing, a text or a form Omargo checks the result and puts right what is off, while you already have your answer. It takes an extra question or more to the AI. Not with a model on this PC.")
+        visible: page.more
+        end: OnOff {
+            objectName: "checks"
+            text: qsTr("Look over its own work")
+            checked: settings.checks
+            onToggled: settings.checks = checked
         }
     }
     SettingRow {
@@ -400,7 +412,7 @@ SettingsPage {
     }
     SettingRow {
         // Beside the one before it when that would be alone on its line.
-        whole: !page.wide || (voice.available + barIcon.available + browsers.available) % 2 === 0
+        whole: !page.wide || (voice.available + barIcon.available + browsers.available) % 2 === 1
         sign: "pen"
         title: qsTr("Your instructions")
         about: qsTr("What the AI gets with every request from now on, such as which browser you use or how you like your answers.")

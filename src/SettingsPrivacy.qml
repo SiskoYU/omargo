@@ -62,8 +62,8 @@ SettingsPage {
         sign: "window"
         title: qsTr("What it sees")
         about: settings.view === "window"
-               ? qsTr("Omargo looks only while it works on a request. The AI still gets the titles of your other open windows.")
-               : qsTr("Omargo looks only while it works on a request. The AI also gets the titles of your open windows.")
+               ? qsTr("Omargo looks only while it works on a request or checks the result. The AI still gets the titles of your other open windows.")
+               : qsTr("Omargo looks only while it works on a request or checks the result. The AI also gets the titles of your open windows.")
         end: Choice {
             objectName: "view"
             Layout.fillWidth: true

@@ -2015,6 +2015,9 @@ private slots:
         QVERIFY(ui.settings.speaks());
         QMetaObject::invokeMethod(ui.inSettings("speaks"), "click");
         QVERIFY(!ui.settings.speaks());
+        QVERIFY(ui.settings.checks());
+        QMetaObject::invokeMethod(ui.inSettings("checks"), "click");
+        QVERIFY(!ui.settings.checks());
         QMetaObject::invokeMethod(ui.inSettings("barIcon"), "click");
         QVERIFY(ui.fakes.barIcon.shown);
         QMetaObject::invokeMethod(ui.inSettings("browsers"), "click");
@@ -4089,7 +4092,7 @@ private slots:
         QQuickWindow *window = ui.settingsWindow();
         window->setProperty("section", 1);
         QTRY_VERIFY(ui.inSettings("moreSettings"));
-        const QStringList lesser{"view", "confirm", "cookies", "speed", "speechLanguage", "browsers", "startAtLogin", "keepLog", "instructions"};
+        const QStringList lesser{"view", "confirm", "cookies", "checks", "speed", "speechLanguage", "browsers", "startAtLogin", "keepLog", "instructions"};
         const auto there = [&] { return std::count_if(lesser.begin(), lesser.end(), [&](const QString &name) { return ui.inSettings(name)->isVisible(); }); };
         const auto resize = [&](int width, int height) {
             window->resize(width, height);
@@ -4224,7 +4227,7 @@ private slots:
         // Everything there is to set, at every size.
         for (const char *name : {"noticeButton", "tryTyping", "choice-compact", "choice-bar", "choice-off", "barDetails", "showsLevels", "showsModel", "showsNext", "showsRequest",
                                  "barIcon", "previewSidebar", "sidebar", "shortcutKeys", "changeShortcut", "choice-held", "speaks", "voice", "choice-screen", "choice-window",
-                                 "choice-risky", "choice-always", "choice-refuse", "choice-accept", "choice-ask", "choice-calm", "choice-balanced", "choice-fast",
+                                 "choice-risky", "choice-always", "choice-refuse", "choice-accept", "choice-ask", "checks", "choice-calm", "choice-balanced", "choice-fast",
                                  "speechLanguage", "browsers", "startAtLogin", "keepLog", "instructions"}) {
             QQuickItem *one = ui.inSettings(name);
             QVERIFY2(one && one->isVisible() && one->width() > 20, name);
@@ -4290,12 +4293,12 @@ private slots:
         QTest::qWait(250);
         QVERIFY(!ui.inSettings("talking")->isVisible() && !ui.inSettings("speaks")->isVisible() && !ui.inSettings("speechLanguage")->isVisible());
         QVERIFY(aboutOf(ui.inSettings("changeShortcut")).startsWith("Opens Omargo from anywhere"));
-        QVERIFY(beside("startAtLogin", "keepLog"));
-        QCOMPARE(row("instructions")->width(), ui.inSettings("presentation")->width());
+        QVERIFY(beside("keepLog", "instructions"));
         picture(window, "general-less");
         ui.fakes.voice.available = true;
         emit ui.fakes.voice.availableChanged();
-        QTRY_VERIFY(beside("keepLog", "instructions"));
+        QTRY_VERIFY(beside("startAtLogin", "keepLog"));
+        QCOMPARE(row("instructions")->width(), ui.inSettings("presentation")->width());
         QVERIFY(beside("barIcon", "sidebar") && beside("changeShortcut", "talking") && beside("confirm", "cookies"));
         ui.fakes.speaker.available = false;
         emit ui.fakes.speaker.availableChanged();

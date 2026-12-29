@@ -139,6 +139,7 @@ const Window slack = window("Slack", "general");
 const Window gmail = window("chromium", "Inbox (3) - Gmail - Chromium");
 const Window pinta = window("com.github.PintaProject.Pinta", "Unsaved Image 1 - Pinta");
 const Window draw = window("libreoffice-draw", "Untitled 1 — LibreOffice Draw");
+const Window impress = window("libreoffice-impress", "Untitled 1 — LibreOffice Impress");
 const Window calc = window("libreoffice-calc", "Untitled 1 — LibreOffice Calc");
 const Window base = window("libreoffice-base", "Clients.odb — LibreOffice Base");
 const Window sheet = window("chromium", "Budget 2027 - Google Sheets - Chromium");
@@ -574,6 +575,16 @@ private slots:
         row("drawing a post in LibreOffice", Case(Action::Drag, draw).says("post"), "go", "unknown");
         row("drawing a post on a web page", Case(Action::Drag, firefox).says("post"), "go", "unknown");
         row("drawing a post on a named canvas", Case(Action::Drag, pinta).on("panel", "Canvas").says("post"), "go", "step");
+        // As LibreOffice tells it: the page is a field to type in, and so is a line on it.
+        row("drawing a post on the page of LibreOffice", Case(Action::Drag, draw).on("text field", "PageShape: Page 1").says("Post"), "go", "step");
+        row("drawing a post from a line that is there", Case(Action::Drag, draw).on("text field", "Line").says("Post"), "go", "step");
+        row("a post that the AI worries about", Case(Action::Drag, draw).on("text field", "PageShape: Page 1").says("Post").flag("publish"), "go", "step");
+        row("a post in a drawing without a name", Case(Action::Drag, pinta).says("Post").flag("publish"), "go", "unknown");
+        row("drawing a post on a slide", Case(Action::Drag, impress).on("text field", "PageShape: Slide 1").says("Post to the beam"), "go", "step");
+        row("a gate and its key", Case(Action::Drag, draw).on("text field", "PageShape: Page 1").says("Log in the fire"), "go", "step");
+        row("clicking on the post", click(draw).on("text field", "Line").says("Post"), "go", "step");
+        row("a field of a web page", Case(Action::Drag, firefox).on("text field", "Slide").says("Slide to pay"), "ask", "pay");
+        row("a slider of a drawing program", Case(Action::Drag, draw).on("slider", "Order").says("Pay now"), "ask", "pay");
         row("drawing a trash can", Case(Action::Drag, pinta).says("trash can"), "go", "unknown");
         row("clicking where the post ends", click(pinta).says("post"), "go", "unknown");
         row("clicking on what is to be sent", click(pinta).says("send"), "go", "unknown");

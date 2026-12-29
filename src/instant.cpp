@@ -824,6 +824,45 @@ QString Instant::signInPlace(const QString &said) {
     return places.join(' ');
 }
 
+Instant::Noted Instant::noted(const QString &said, bool logging, bool busy) {
+    const QString whole = said.simplified();
+    // That has its mark already, and is for the AI as well.
+    if (!DebugLog::complaint(whole).isEmpty())
+        return {};
+    if (isForTheLog(whole))
+        return {whole};
+    if (!logging)
+        return {};
+    constexpr auto options = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption | QRegularExpression::DotMatchesEverythingOption;
+    // What a speech model makes of "log" now and then.
+    static const QRegularExpression form("^(?<before>.{0,40}?)\\b(?:log ?(?:that|this|it|dat|dit|het)|(?:lock|look|logged|blog) ?(?:that|dat))\\b(?: in(?:to)? (?:the |your |de |het |je )?(?:debug ?)?log(?:boek)?\\b)?(?<after>.*)$", options),
+        greeting("^(?:(?:omargo|hey|hé|hee|oh|ok|okay|oké|please|and|en|but|maar|now|nu|can you|could you|kun je|kan je|wil je|i want you to)\\b\\W*)*$", options),
+        polite("^\\W*(?:(?:please|now|for me|thanks|thank you|omargo|even|maar|alsjeblieft|graag|nu|voor me)\\b\\W*)*$", options),
+        goesOn("^\\s*(?:[.,;:!?…–—-]+\\s*)?(?:(?:and then|and|then|but|en dan|en|dan|maar)\\b\\W*)?", options),
+        tells("^(?:because |omdat |want )?(?:it|you|omargo|something|that|this|there|hij|je|het|dat|dit|er|iets)(?:'s|’s)?\\b", options),
+        elsewhere("\\b(?:in|into|on|to|op|naar) (?:the|my|this|that|a|de|het|mijn|deze|dit|een) (?!log\\b|debug)[\\w-]+\\W*$", options),
+        mistaken("\\b(?:wrong|mistakes?|errors?|again|fail(?:s|ed)?|not|\\w+n['’]t|mis|fout|verkeerd|niet|weer)\\b", options);
+    const auto match = form.match(whole);
+    if (!match.hasMatch())
+        return {};
+    const QString before = match.captured("before").trimmed(), after = match.captured("after");
+    const bool first = greeting.match(before).hasMatch();
+    // "Stop. Log that.", or "no, log that" at a question: that counts too.
+    if (!first && word(before) == Word::None)
+        return {};
+    const QString own = first ? QString() : before;
+    if (polite.match(after).hasMatch())
+        return {whole, own};
+    const auto on = goesOn.match(after);
+    const QString more = after.mid(on.capturedEnd()).trimmed();
+    // What was wrong, in their own words.
+    if (tells.match(more).hasMatch() && (busy || !elsewhere.match(more).hasMatch() || mistaken.match(more).hasMatch()))
+        return {whole, own};
+    if (!on.captured().trimmed().isEmpty())
+        return {whole, own.isEmpty() ? more : own};
+    return busy ? Noted{whole, own} : Noted();
+}
+
 bool Instant::isAddressed(const QString &said) { return calling().match(said).hasMatch(); }
 
 bool Instant::beginsWithNo(const QString &said) {

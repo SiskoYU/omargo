@@ -25,6 +25,7 @@
 #include "debuglog.h"
 #include "english.h"
 #include "eyes.h"
+#include "graphics.h"
 #include "hands.h"
 #include "history.h"
 #include "hyprland.h"
@@ -76,9 +77,10 @@ void quitOnSignals(QCoreApplication *app) {
         sigaction(number, &action, nullptr);
 }
 
-} // namespace
+// What it ends with to be started again without the graphics card.
+constexpr int again = 75;
 
-int main(int argc, char *argv[]) {
+int run(int argc, char *argv[]) {
     // --version is answered before there is an application.
     QCoreApplication::setApplicationName("omargo");
     QCoreApplication::setApplicationVersion(OMARGO_VERSION);
@@ -94,6 +96,7 @@ int main(int argc, char *argv[]) {
     if (const std::optional<int> code = shot.isEmpty() ? Cli::run(arguments, out, err) : std::nullopt)
         return *code;
 
+    const bool startedAgain = Graphics::startsWithout();
     // Set to quiet a warning, these hide the controls of every app that Omargo opens.
     qunsetenv("NO_AT_BRIDGE");
     if (qgetenv("GTK_A11Y") == "none")
@@ -104,6 +107,7 @@ int main(int argc, char *argv[]) {
     // It lives behind its shortcut, with or without a window.
     app.setQuitOnLastWindowClosed(false);
     quitOnSignals(&app);
+    Graphics graphics;
     QQuickStyle::setStyle("Material");
 
     English english;
@@ -187,6 +191,11 @@ int main(int argc, char *argv[]) {
     QObject::connect(&shortcut, &Shortcut::down, &assistant, [&assistant] { assistant.press(true); });
     QObject::connect(&shortcut, &Shortcut::up, &assistant, [&assistant] { assistant.press(false); });
     hyprland.follow();
+    QObject::connect(&graphics, &Graphics::failed, &app, [&] {
+        debugLog.add(DebugLog::Omargo, QStringLiteral("starts again: the graphics card can't draw a window, which is what happens when its memory is full"));
+        assistant.stop();
+        QCoreApplication::exit(startedAgain ? 1 : again);
+    });
 
     QQmlApplicationEngine engine;
     const QHash<QString, QObject *> shown{{"theme", &theme},         {"settings", &settings},
@@ -276,6 +285,17 @@ int main(int argc, char *argv[]) {
             QMetaObject::invokeMethod(main, "openWelcome");
         if (auto *panel = main->property("panel").value<QObject *>())
             QMetaObject::invokeMethod(panel, "warmUp");
+        if (startedAgain)
+            assistant.saysItStartedAgain();
     }
     return app.exec();
+}
+
+} // namespace
+
+int main(int argc, char *argv[]) {
+    const int code = run(argc, argv);
+    if (code == again)
+        Graphics::startAgain(argv[0]);
+    return code;
 }

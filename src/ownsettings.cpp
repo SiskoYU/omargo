@@ -487,7 +487,7 @@ QString OwnSettings::described() const {
     lines << QStringLiteral("- debug_log: %1. Writes down on this PC what Omargo does, to find out what went wrong").arg(state(d.debug && d.debug->isOn()));
     lines << QStringLiteral("- mark: puts a mark in the debug log, for something that went wrong");
     lines << QStringLiteral("Only the user changes these, in the Settings window (settings_window opens it). AI: signing in, keys, a server's address, and agreeing to an AI that wasn't used before. "
-                            "General: the shortcut, the icon in the bar, starting at login, and their own instructions. Privacy: the private apps, the names Omargo learned, "
+                            "General: the shortcut, the icon in the bar, starting at login, whether you look over your own work after an answer, and their own instructions. Privacy: the private apps, the names Omargo learned, "
                             "and the log of what was done. History: what was asked and done.");
     return lines.join('\n');
 }
