@@ -620,6 +620,12 @@ private slots:
         row("Don't close this window", "denied: ");
         row("Close this. No, don't close it", "denied: ");
         row("Laat dit staan, niet sluiten", "denied: ");
+        row("Close Firefox. No, I mean Chromium.", "denied: ");
+        row("Sluit de browser, nee, de editor", "denied: ");
+        row("Close this window. Oh wait, no.", "denied: ");
+        row("No, close this window", "asked: this window");
+        row("Fill in the form, but don't press Save and close", "denied: ");
+        row("Don't save it and close the editor", "asked: the editor");
         row("Close all windows", "");
         row("Close the other one", "");
         row("Close this tab", "");
@@ -659,6 +665,23 @@ private slots:
         row("Record the screen while I speak", "asked microphone");
         row("Play the film on the big screen", "");
         row("Zet de film op het grote scherm", "");
+        row("Record my screen, but mute the mic", "asked silent");
+        row("Record my screen with the microphone off", "asked silent");
+        row("Neem mijn scherm op, maar zet de microfoon uit", "asked silent");
+        row("Record my screen with my voice. Actually, no microphone.", "asked silent");
+        row("Record my screen without my voice", "asked silent");
+        row("Record my screen with my voice and without the sound of the PC", "asked microphone");
+        row("Ik leg het uit met mijn microfoon, neem het scherm op", "asked microphone");
+        row("Record my screen without sound", "asked");
+        row("Neem mijn scherm op zonder geluid", "asked");
+        row("Record my screen while you make the drawing, and stop the recording when you are done", "asked");
+        row("Record my screen and open the shop. Then stop the screen recording.", "asked");
+        row("Record my screen until the drawing is ready", "asked");
+        row("Don't record my screen, and stop when you are done", "denied");
+        row("Record my screen. No, don't record the screen", "denied");
+        row("How do I record my screen?", "");
+        row("Hoe kan ik een schermopname maken?", "");
+        row("Record my screen so I can see where it goes wrong", "asked");
         row("Record the total in the last cell", "");
         row("Open the video on the desktop", "");
         row("Make the screen brighter", "");
@@ -667,7 +690,7 @@ private slots:
         QFETCH(QString, said);
         QFETCH(QString, wish);
         const Instant::Recording found = Instant::recording(said);
-        QCOMPARE(QStringList({found.asked ? "asked" : found.denied ? "denied" : "", found.microphone ? "microphone" : ""}).join(' ').trimmed(), wish);
+        QCOMPARE(QStringList({found.asked ? "asked" : found.denied ? "denied" : "", found.microphone ? "microphone" : found.silent ? "silent" : ""}).join(' ').trimmed(), wish);
     }
 
     void usesWhatWasLearned() {

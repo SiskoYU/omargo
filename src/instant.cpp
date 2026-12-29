@@ -893,13 +893,33 @@ Instant::Recording Instant::recording(const QString &said) {
         no("\\b(no|not|never|stop|end|finish|without|\\w+n't|dont|nee|niet|nooit|geen|zonder|stoppen|beëindig|nein|nicht|kein\\w*|stopp\\w*|pas|arrête\\w*|para)\\b", loose),
         voice("\\b(microphone|mic|voice|narrat\\w*|commentary|talk(ing)?|speak(ing)?|microfoon|stem|praat|praten|vertel\\w*|commentaar|mikrofon|stimme|micro|microphones?|micr[oó]fono|voix|voz)\\b", loose);
     static const QRegularExpression pause("[.!?…;\\n]+");
+    static const QRegularExpression mute("\\b(mute|unplug|demp|dempen)\\b", loose),
+        off("^\\W*((is|be|should|must|stays?|moet|mag|blijft|maar|even|please|turned|switched) )*(off|out(?! loud)|muted|uit|weg|dicht|aus|gedempt)\\b", loose),
+        // How it has to sound, or when it is over, is a part of asking for one.
+        soundless("\\b(without|no|zonder|geen|ohne|kein\\w*) (?=((the|any|my|het|de|mijn) )?(sound|audio|geluid|ton)\\b)", loose),
+        voiceless("\\b(without|no|zonder|geen|ohne|kein\\w*) (?=((the|any|my|het|de|mijn) )?(microphone|mic|voice|microfoon|stem|commentary|commentaar|mikrofon|stimme)\\b)", loose),
+        ending("(?:,|\\b(?:and|then|en|daarna|dan|und)\\b)[^,]*?\\b(?:stop|end|finish|stoppen|beëindig\\w*|stopp\\w*)\\b.*$|\\b(?:until|till|tot(?:dat)?|bis)\\b.*$", loose),
+        ends("\\b(stop|end|finish|stoppen|beëindig\\w*|stopp\\w*)\\b", loose),
+        asks("^\\W*((ok|okay|oké|hey|hé|omargo|and|so|en|dus)\\b\\W*)*(how|where|what|which|why|hoe|waar|wat|welke|waarom|wie|wo|warum)\\b", loose);
     Recording wish;
     for (const QString &sentence : QString(said).replace(QChar(0x2019), '\'').split(pause, Qt::SkipEmptyParts)) {
-        wish.microphone |= voice.match(sentence).hasMatch() && !no.match(sentence).hasMatch();
-        if (!records.match(sentence).hasMatch() || !screen.match(sentence).hasMatch())
+        QString asked = sentence;
+        if (const auto end = ending.match(sentence); end.hasMatch() && records.match(sentence.left(end.capturedStart())).hasMatch() && screen.match(sentence.left(end.capturedStart())).hasMatch())
+            asked.truncate(end.capturedStart());
+        // The last they say of the microphone counts.
+        if (const auto microphone = voice.match(sentence); microphone.hasMatch()) {
+            wish.silent = no.match(QString(asked).remove(soundless)).hasMatch() || no.match(sentence.mid(asked.size()).remove(ends)).hasMatch() || mute.match(sentence).hasMatch()
+                || off.match(sentence.mid(microphone.capturedEnd())).hasMatch();
+            wish.microphone = !wish.silent;
+        }
+        if (!records.match(asked).hasMatch() || !screen.match(asked).hasMatch() || asks.match(asked).hasMatch())
             continue;
-        wish.denied = no.match(sentence).hasMatch();
-        wish.asked = !wish.denied;
+        const bool refuses = no.match(asked.remove(soundless).remove(voiceless)).hasMatch();
+        // "Record the screen. Stop the recording when you are done."
+        if (refuses && wish.asked && !no.match(QString(asked).remove(ends)).hasMatch())
+            continue;
+        wish.denied = refuses;
+        wish.asked = !refuses;
     }
     return wish;
 }
@@ -917,12 +937,27 @@ Instant::Closing Instant::closing(const QString &said) {
         filler("\\b(ok|okay|oke|oké|well|yes|yeah|ja|hey|hé|omargo|can|could|will|would|you|please|go ahead|just|as well|also|too|again|for me|for now|now|down|thanks|thank you|alright|right|so|great|excellent|perfect|good"
                "|kun|kan|kunt|wil|wilt|mag|je|jij|u|even|eens|maar|ook|wel|gewoon|graag|alsjeblieft|alstublieft|voor mij|hoor|nu|goed|prima|bedankt|dicht|af|doe|maak|bitte|mal|du|kannst|jetzt|zu|mach|auch)\\b", loose),
         shutting("\\bshut\\b", loose);
+    // "Close Firefox. No, I mean Chromium."
+    static const QRegularExpression takesBack("^\\W*((oh|sorry|wait|wacht|ach|oeps|oops|hm+)\\b\\W*)*(no|nope|nee|nein|non)\\W*$", loose);
     Closing wish;
-    for (const QString &sentence : QString(said).replace(QChar(0x2019), '\'').split(pause, Qt::SkipEmptyParts)) {
+    QString before;
+    const QString all = QString(said).replace(QChar(0x2019), '\'');
+    for (qsizetype at = 0; at < all.size();) {
+        const auto between = pause.match(all, at);
+        const QString sentence = all.mid(at, between.hasMatch() ? between.capturedStart() - at : -1);
+        at = between.hasMatch() ? between.capturedEnd() : all.size();
+        const QString earlier = before;
+        // A small word goes on with the same sentence, and anything else ends it.
+        before = between.hasMatch() && !between.captured(1).isEmpty() ? before + sentence + ' ' : QString();
+        if (takesBack.match(sentence).hasMatch())
+            wish = {false, true, {}};
         if (!closes.match(sentence).hasMatch() && !shuts.match(sentence).hasMatch())
             continue;
         const QString called = QString(sentence).remove(closes).remove(shutting).remove(filler).simplified();
-        if (no.match(sentence).hasMatch())
+        static const QRegularExpression letter("\\w", QRegularExpression::UseUnicodePropertiesOption);
+        // "Don't press Save and close" is about a button, and "don't save it and close the
+        // editor" says what to close.
+        if (no.match(sentence).hasMatch() || (!letter.match(called).hasMatch() && no.match(earlier).hasMatch()))
             wish = {false, true, {}};
         else if (!other.match(sentence).hasMatch() && called.count(' ') < 5)
             wish = {true, false, called};

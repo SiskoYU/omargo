@@ -598,8 +598,14 @@ void HttpEngine::conclude() {
         fail({Problem::Failed, tr("%1 ran out of room halfway its answer, so nothing in it was done. Ask for less at once, or start a new "
                                   "conversation.").arg(model())});
     };
-    if (m_cut && m_answer.calls.isEmpty() && m_answer.message.text.trimmed().isEmpty())
+    if (m_cut && m_answer.calls.isEmpty() && m_answer.message.text.trimmed().isEmpty()) {
+        // It thought for as long as there was room, and older screens take a lot of that.
+        if (local() && leaveOutOldScreens()) {
+            m_next.start(0);
+            return;
+        }
         return noRoom();
+    }
     if (m_answer.calls.isEmpty()) {
         // Nothing at all is not something every provider takes back.
         if (m_answer.message.text.trimmed().isEmpty() && m_answer.raw.isEmpty())
@@ -706,6 +712,7 @@ void HttpEngine::fail(const Trouble &trouble) {
     // What was added to this request says nothing about the next.
     m_steered.clear();
     m_busy = m_acting = false;
+    m_down = trouble.down;
     comeBack();
     emit failed(trouble.problem, scrubbed(trouble.message));
 }
@@ -837,11 +844,13 @@ HttpEngine::Trouble HttpEngine::explain(const ServerError &error) const {
         return {Problem::Limit, tr("%1 gets too many requests right now. Wait a moment and try again.").arg(name), true};
 
     const bool passing = error.status >= 500 || error.status == 408;
+    // Some also say this of a tool that the model called in a way they can't read.
+    const bool down = passing && !error.mentions({"tool call", "parse", "parsing"});
     const QString said = quoted(error.message);
     // Somebody else's server is down; one on this PC says what is wrong with it.
     if ((passing && !local()) || said.isEmpty())
-        return {Problem::Failed, tr("Something went wrong at %1. Try again in a moment.").arg(name), passing};
-    return {Problem::Failed, tr("%1 couldn't do this: %2").arg(name, said), passing};
+        return {Problem::Failed, tr("Something went wrong at %1. Try again in a moment.").arg(name), passing, down};
+    return {Problem::Failed, tr("%1 couldn't do this: %2").arg(name, said), passing, down};
 }
 
 // The provider's own words, when they are short enough to help.

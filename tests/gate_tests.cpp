@@ -469,6 +469,11 @@ private slots:
         row("enter in a mail without a name", press("Return", mail).focus("document", ""), "go", "step");
         row("ctrl enter in a mail", press("Ctrl+Return", mail).focus("text area", "Message body"), "ask", "send");
         row("enter in the chat beside the mail", press("Return", gmail).focus("text area", "Type a message"), "ask", "send");
+        // The one in Gmail is called this, and that of Thunderbird nothing at all.
+        row("enter in the chat of Gmail", press("Return", gmail).focus("text area", "History is on"), "ask", "send");
+        row("enter in the chat of Thunderbird", press("Return", mail).focus("text area", ""), "ask", "send");
+        row("lines in the chat of Gmail", type("On my way\n", gmail).focus("text area", "History is on"), "ask", "send");
+        row("enter in a mail about buying", press("Return", window("chromium", "Purchase of two laptops - Gmail - Chromium")).focus("text area", "Message Body"), "go", "step");
         for (const char *room : {"Message Metin", "Message Corporate", "Message everybody", "Message Rose Peabody"})
             row(room, press("Return", gmail).focus("text area", room), "ask", "send");
         row("enter in a Turkish mail", press("Return", gmail).focus("text area", "İleti metni"), "go", "step");
@@ -1404,6 +1409,16 @@ private slots:
         row("YouTube", videos, false);
         row("YouTube", app, true);
         row("this page", videos, false);
+        row("it", videos, false);
+        row("the browser window", videos, true);
+        row("the web browser", videos, true);
+        row("den Browser", videos, true);
+        row("it", app, true);
+        row("it", editor, true);
+        row("the mail", gmail, false);
+        row("my e-mail", gmail, false);
+        row("my e-mail", mail, true);
+        row("the mail", ::window("chrome-mail.google.com__-Default", "Inbox - Gmail"), true);
         row("notes", editor, true);
         row("the mail", mail, true);
         row("Pinta", pinta, true);

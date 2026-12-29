@@ -90,6 +90,7 @@ public:
     // talking along with it.
     struct Recording {
         bool asked = false, denied = false, microphone = false;
+        bool silent = false; // They want no microphone.
     };
     static Recording recording(const QString &said);
     // The same for closing one window, and what they call it: "this", "the browser".

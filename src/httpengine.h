@@ -36,6 +36,7 @@ public:
     void interrupt() override;
     void reset() override;
     bool busy() const override { return m_busy; }
+    bool brokeDown() const override { return m_down; }
     qint64 idle() const override { return m_history.isEmpty() || !m_said.isValid() ? -1 : m_said.elapsed(); }
     void sendApart(const QString &instructions, const QJsonArray &tools, const Message &message) override;
     void remember(const QString &asked, const QString &outcome) override;
@@ -85,6 +86,8 @@ protected:
         QString message;
         // It may well be gone a moment later, so once more is worth it.
         bool passing = false;
+        // The server itself is in trouble, whatever it was asked.
+        bool down = false;
     };
 
     // What to call the other side: "Ollama", "Claude".
@@ -212,7 +215,7 @@ private:
     QNetworkReply *m_reply = nullptr;
     // Which request this is, so a late token never starts an old one.
     int m_attempt = 0;
-    bool m_retried = false, m_begun = false, m_complete = false, m_cut = false;
+    bool m_retried = false, m_begun = false, m_complete = false, m_cut = false, m_down = false;
     EventStream m_stream;
     QByteArray m_errorBody;
     Entry m_answer;

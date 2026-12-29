@@ -1327,7 +1327,11 @@ struct Assistant::Private : QObject {
         const auto just = [](const QElapsedTimer &since) { return since.isValid() && since.elapsed() < 120000; };
         const bool lately = just(sinceDone) || just(sinceTold);
         const bool wasAsked = (lately || leftIt) && askedBack;
-        return word != Instant::Word::None && !wasAsked && !(word == Instant::Word::GoOn && lately);
+        if (word == Instant::Word::None || wasAsked || (word == Instant::Word::GoOn && lately))
+            return false;
+        // "Can you pause?" is about the music, when there is nothing else to wait with.
+        const bool pauses = word == Instant::Word::Wait || word == Instant::Word::GoOn;
+        return !(pauses && what.text.trimmed().contains(' ') && known(what.text, parts.hyprland->windows()).isValid());
     }
 
     // The user has the mouse, and may be talking to whoever just came in. Only a
@@ -4427,7 +4431,8 @@ struct Assistant::Private : QObject {
                 wish.asked = false;
             else if (one.asked && theirs)
                 wish.asked = true;
-            wish.microphone |= one.microphone && theirs;
+            // The last they said about it counts.
+            wish.microphone = !one.silent && (wish.microphone || (one.microphone && theirs));
         }
         return wish.asked && (wish.microphone || !own.contains("microphone"));
     }
@@ -4461,7 +4466,8 @@ struct Assistant::Private : QObject {
                 step.window.appName = app.name;
         step.signsIn = verdict.kind == "signin" && asksToSignIn(step.window);
         step.recordsAsAsked = asksToRecord(step.action.own);
-        step.closesAsAsked = verdict.kind == "close" && asksToClose(step.window);
+        // Who wants to be asked about every step is asked about this one, by its name.
+        step.closesAsAsked = verdict.kind == "close" && rules.confirm != "always" && asksToClose(step.window);
         step.besidePassword = step.window.isSame(seen.window) && std::any_of(seen.elements.begin(), seen.elements.end(), [](const Element &element) { return element.password; });
         return Gate::judge(step, rules);
     }
@@ -6119,6 +6125,15 @@ void Assistant::stop() {
         return;
     if (d->engine)
         d->engine->interrupt();
+    // A recording that is about to begin isn't one they still want.
+    if (d->parts.recorder)
+        d->parts.recorder->giveUp([this] {
+            const QString still = tr("The screen is still being recorded. Say \u201cstop the screen recording\u201d to end it.");
+            if (d->running)
+                d->meanwhile = d->meanwhile.isEmpty() ? still : d->meanwhile + "\n\n" + still;
+            else
+                d->problem(still, {});
+        });
     d->writeDown();
     if (!d->unsure)
         d->record("stopped", m_request);

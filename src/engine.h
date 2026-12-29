@@ -96,6 +96,8 @@ public:
     // How many milliseconds ago something was said or done in the conversation that it
     // remembers, or -1 when there is none.
     virtual qint64 idle() const { return -1; }
+    // What failed last was up to the server, and not to what the model made of it.
+    virtual bool brokeDown() const { return false; }
 
     // From the next request on another model of the same service answers, or the
     // same one at another speed, and the conversation goes on. Only for between

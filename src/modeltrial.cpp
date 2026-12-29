@@ -150,7 +150,11 @@ void ModelTrial::load() {
     });
 }
 
-void ModelTrial::count(End how, qint64 took) {
+void ModelTrial::count(End how, qint64 took, const QString &down) {
+    // A server that breaks down over everything says nothing about the model.
+    m_downInARow = down.isEmpty() ? 0 : m_downInARow + 1;
+    if (m_downInARow == 3)
+        return end(down);
     Score &score = m_scores[m_setup];
     const bool picture = score.points < points;
     // Of the kind it is in, so many come after this one.
@@ -185,7 +189,7 @@ void ModelTrial::point(int number) {
         // The way to it is broken. An answer that is no good says something about the model.
         if (test->outcome() == PressTest::Trouble && test->isOutOfReach())
             return end(message);
-        count(ok ? Right : test->outcome() == PressTest::TimedOut ? TooLate : Wrong, test->took());
+        count(ok ? Right : test->outcome() == PressTest::TimedOut ? TooLate : Wrong, test->took(), test->brokeDown() ? message : QString());
     });
     test->start(m_limit, false);
 }
@@ -204,14 +208,14 @@ void ModelTrial::choose(int number) {
 
     auto *clock = new QElapsedTimer;
     connect(task, &QObject::destroyed, [clock] { delete clock; });
-    const auto over = [this, task, engine, clock](End how) {
+    const auto over = [this, task, engine, clock](End how, const QString &down = {}) {
         if (m_task != task)
             return;
         m_task = nullptr;
         engine->disconnect(task);
         engine->interrupt();
         task->deleteLater();
-        count(how, clock->elapsed());
+        count(how, clock->elapsed(), down);
     };
     connect(engine, &Engine::toolCall, task, [over, engine, seen, wanted, compact, manner](const QString &, const QString &name, const QJsonObject &arguments) {
         QString tool = name, error;
@@ -242,11 +246,11 @@ void ModelTrial::choose(int number) {
         over(right ? Right : Wrong);
     });
     connect(engine, &Engine::turnFinished, task, [over] { over(Wrong); });
-    connect(engine, &Engine::failed, task, [this, over](Engine::Problem problem, const QString &message) {
+    connect(engine, &Engine::failed, task, [this, over, engine](Engine::Problem problem, const QString &message) {
         if (PressTest::isOnTheWay(problem))
             end(message);
         else
-            over(Wrong);
+            over(Wrong, engine->brokeDown() ? message : QString());
     });
     QTimer::singleShot(m_limit, task, [over] { over(TooLate); });
 

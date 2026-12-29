@@ -806,6 +806,7 @@ private slots:
         QTest::newRow("nothing") << QString(qwen) << QJsonObject() << true;
         QTest::newRow("as it was suggested") << QString(qwen) << profile(true, 8192, true, true, true).kept() << true;
         QTest::newRow("as it was suggested for Bonsai") << QString("bonsai-2:9b") << profile(true, 8192, true, false, true).kept() << true;
+        QTest::newRow("as it was suggested for Bonsai at first") << QString("bonsai-2:9b") << profile(true, 8192, true, false, false).kept() << true;
         QTest::newRow("their own") << QString(qwen) << profile(true, 8192, true, true).kept() << false;
         QTest::newRow("what suits another model") << QString("bonsai-2:9b") << profile(true, 8192, true, true, true).kept() << false;
     }
@@ -1626,9 +1627,10 @@ private slots:
         QVERIFY(QJsonDocument(server.chats[1]).toJson().contains("cut off"));
         QVERIFY(desk.assistant.problem()["message"].toString().contains("ran out of room"));
         // All thought and no answer.
-        server.answers = {FakeOllama::last("length")};
+        server.answers = {FakeOllama::last("length"), FakeOllama::last("length")};
         desk.assistant.ask("What is this?");
-        QTRY_COMPARE(server.chats.size(), 3);
+        // Once more without the older screen, when there is one.
+        QTRY_COMPARE(server.chats.size(), compact ? 3 : 4);
         QTRY_COMPARE(desk.assistant.state(), QString("problem"));
     }
 
@@ -1803,6 +1805,23 @@ private slots:
             shown << pictures(body);
         QVERIFY2(*std::max_element(shown.cbegin(), shown.cend()) == 2, qPrintable(QString::number(*std::max_element(shown.cbegin(), shown.cend()))));
         QCOMPARE(shown.last() > 0, true);
+    }
+
+    // Nor does a thought, and then it is the older screens as well.
+    void aThoughtThatDoesntFitGoesWithoutTheOlderScreens() {
+        FakeOllama server;
+        OllamaProviders::address = server.address();
+        WholeDesk desk(profile(false, 16384, false, false));
+        QTRY_VERIFY(desk.ready());
+        server.says = [&](const QJsonObject &body) {
+            if (server.chats.size() == 1)
+                return FakeOllama::call("act", R"({"steps":[{"do":"click","element":2}]})");
+            return pictures(body) > 1 ? FakeOllama::last("length") : FakeOllama::text("Those are your albums.");
+        };
+        desk.assistant.ask("Show my albums and tell me how many there are");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.assistant.answer(), QString("Those are your albums."));
+        QCOMPARE(server.chats.size(), 3);
     }
 
     // The model that answers now, and not the one that this conversation began with.
@@ -3197,14 +3216,18 @@ private slots:
     // A server that wants a pause says nothing about the model.
     void aServerThatHasHadEnoughIsNoWrongAnswer_data() {
         QTest::addColumn<bool>("atOnce");
-        QTest::newRow("at once") << true;
-        QTest::newRow("at the last pictures") << false;
+        QTest::addColumn<QByteArray>("says");
+        QTest::newRow("at once") << true << QByteArray("429 Too Many Requests");
+        QTest::newRow("at the last pictures") << false << QByteArray("429 Too Many Requests");
+        QTest::newRow("it breaks down at once") << true << QByteArray("500 Internal Server Error");
+        QTest::newRow("it breaks down at the last pictures") << false << QByteArray("500 Internal Server Error");
     }
     void aServerThatHasHadEnoughIsNoWrongAnswer() {
         QFETCH(bool, atOnce);
+        QFETCH(QByteArray, says);
         FakeOllama server;
         server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
-        server.refuses = [&](const QJsonObject &body) { return atOnce || (isPicture(body) && pictureOf(body) >= 4200) ? QByteArray("429 Too Many Requests") : QByteArray(); };
+        server.refuses = [&](const QJsonObject &body) { return atOnce || (isPicture(body) && pictureOf(body) >= 4200) ? says : QByteArray(); };
         OllamaProviders::address = server.address();
         WholeDesk desk({});
         QTRY_VERIFY(desk.ready());
@@ -3213,6 +3236,77 @@ private slots:
         QVERIFY(foundIn(desk).isEmpty());
         QVERIFY2(search(desk)["message"].toString().startsWith("This stopped halfway, and nothing was changed."), qPrintable(search(desk)["message"].toString()));
         QCOMPARE(tuning(desk)["from"].toString(), QString("shipped"));
+    }
+
+    // Once can be by chance, and then it is one task that went wrong.
+    void aServerMayStumbleOnce() {
+        FakeOllama server;
+        server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
+        server.refuses = [&](const QJsonObject &body) { return isPicture(body) && pictureOf(body) == 4101 ? QByteArray("500 Internal Server Error") : QByteArray(); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY2(!foundIn(desk).isEmpty(), qPrintable(search(desk)["message"].toString()));
+    }
+
+    // Turning the switch off changes nothing about how the model is asked.
+    void theSwitchLosesNoConversation_data() {
+        QTest::addColumn<bool>("during");
+        QTest::newRow("after the search") << false;
+        QTest::newRow("during the search") << true;
+    }
+    void theSwitchLosesNoConversation() {
+        QFETCH(bool, during);
+        FakeOllama server;
+        // It points well with the settings that ship, and not when it thinks first.
+        server.says = [&](const QJsonObject &body) { return isPicture(body) ? press(body, !body["think"].toBool(true)) : isTask(body) ? choose(body) : FakeOllama::text("Fine."); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        const auto ask = [&](const QString &what) {
+            desk.assistant.ask(what);
+            QTRY_COMPARE_WITH_TIMEOUT(desk.assistant.state(), QString("done"), 15000);
+        };
+        if (during) {
+            desk.providers.findBest("ollama");
+            desk.providers.setAutomatic("ollama", false);
+            ask("What do you see?");
+        } else {
+            ask("What do you see?");
+            desk.providers.findBest("ollama");
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        desk.providers.setAutomatic("ollama", false);
+        QVERIFY(tuning(desk)["points"].toBool());
+        ask("And what is next to it?");
+        QVERIFY(QJsonDocument(server.chats.constLast()).toJson().contains("What do you see?"));
+        // What they do change counts at once.
+        desk.providers.tune("ollama", "steady", false);
+        ask("And below that?");
+        QVERIFY(!QJsonDocument(server.chats.constLast()).toJson().contains("What do you see?"));
+    }
+
+    // Of the same settings, whoever chooses them.
+    void aComparisonIsNewerThanASearch() {
+        FakeOllama server;
+        bool misses = false;
+        server.says = [&](const QJsonObject &body) { return isPicture(body) ? press(body, !misses) : choose(body); };
+        OllamaProviders::address = server.address();
+        WholeDesk desk({});
+        QTRY_VERIFY(desk.ready());
+        desk.providers.findBest("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        QVERIFY(tuning(desk)["points"].toBool());
+        desk.providers.setAutomatic("ollama", false);
+        misses = true;
+        desk.providers.compare("ollama");
+        QTRY_VERIFY_WITH_TIMEOUT(!comparison(desk)["running"].toBool(), 30000);
+        QVERIFY(!tuning(desk)["points"].toBool());
+        desk.providers.setAutomatic("ollama", true);
+        QVERIFY(!tuning(desk)["points"].toBool());
+        QCOMPARE(tuning(desk)["tried"].toMap()["hits"].toInt(), 0);
     }
 
     // Somebody else had the model during the last pictures, so it is loaded once more.

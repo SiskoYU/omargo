@@ -8,6 +8,7 @@
 #include <QStringList>
 
 #include <functional>
+#include <memory>
 #include <optional>
 
 #include "binds.h"
@@ -36,6 +37,9 @@ public:
     QList<Binds::Bind> offers() const;
     // own is that of one of the offers. done comes once, and later than this returns.
     void run(const QString &own, Done done);
+    // The recording that is about to begin, if any, isn't wanted after all: it doesn't
+    // begin, or ends as soon as it can. When it doesn't end, somebody has to know.
+    void giveUp(std::function<void()> goesOn);
 
 private:
     void ask(std::function<void(std::optional<bool> records)> then);
@@ -46,5 +50,12 @@ private:
 
     QString m_name;
     int m_patience;
+    // What to do when the recording that begins now isn't wanted anymore. There for as
+    // long as one begins.
+    struct Beginning {
+        bool wanted = true;
+        std::function<void()> goesOn;
+    };
+    std::shared_ptr<Beginning> m_beginning;
     QList<QPointer<QProcess>> m_working;
 };

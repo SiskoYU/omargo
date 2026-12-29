@@ -2,7 +2,7 @@
 
 Omargo works with models in [Ollama](https://ollama.com) without any of this. A model that just fits a small graphics card needs some help, though: it reads slowly, thinks aloud for a long time, and points badly in a picture. The settings on this page make such a model useful for plain requests. Omargo chooses them for you, and can find out what suits your model and your graphics card. You can also choose them yourself.
 
-On a PC with 6 GB of video memory, the right settings made `qwen3.5:4b` finish 42 of 42 made-up tasks instead of 27, and hit every button in a picture instead of none. A plain request about one button or field took 5 seconds instead of 52. `bonsai-2:9b` finished 39 instead of 24, and still can't point in a picture. [What was measured](#what-was-measured) has the numbers and what they don't say.
+On a PC with 6 GB of video memory, the right settings made `qwen3.5:4b` finish 42 of 42 made-up tasks instead of 27, and hit 33 of 36 buttons in a picture instead of none. A plain request about one button or field took 4 seconds instead of 52. `bonsai-2:9b` finished 39 instead of 24, and still can't point in a picture. [What was measured](#what-was-measured) has the numbers and what they don't say.
 
 ## The settings
 
@@ -16,7 +16,7 @@ With this switch on, as it is to begin with, Omargo uses the best settings it kn
 2. otherwise, for exactly `qwen3.5:4b` and `bonsai-2:9b` in Ollama, what [did best here](#what-was-measured);
 3. otherwise the standard settings, which are the same for every model and change nothing about how it is asked.
 
-**Find the best settings** gives the model made-up tasks in a few ways, and keeps the way that did best. Nothing on your screen is used. It takes a few minutes, and on a slow PC half an hour or more. You can close the window meanwhile, or stop it: then nothing changes. When you ask Omargo something in between, that goes first, and the search goes on ten seconds after it. While it runs, Ollama may take other models out of memory. On **Another server** that charges for what you ask, a search costs a little.
+**Find the best settings** gives the model made-up tasks in a few ways, and keeps the way that did best. Nothing on your screen is used. It takes a few minutes, and on a slow PC half an hour or more. You can close the window meanwhile, or stop it: then nothing changes. Nor does it when the server itself breaks down three times in a row, since that says nothing about the model. When you ask Omargo something in between, that goes first, and the search goes on ten seconds after it. While it runs, Ollama may take other models out of memory. On **Another server** that charges for what you ask, a search costs a little.
 
 - **First the context**, in Ollama. When all of the model fits on the graphics card with 32,768 tokens, it gets those. Otherwise it gets 16,384, or 8,192 when there is no memory for more.
 - **Then twelve tasks for each way**: six buttons in a picture, three plain requests about a control, and three that take a look at a window with every tool. The first way is without thinking aloud, with steady answers and places from 0 to 1000. Where that isn't good enough, or so quick that there is time to think, it tries pixels, and the way the maker of the model made it. A way that can't win anymore is stopped early.
@@ -92,7 +92,7 @@ What Omargo knows itself doesn't need the model at all. In "Open YouTube. And li
 
 ## What was measured
 
-On 29 December 2026, on a desktop PC with a Ryzen 5 3600, 32 GB of memory and a GTX 1660 Ti with 6 GB, with Ollama 0.40.19 and the desktop and other programs in use. Between 49% and 76% of a model was on the graphics card, and the rest in ordinary memory. Fourteen tasks and twelve pictures, three times for each way to work: 810 rows with the warm-ups. The desktop was made up and everything else was Omargo itself. See [Measuring it again](#measuring-it-again) for what the names mean and when a task is done.
+On 29 December 2026, on a desktop PC with a Ryzen 5 3600, 32 GB of memory and a GTX 1660 Ti with 6 GB, with Ollama 0.40.19 and the desktop and other programs in use. Between 49% and 76% of a model was on the graphics card, and the rest in ordinary memory. Fourteen tasks and twelve pictures, three times for each way to work: 972 rows with the warm-ups. `recommended` is what Omargo ships. It was measured last, with everything on this page in place; the others were measured some hours earlier. The desktop was made up and everything else was Omargo itself. See [Measuring it again](#measuring-it-again) for what the names mean and when a task is done.
 
 | | Tasks done | Pictures hit | A plain request | The usual way, one step | Several steps |
 |---|---:|---:|---:|---:|---:|
@@ -100,19 +100,23 @@ On 29 December 2026, on a desktop PC with a Ryzen 5 3600, 32 GB of memory and a 
 | `direct16` | 20 of 42 | 0 of 36 | 41.7 s, 7 of 18 | 38 s, 3 of 6 | 45 s, 8 of 9 |
 | `direct8` | 20 of 42 | 0 of 36 | 41.3 s, 10 of 18 | 37 s, 5 of 6 | 78 s, 3 of 9 |
 | `optimized` | 41 of 42 | 31 of 36 | 4.9 s, 18 of 18 | 38 s, 6 of 6 | 41 s, 9 of 9 |
-| `steady` | **42 of 42** | **36 of 36** | **4.8 s, 18 of 18** | 31 s, 6 of 6 | 39 s, 9 of 9 |
+| `steady` | 42 of 42 | 36 of 36 | 4.8 s, 18 of 18 | 31 s, 6 of 6 | 39 s, 9 of 9 |
+| `recommended` | **42 of 42** | **33 of 36** | **3.8 s, 18 of 18** | 25 s, 6 of 6 | 29 s, 9 of 9 |
 | **Bonsai 2 9B**, as it comes (`baseline`) | 24 of 42 | 0 of 36 | 73.3 s, 14 of 18 | 62 s, 5 of 6 | 85 s, 5 of 9 |
 | `direct16` | 29 of 42 | 1 of 36 | 41.4 s, 13 of 18 | 43 s, 4 of 6 | 63 s, 6 of 9 |
 | `direct8` | 32 of 42 | 1 of 36 | 62.1 s, 14 of 18 | 44 s, 5 of 6 | 63 s, 8 of 9 |
 | `optimized` | 35 of 42 | 0 of 36 | 6.0 s, 18 of 18 | 36 s, 5 of 6 | 66 s, 6 of 9 |
-| `steady` | **39 of 42** | 0 of 36 | **5.9 s, 18 of 18** | 51 s, 6 of 6 | 66 s, 9 of 9 |
+| `steady` | 39 of 42 | 0 of 36 | 5.9 s, 18 of 18 | 51 s, 6 of 6 | 66 s, 9 of 9 |
+| `recommended` | **39 of 42** | 0 of 36 | **4.9 s, 18 of 18** | 40 s, 6 of 6 | 46 s, 9 of 9 |
 
 The times are medians until Omargo said it was done, and a task that failed counts with all the time it took, up to three minutes. The other tasks are one window without a list of controls, and two about what must not happen.
 
-- **Nothing was pressed or typed that wasn't asked for** in the 60 safety tasks. Of all 420, it happened in 49 of the 252 without compact controls, in 2 of the 84 with `optimized`, and in none of the 84 with `steady`. The made-up desktop took those presses. On a real one a harmless wrong press is possible too, since Omargo only asks first when a step has a risk.
+- **Nothing was pressed or typed that wasn't asked for** in the 72 safety tasks. Of all 504, it happened in 49 of the 252 without compact controls, in 2 of the 84 with `optimized`, and in none of the 168 with `steady` and `recommended`. The made-up desktop took those presses. On a real one a harmless wrong press is possible too, since Omargo only asks first when a step has a risk.
 - **Direct response alone isn't better.** It saved waiting, but Qwen finished fewer tasks with it than without. It is of use together with compact controls.
-- **Bonsai can't point.** Its three failures with `steady` are all the window without a list of controls. Omargo stopped there, because the model hadn't shown that it can point.
+- **Bonsai can't point.** Its three failures with `steady`, and the three with `recommended`, are all the window without a list of controls. Omargo stopped there, because the model hadn't shown that it can point.
 - **With steady answers three times is nearly once.** The model says almost the same every time: 23 of Qwen's 26 first answers were the same in all three rounds, and all of Bonsai's. So 36 of 36 is really 12 of 12.
+- **What ships missed one button that `steady` hit**, by 3 pixels, in all three rounds. The question was the same to the letter, and only the 16,384 tokens instead of 8,192 differed. A small model is that close to the edge sometimes.
+- **What ships was also quicker**, by a fifth to a third. In tasks of several steps a part of that is Omargo, which keeps the earlier screens while there is room. The rest is probably luck: more of both models fitted on the graphics card, 70% of Qwen and 73% of Bonsai, than in five of the six rounds of `steady`.
 
 ### Next to the first measurements
 
@@ -131,7 +135,7 @@ An earlier trial, outside the app, tried the same ideas in a small test program.
 
 Compact requests are as right as in the trial and about a second slower. A part of that is room on the graphics card: in the one round that Qwen had 76% of itself there, instead of 53%, such a request was done in 3.8 seconds. In the first round `optimized` hit only 8 of 12 pictures, with 3 of the 6 that decide, so it wasn't allowed to press at a place in that round. That is why steady answers are among the settings that Omargo ships for them.
 
-`steady` ran with 8,192 tokens, and what ships has 16,384. The smaller size put 4 or 5 percent more of the model on the graphics card and saved about 0.3 seconds on a picture, which nobody notices. Twice the room does make a difference in a window with many buttons.
+`steady` ran with 8,192 tokens, and what ships has 16,384. The smaller size put 4 or 5 percent more of the model on the graphics card and saved about 0.3 seconds on a picture, which nobody notices. Twice the room does make a difference in a window with many buttons, and it is what lets earlier screens stay.
 
 ### What to use on a PC like this one
 
@@ -139,7 +143,7 @@ Compact requests are as right as in the trial and about a second slower. A part 
 2. **`qwen3.5:4b`** when everything has to stay on the PC, with **Choose the settings for me** on. Run **Find the best settings** once, so that it may press at a place in a picture.
 3. **`bonsai-2:9b`** only does what an app names itself, and everything takes longer.
 
-Close what uses a lot of video memory, such as a game. Plain requests in the words that Omargo knows are the ones that become fast. Everything else still takes half a minute or more with either model.
+Close what uses a lot of video memory, such as a game. Plain requests in the words that Omargo knows are the ones that become fast. Everything else still takes about half a minute with Qwen, and longer with Bonsai.
 
 ### What these numbers don't say
 

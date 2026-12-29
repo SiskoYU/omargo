@@ -335,7 +335,7 @@ struct Providers::Private {
     LocalProfile profile(const Entry &entry) const;
     void setOwn(const Entry &entry, const LocalProfile &profile, bool startAfresh = false, const Calibration &known = {});
     // Why the model of one server has to wait for that of another, or nothing.
-    QString elsewhere(const QString &id) const;
+    QString elsewhere(const Entry &entry) const;
     // Without what this version of the model can't do.
     LocalProfile able(const Entry &entry, LocalProfile profile) const;
     LocalProfile inEffect(const Entry &entry) const { return able(entry, profile(entry)); }
@@ -643,7 +643,11 @@ bool Providers::Private::isAutomatic(const Entry &entry) const {
         return true;
     LocalProfile before = LocalProfile::from(own);
     before.context = LocalProfile::large;
-    return entry.id == "ollama" && LocalProfile::shipped(chosen(entry)) == before;
+    // Steady answers came later, for a model that isn't asked for places from 0 to 1000.
+    LocalProfile later = before;
+    later.steady = later.steady || !later.normalized;
+    const auto ships = LocalProfile::shipped(chosen(entry));
+    return entry.id == "ollama" && (ships == before || ships == later);
 }
 
 // Every other server only has what Omargo itself does in another way.
@@ -683,9 +687,17 @@ void Providers::Private::setOwn(const Entry &entry, const LocalProfile &profile,
 }
 
 // Two servers on one PC share its graphics card, and would spoil what the other measures.
-QString Providers::Private::elsewhere(const QString &id) const {
-    for (const QString &other : searches.keys() + trials.keys() + tests.keys())
-        if (other != id && isKind(other, "local"))
+QString Providers::Private::elsewhere(const Entry &entry) const {
+    const auto pcOf = [](const QUrl &address) { return JsonRequests::isThisPc(address) ? QStringLiteral("localhost") : address.host().toLower(); };
+    const QString here = pcOf(serviceOf(entry));
+    const auto among = [&](const auto &all) {
+        for (auto one = all.cbegin(); one != all.cend(); ++one)
+            if (one.key() != entry.id && isKind(one.key(), "local") && pcOf(one.value().second.address) == here)
+                return one.key();
+        return QString();
+    };
+    for (const QString &other : {among(searches), among(trials), among(tests)})
+        if (!other.isEmpty())
             return tr("Omargo is trying out a model of %1 now. Try this again when that is over.").arg(nameOf(other));
     return {};
 }
@@ -1644,8 +1656,10 @@ bool Providers::Private::goesOn(const ProviderPlaces::Recipe &wanted, bool able)
         return true;
     }
     // Nobody asked for what Omargo found out by itself, so that waits until the
-    // conversation is over. It presses at a place only when it may both ways.
-    if (made.automatic && wanted.automatic && made.isSameModel(wanted) && engine->idle() >= 0 && engine->idle() < places.conversation) {
+    // conversation is over. It presses at a place only when it may both ways. Who turned
+    // the switch off and changed nothing asked for nothing else either.
+    const Entry &here = *entry(wanted.provider);
+    if (made.automatic && (wanted.automatic || made.profile == wanted.profile || wanted.profile == this->able(here, best(here))) && made.isSameModel(wanted) && engine->idle() >= 0 && engine->idle() < places.conversation) {
         made.points = made.points && wanted.points;
         engine->setPointing(made.points);
         return true;
@@ -1820,6 +1834,9 @@ void Providers::Private::keepFound(const QString &id, const ProviderPlaces::Reci
         next["tested"] = testRecord(now, good);
     }
     comparisons.remove(comparisonKey(id, of.address, of.model));
+    // Omargo found it out, also when the user turned the switch off since: see goesOn().
+    if (engine && made.provider == id && made.model == of.model)
+        made.automatic = true;
     settings->setModelOptions(id, LocalProfile::endpoint(of.address), of.model, next);
 }
 
@@ -2048,7 +2065,7 @@ void Providers::findBest(const QString &id) {
     const Entry *entry = d->entry(id);
     if (!entry || !isKind(id, "local") || d->searches.contains(id) || d->trials.contains(id) || d->tests.contains(id))
         return;
-    QString why = d->elsewhere(id);
+    QString why = d->elsewhere(*d->entry(id));
     if (!why.isEmpty() || !d->ready(*entry, &why)) {
         d->searchNotes[id] = why;
         emit changed();
@@ -2117,7 +2134,7 @@ void Providers::compare(const QString &id) {
     const Entry *entry = d->entry(id);
     if (!entry || !isKind(id, "local") || d->trials.contains(id) || d->searches.contains(id))
         return;
-    QString why = d->elsewhere(id);
+    QString why = d->elsewhere(*d->entry(id));
     const ProviderPlaces::Recipe now = d->recipe(*entry);
     if (!why.isEmpty() || !d->ready(*entry, &why)) {
         d->tellComparison(now, {}, true, why);
@@ -2162,19 +2179,27 @@ void Providers::compare(const QString &id) {
         const Entry &entry = *d->entry(id);
         if (d->chosen(entry) != now.model || d->placeOf(entry) != endpoint)
             return;
-        // No other server has more to say about it than its last list did.
-        if (!ollama) {
-            m_settings->setModelOption(id, endpoint, now.model, "calibration", found.kept());
+        const auto keep = [this, id, endpoint, model = now.model, found] {
+            QJsonObject next{{"calibration", found.kept()}};
+            // The newest that is known of these settings, also for when Omargo chooses them.
+            FoundSettings searched = d->found(*d->entry(id));
+            if (searched.isThere() && searched.pointing().isAbout(found.digest, found.profile)) {
+                searched.hits = found.hits;
+                searched.pictures = found.of;
+                next["found"] = searched.kept();
+            }
+            m_settings->setModelOptions(id, endpoint, model, next);
             emit changed();
-            return;
-        }
-        d->askVersion(d->addressOf(entry), now.model, [this, id, endpoint, model = now.model, found](const Private::Standing &standing) {
+        };
+        // No other server has more to say about it than its last list did.
+        if (!ollama)
+            return keep();
+        d->askVersion(d->addressOf(entry), now.model, [this, keep, found](const Private::Standing &standing) {
             if (standing.version != found.digest) {
                 d->look("ollama", true);
                 return;
             }
-            m_settings->setModelOption(id, endpoint, model, "calibration", found.kept());
-            emit changed();
+            keep();
         });
     });
     connect(trial, &ModelTrial::finished, this, [this, id, trial, tell](const QString &message) {
@@ -2281,7 +2306,7 @@ void Providers::test(const QString &id) {
         emit tested(id, false, tr("This model is busy with made-up tasks already. Try again when that is over."));
         return;
     }
-    if (const QString why = isKind(id, "local") ? d->elsewhere(id) : QString(); !why.isEmpty()) {
+    if (const QString why = isKind(id, "local") ? d->elsewhere(*d->entry(id)) : QString(); !why.isEmpty()) {
         emit tested(id, false, why);
         return;
     }

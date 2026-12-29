@@ -2366,6 +2366,19 @@ private slots:
         QVERIFY(desk.log.isEmpty());
     }
 
+    // Who wants to be asked about everything hears which window it is.
+    void askingAboutEveryStepNamesTheWindow() {
+        Desk desk;
+        desk.settings.setConfirm("always");
+        desk.desktop.answer("j/binds", someBinds);
+        desk.desktop.answers["j/clients"].replace("\"browser\"", "\"editor\"");
+        ASKED(desk, "Finish the letter and then close this window");
+        desk.ai.act(R"([{"do":"shortcut","text":"Close window"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString("Close this window?"));
+        QVERIFY(desk.assistant.confirmation().value("detail").toString().contains("Page"));
+    }
+
     // Who asks for it has said yes to it, and the app asks about what isn't saved.
     void theWindowTheyWantClosedIsClosed_data() {
         QTest::addColumn<QString>("request");
@@ -2375,6 +2388,7 @@ private slots:
         QTest::newRow("by its name") << "Finish the letter and then close the editor" << "editor" << false;
         QTest::newRow("another one") << "Close the browser if you please" << "editor" << true;
         QTest::newRow("another one, named") << "Close Firefox for a moment please" << "editor" << true;
+        QTest::newRow("a page in the browser") << "Read this page to me and then close it" << "chromium" << true;
         QTest::newRow("no wish") << "Tidy this up for me" << "editor" << true;
         QTest::newRow("a no") << "Tidy this up for me, but don't close this window" << "editor" << true;
         QTest::newRow("a terminal") << "Thanks, that is all. Okay, you can close this window." << "foot" << true;
@@ -4368,6 +4382,53 @@ private slots:
         desk.assistant.ask("and open the folder that it is in");
         QTRY_COMPARE(desk.ai.sent.size(), 1);
         QVERIFY2(desk.ai.sent[0].contains("The recording is saved: ") && desk.ai.sent[0].contains("open the folder"), qPrintable(desk.ai.sent[0]));
+    }
+
+    // "Stopped." has to be true.
+    void stoppingARecordingThatBeginsStopsIt() {
+        Desk desk;
+        desk.records();
+        desk.assistant.ask("Record my screen");
+        QVERIFY(desk.assistant.busy());
+        desk.assistant.stop();
+        QCOMPARE(desk.assistant.answer(), QString("Stopped."));
+        QTest::qWait(400);
+        QVERIFY(desk.recording().isEmpty());
+        // One that was there already isn't what they stop.
+        desk.assistant.ask("Record my screen");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        ASKED(desk, "make a drawing");
+        desk.assistant.stop();
+        QTest::qWait(200);
+        QVERIFY(!desk.recording().isEmpty());
+    }
+
+    // The last they said about it counts, also when they said it later.
+    void theMicrophoneStaysOffWhenTheySaySo() {
+        Desk desk;
+        desk.records();
+        ASKED(desk, "Make a drawing and record my screen with my voice while you do");
+        desk.assistant.ask("without the microphone please");
+        QTRY_VERIFY(!desk.ai.steered.isEmpty());
+        emit desk.ai.caughtUp();
+        desk.ai.act(R"([{"do":"shortcut","text":"Start a screen recording with the microphone"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QVERIFY(desk.assistant.confirmation().value("detail").toString().contains("with your microphone"));
+        QVERIFY(desk.recording().isEmpty());
+    }
+
+    // "Can you pause?" isn't about Omargo when that does nothing.
+    void pausingTheMusicIsNoWaiting() {
+        Desk desk;
+        desk.listens();
+        desk.says("Can you pause?");
+        QTRY_VERIFY(desk.log.contains("key XF86AudioPause") || !desk.ai.sent.isEmpty());
+        // And this is.
+        Desk other;
+        other.listens();
+        other.says("wait a moment");
+        QTest::qWait(600);
+        QVERIFY(other.log.isEmpty() && other.ai.sent.isEmpty());
     }
 
     // The window they had in front of them, and not where the AI went since.

@@ -688,6 +688,12 @@ private slots:
         QCOMPARE(tested[0][2].toString(), QString("Omargo is trying out a model of llama.cpp now. Try this again when that is over."));
         desk.providers.findBest("lmstudio");
         QVERIFY(!desk.providers.find("lmstudio").value("search").toMap().value("running").toBool());
+        // One on another PC shares nothing with it.
+        desk.providers.setAddress("custom", "http://gpu.invalid:8000/v1");
+        tested.clear();
+        desk.providers.test("custom");
+        QTRY_COMPARE(tested.size(), 1);
+        QVERIFY2(!tested[0][2].toString().contains("trying out"), qPrintable(tested[0][2].toString()));
         desk.providers.stopFinding("llamacpp");
         QVERIFY(!desk.providers.current().value("search").toMap().value("running").toBool());
     }

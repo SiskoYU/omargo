@@ -94,7 +94,8 @@ private:
     void load();
     void point(int number);
     void choose(int number);
-    void count(End how, qint64 took);
+    // With what the server said when it broke down over it.
+    void count(End how, qint64 took, const QString &down = {});
     void end(const QString &message);
 
     QList<Setup> m_setups;
@@ -105,7 +106,7 @@ private:
     bool m_loaded = false;
     // Which load is the last one; what comes of the ones before it is too late.
     int m_loads = 0;
-    int m_lateInARow = 0;
+    int m_lateInARow = 0, m_downInARow = 0;
     bool m_over = false, m_held = false;
     // The one task that is going on.
     QObject *m_task = nullptr;

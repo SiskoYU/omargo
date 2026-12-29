@@ -41,6 +41,8 @@ public:
     Outcome outcome() const { return m_outcome; }
     // The trouble is the way to the model, and not what the model made of it.
     bool isOutOfReach() const { return m_outOfReach; }
+    // The server was there, and in trouble itself. Once can be by chance.
+    bool brokeDown() const { return m_brokeDown; }
     // A server that wants a pause, or money, doesn't say anything about it either.
     static bool isOnTheWay(Engine::Problem problem) {
         return problem == Engine::Problem::Unreachable || problem == Engine::Problem::SignIn || problem == Engine::Problem::NotSetUp || problem == Engine::Problem::Limit;
@@ -66,7 +68,7 @@ private:
     // The task without a picture has begun.
     bool m_second = false, m_maySecond = true;
     Outcome m_outcome = Open;
-    bool m_outOfReach = false;
+    bool m_outOfReach = false, m_brokeDown = false;
     qint64 m_took = 0;
     std::optional<QPointF> m_spot;
     Engine::Timing m_timing;

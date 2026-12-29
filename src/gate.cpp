@@ -69,11 +69,16 @@ bool isChat(const Window &window) {
     return hasPart(window, apps) || isSite(window, sites);
 }
 
-bool isMail(const Window &window) {
+// All of the window is for mail, also when it is a web app.
+bool isMailApp(const Window &window) {
     static const QSet<QString> apps{"thunderbird", "betterbird", "geary", "evolution", "kmail", "kmail2", "mailspring", "claws", "sylpheed",
                                     "trojita", "mail", "outlook", "protonmail", "hey", "gmail", "tutanota", "tuta", "bluemail", "fastmail"};
+    return hasPart(window, apps);
+}
+
+bool isMail(const Window &window) {
     static const QSet<QString> sites{"gmail", "outlook", "proton mail", "fastmail", "hey", "yahoo mail", "tuta mail", "icloud mail", "zoho mail"};
-    return hasPart(window, apps) || isSite(window, sites);
+    return isMailApp(window) || isSite(window, sites);
 }
 
 // Where what is taken out is a part of a text, a table or a drawing, and Ctrl+Z
@@ -728,11 +733,18 @@ Verdict judgeAddressBar(const Step &step, const QString &typed) {
 }
 
 // Where a mail is written. A chat beside the mail has a field for messages too, and
-// that one sends at once.
+// that one sends at once, whatever it is called: in Gmail it is "History is on". So only
+// a whole document may do without a name.
 bool isMailText(const Window &window, const Element &focus) {
     // Whole words: somebody can be called Metin or Peabody, and a room "Corporate".
     static const QRegularExpression text("\\b(body|\\p{L}*tekst|\\p{L}{6,}text|corps|cuerpo|corpo|treść|текст|тело|gövde(si)?|metni)\\b|本文|正文|본문", QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
-    return isMail(window) && isEditable(focus) && roleHas(focus, {"document", "area", "paragraph", "multi"}) && (!Labels::saysMessage(focus.name) || text.match(focus.name).hasMatch());
+    return isMail(window) && isEditable(focus) && roleHas(focus, {"document", "area", "paragraph", "multi"})
+        && (text.match(focus.name).hasMatch() || (roleHas(focus, {"document", "paragraph"}) && !Labels::saysMessage(focus.name)));
+}
+
+// Where Enter sends what is in it.
+bool isMessageBox(const Window &window, const Element &focus) {
+    return focus.isValid() && !isMailText(window, focus) && (Labels::saysMessage(focus.name) || (isMail(window) && isEditable(focus) && roleHas(focus, {"area", "multi"})));
 }
 
 Verdict judgeEnter(const Step &step) {
@@ -765,12 +777,11 @@ Verdict judgeEnter(const Step &step) {
         return go();
     // In the text of a mail it begins a new line. What sends that is a button, or Enter
     // together with Ctrl.
-    const bool message = focus.isValid() && Labels::saysMessage(focus.name) && !isMailText(step.window, focus);
-    if (message || isChat(step.window))
+    if (isMessageBox(step.window, focus) || isChat(step.window))
         return ask(Labels::Send, name.isEmpty() ? pressingEnter(step) : described(focus, name, step.window));
     if (const Labels::Topic said = saidOf(step, Labels::topic(headOf(step.action.target))); said != Labels::None)
         return askAbout(said, headOf(step.action.target), also(pressingEnter(step), Gate::tr("The AI calls it “%1”.").arg(Labels::shown(step.action.target))));
-    if (isBrowser(step.window) && focus.isValid()) {
+    if (isBrowser(step.window) && focus.isValid() && !isMailText(step.window, focus)) {
         // Enter in a field sends its form off.
         const Labels::Topic about = Labels::topic(page);
         if (about == Labels::Pay || about == Labels::SignIn || about == Labels::Account)
@@ -1358,7 +1369,7 @@ Gate::Verdict Gate::judge(const Step &step, const Rules &rules) {
 }
 
 bool Gate::sendsOnEnter(const Window &window, const Element &focus) {
-    return !isSearch(focus) && (isChat(window) || (Labels::saysMessage(focus.name) && !isMailText(window, focus)));
+    return !isSearch(focus) && (isChat(window) || isMessageBox(window, focus));
 }
 
 bool Gate::isPrivate(const Window &window, const QStringList &privateApps) {
@@ -1473,23 +1484,27 @@ bool Gate::isAt(const QString &place, const Window &window) {
 bool Gate::isMeant(const QString &called, const Window &window, bool *named) {
     static const QSet<QString> any{"the", "this", "that", "these", "it", "its", "one", "my", "your", "our", "window", "app", "application", "program", "screen", "current", "active", "open", "whole", "thing", "here", "there", "now", "again",
                                    "de", "het", "deze", "dit", "die", "dat", "mijn", "je", "jouw", "ons", "venster", "raam", "programma", "scherm", "huidige", "hier", "daar", "nu", "weer", "ding", "hele",
-                                   "das", "dieses", "fenster", "programm", "hier", "jetzt", "a", "an", "of", "in", "with", "van", "met", "een"};
-    static const QSet<QString> browser{"browser", "internet", "webbrowser"}, mail{"mail", "email", "mailbox", "inbox", "mailprogramma"},
+                                   "das", "dieses", "diesen", "den", "der", "dem", "mein", "meinen", "fenster", "programm", "hier", "jetzt", "a", "an", "of", "in", "with", "van", "met", "een"};
+    static const QSet<QString> whole{"window", "app", "application", "program", "venster", "raam", "programma", "fenster", "programm"};
+    static const QSet<QString> browser{"browser", "internet", "webbrowser", "web"}, mail{"mail", "email", "mailbox", "inbox", "mailprogramma"},
         drawing{"drawing", "tekening", "tekenprogramma", "paint"};
     // Where there are tabs, the title is that of one of them, and closing the window closes
     // them all.
     const bool hasTabs = isBrowser(window) || isWorkshop(window) || isFileManager(window);
     const QStringList here = Labels::words((hasTabs ? QString() : window.title + ' ') + appName(window) + ' ' + window.appClass);
     *named = false;
-    for (const QString &word : Labels::words(called)) {
+    bool saysWindow = false;
+    for (const QString &word : Labels::words(QString(called).replace("e-mail", "email", Qt::CaseInsensitive))) {
+        saysWindow = saysWindow || whole.contains(word);
         if (any.contains(word))
             continue;
         *named = true;
         // All of it has to fit: "the mail in the browser".
-        if (!here.contains(word) && !(isBrowser(window) && browser.contains(word)) && !(isMail(window) && mail.contains(word)) && !(isDrawing(window) && drawing.contains(word)))
+        if (!here.contains(word) && !(isBrowser(window) && browser.contains(word)) && !((hasTabs ? isMailApp(window) : isMail(window)) && mail.contains(word)) && !(isDrawing(window) && drawing.contains(word)))
             return false;
     }
-    return true;
+    // "Read this page and close it": what is open in it, and not all of the browser.
+    return *named || saysWindow || !isBrowser(window) || window.appClass.contains("__");
 }
 
 bool Gate::isNamed(const QString &said, const QString &place) {

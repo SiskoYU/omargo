@@ -71,17 +71,42 @@ void Recorder::run(const QString &own, Done done) {
         with << "--with-desktop-audio";
     if (own.contains("microphone"))
         with << "--with-microphone-audio";
+    const auto beginning = std::make_shared<Beginning>();
+    if (!stops)
+        m_beginning = beginning;
     // First as it is: the command to begin ends one that runs, and the other way round.
-    ask([this, stops, with, done](std::optional<bool> records) {
-        if (!records)
+    ask([this, stops, with, beginning, done = Done([this, beginning, done](const Outcome &outcome) {
+        if (m_beginning == beginning)
+            m_beginning.reset();
+        done(outcome);
+    })](std::optional<bool> records) {
+        if (!beginning->wanted)
+            done({false, false, {}, tr("The recording was stopped before it began.")});
+        else if (!records)
             done({false, false, {}, tr("Omarchy doesn't say whether the screen is being recorded, so nothing was changed.")});
         else if (*records != stops)
             done({false, true, {}, stops ? tr("The screen wasn't being recorded.") : tr("The screen is being recorded already.")});
         else if (stops)
             stop(done);
         else
-            start(with, done);
+            start(with, [this, beginning, done](const Outcome &outcome) {
+                if (beginning->wanted || !outcome.ok)
+                    return done(outcome);
+                stop([beginning, done](const Outcome &ended) {
+                    if (!ended.ok && beginning->goesOn)
+                        beginning->goesOn();
+                    done(ended);
+                });
+            });
     });
+}
+
+void Recorder::giveUp(std::function<void()> goesOn) {
+    if (!m_beginning)
+        return;
+    m_beginning->wanted = false;
+    m_beginning->goesOn = std::move(goesOn);
+    m_beginning.reset();
 }
 
 void Recorder::start(const QStringList &with, Done done) {

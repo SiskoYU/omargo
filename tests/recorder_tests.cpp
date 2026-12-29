@@ -21,7 +21,8 @@ case "$*" in
   [ -e empty ] || echo film > film.mp4
   echo "something else first"; echo "$PWD/film.mp4" ;;
 *) [ -e recording ] && { rm recording; exit; }
-  [ -e broken ] || touch recording ;;
+  [ -e broken ] || touch recording
+  [ -e slow ] && sleep 1 ;;
 esac
 )sh";
 
@@ -112,6 +113,46 @@ private slots:
         const qsizetype before = asked().size();
         QVERIFY(after(recorder, "record").error.contains("nothing was changed"));
         QCOMPARE(asked().size(), before + 1);
+    }
+
+    // Whoever stops it while it begins has none.
+    void whatIsNotWantedAfterAllEnds() {
+        Recorder recorder(file("record"));
+        std::optional<Recorder::Outcome> outcome;
+        const auto told = [&](const Recorder::Outcome &one) { outcome = one; };
+        const auto never = [] { QFAIL("It has ended"); };
+        // Before it began.
+        recorder.run("record", told);
+        recorder.giveUp(never);
+        QTRY_VERIFY(outcome.has_value());
+        QVERIFY(!outcome->ok && !is("recording"));
+        QCOMPARE(asked(), QStringList{"--status"});
+        // And while it did.
+        put("slow");
+        outcome.reset();
+        recorder.run("record", told);
+        QTRY_VERIFY(is("recording"));
+        QVERIFY(!outcome);
+        recorder.giveUp(never);
+        QTRY_VERIFY(!is("recording"));
+        QTRY_VERIFY(outcome.has_value());
+        QFile::remove(file("slow"));
+        // Once there is one, that is no longer what it is about.
+        QVERIFY(after(recorder, "record").ok);
+        recorder.giveUp(never);
+        QTest::qWait(200);
+        QVERIFY(is("recording"));
+        QVERIFY(after(recorder, "record stop").ok);
+        // One that doesn't end is told of.
+        put("stubborn");
+        put("slow");
+        outcome.reset();
+        int goingOn = 0;
+        recorder.run("record", told);
+        QTRY_VERIFY(is("recording"));
+        recorder.giveUp([&] { ++goingOn; });
+        QTRY_COMPARE(goingOn, 1);
+        QVERIFY(is("recording"));
     }
 
     // Whoever quits Omargo right after "stop" still gets the whole recording.
