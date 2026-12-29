@@ -21,8 +21,8 @@ Window {
     property var known: ({ count: 0, examples: [] })
     readonly property bool roomy: height >= 520
     readonly property int margin: width < 480 ? 18 : 32
-    // About what the longest page takes, so that the title of each is at the same height.
-    readonly property int tallest: 450
+    // What the longest page takes, also in wide letters, so that the title of each is at the same height.
+    readonly property int tallest: 540
 
     readonly property var pages: [
         { title: qsTr("Ask your desktop"), looks: whatItDoes,

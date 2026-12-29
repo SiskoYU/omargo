@@ -130,8 +130,14 @@ SettingsPage {
         property bool opening: false
         onHeightChanged: {
             if (opening)
-                Qt.callLater(page.reveal, apps);
+                opened.restart();
             opening = false;
+        }
+        // Goes with the page when that is closed, which Qt.callLater() doesn't.
+        Timer {
+            id: opened
+            interval: 0
+            onTriggered: page.reveal(apps)
         }
         sign: "shield"
         title: qsTr("Apps it never looks at")
@@ -295,7 +301,8 @@ SettingsPage {
                 font.pixelSize: 13
             }
         }
-        RowLayout {
+        Flow {
+            Layout.fillWidth: true
             visible: debugLog.path !== ""
             spacing: 8
             RoomButton {

@@ -68,6 +68,18 @@ struct Letters {
     double scale = 1; // So many pixels of image for one of the original.
 
     QRectF inOriginal(const QRectF &box) const { return {corner + box.topLeft() / scale, box.size() / scale}; }
+
+    // Only as large as what is written in it. Tesseract now and then draws the box of a
+    // word some pixels too wide, and then the button beside it seems to touch it.
+    QRect trimmed(const QRect &box) const {
+        QRect inked;
+        const QRect in = box & image.rect();
+        for (int y = in.top(); y <= in.bottom(); ++y)
+            for (int x = in.left(); x <= in.right(); ++x)
+                if (image.constScanLine(y)[x] < 170)
+                    inked |= QRect(x, y, 1, 1);
+        return inked.isNull() ? box : inked;
+    }
 };
 
 // Dark letters on white, whatever the colours were: white on a blue button on a
@@ -321,9 +333,9 @@ QList<Word> wordsIn(const QString &table, const Letters &letters) {
         const QStringList cells = row.split('\t');
         if (cells.size() < 12 || cells[0] != "5" || !isWord(cells[11]))
             continue;
-        const QRectF box(cells[6].toDouble(), cells[7].toDouble(), cells[8].toDouble(), cells[9].toDouble());
+        const QRect box(cells[6].toInt(), cells[7].toInt(), cells[8].toInt(), cells[9].toInt());
         if (box.isValid())
-            words << Word{cells[11].trimmed(), letters.inOriginal(box), cells.mid(1, 4).join('.'), cells[10].toDouble()};
+            words << Word{cells[11].trimmed(), letters.inOriginal(letters.trimmed(box)), cells.mid(1, 4).join('.'), cells[10].toDouble()};
     }
     return words;
 }
@@ -476,6 +488,14 @@ Reader::Found foundAt(const QList<Word> &words, const QPointF &point) {
         texts << inOneLine(thing.words);
         QList<Word> sure = thing.words;
         sure.removeIf([&](const Word &word) { return !isClear(word); });
+        // Nor that bin when it is about as large as the letters: it doesn't stand on their line.
+        const QList<Word> names = sure;
+        sure.removeIf([&](const Word &word) {
+            return word.letters() < 3 && std::any_of(names.begin(), names.end(), [&](const Word &name) {
+                const double lower = qAbs(word.foot() - name.foot());
+                return name.letters() >= 3 && lower > 0.1 * usual && lower < 0.5 * usual;
+            });
+        });
         while (!sure.isEmpty() && sure.first().letters() < 2)
             sure.removeFirst();
         while (!sure.isEmpty() && sure.last().letters() < 2)

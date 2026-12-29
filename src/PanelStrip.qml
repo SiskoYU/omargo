@@ -117,7 +117,8 @@ Item {
         return step >= 5 ? 8 : width >= 1600 ? 24 : width >= 1000 ? 16 : 10;
     }
     function barsAt(step: int): int {
-        return step < 6 ? 24 : step < 7 ? 10 : 5;
+        // With a field to type in as well as a button to go on, the narrowest has no room for any.
+        return step < 6 ? 24 : step < 7 ? 10 : panel.adding && paused ? 0 : 5;
     }
     function words(step: int, label: real, said: real): real {
         // Without a label over it there is room for more than one line.
@@ -136,7 +137,7 @@ Item {
         if (step < 5)
             sum += 10 + Math.max(nameSize.advanceWidth, step < 4 ? Math.min(180, modelSize.advanceWidth) : 0);
         if (sound.visible)
-            sum += gap + talk.implicitWidth + (wave.wanted ? 6 + barsAt(step) * 5 - 2 : 0);
+            sum += gap + talk.implicitWidth + (wave.wanted && barsAt(step) > 0 ? 6 + barsAt(step) * 5 - 2 : 0);
         if (step < 6)
             sum += gap + 1;
         if (debugLog.on)
@@ -159,7 +160,7 @@ Item {
                 sum += 2 * gap + 1 + words(step, understoodSize.advanceWidth, listenerSize.advanceWidth);
         }
         if (typing) {
-            sum += gap + (step >= 5 ? 110 : panel.adding ? 200 : 240);
+            sum += gap + (step >= 5 ? Math.max(110, Math.ceil(invitationInShort.advanceWidth) + 32) : panel.adding ? 200 : 240);
             if (whole)
                 sum += gap + words(0, toldLabelSize.advanceWidth, toldSize.advanceWidth) + 12 + (panel.notice === "" ? 32 : panel.noticeAction !== "" ? helping.spelledOut : 0);
             if (chores.wanted && step < 3)
@@ -213,6 +214,7 @@ Item {
     Size { id: listenerSize; text: strip.listener }
     LabelSize { id: toldLabelSize; text: strip.toldLabel }
     Size { id: toldSize; text: strip.plain ? strip.told : "" }
+    Size { id: invitationInShort; pixels: Look.entry; text: strip.panel.adding ? qsTr("Add this") : qsTr("Ask me") }
     Size { id: invitation; pixels: Look.entry; text: strip.panel.adding ? qsTr("Add something to this") : qsTr("Ask, or tell me what to do") }
     LabelSize { id: aiLabelSize; text: ai.label }
     Size { id: aiSize; text: ai.words }
@@ -473,7 +475,7 @@ Item {
                 id: wave
                 objectName: "wave"
                 readonly property bool wanted: settings.showsLevels && strip.open
-                visible: wanted
+                visible: wanted && bars > 0
                 bars: strip.barsAt(strip.tight)
                 live: visible && strip.panel.visible && (strip.panel.state === "listening" || (voice.speaking && !strip.aloof))
             }
@@ -671,7 +673,7 @@ Item {
                     anchors.topMargin: 4
                     anchors.leftMargin: 11
                     sign: strip.tight >= 5 ? "" : strip.panel.adding ? "plus" : "pen"
-                    placeholder: frame.width - 60 < invitation.advanceWidth ? (strip.panel.adding ? qsTr("Add this") : qsTr("Ask me")) : invitation.text
+                    placeholder: frame.width - 60 < invitation.advanceWidth ? invitationInShort.text : invitation.text
                     previous: strip.panel.adding ? "" : strip.panel.previous
                     adding: strip.panel.adding
                     canSetUp: false
@@ -703,7 +705,8 @@ Item {
         Words {
             id: hint
             objectName: "hint"
-            readonly property int room: strip.width >= 1600 ? Math.max(190, Math.ceil(keysSize.advanceWidth) + 1) : 190
+            // On two lines the second begins at the last word that didn't fit on the first.
+            readonly property int room: Math.max(190, Math.ceil(keysSize.advanceWidth * (strip.width >= 1600 ? 1 : 0.68)) + 1)
             Layout.preferredWidth: room
             visible: strip.panel.open && strip.tight < 1
             text: {
