@@ -490,6 +490,8 @@ Verdict judgePress(const Step &step) {
     QString asked;
     if (yes) {
         read = Labels::warning(step.seen);
+        if (read == Labels::Settings && known)
+            read = Labels::warning(Labels::withoutResetButton(step.seen));
         // "There are unsaved changes. Save them?" Nothing is lost with a yes to that.
         if (read == Labels::Discard && Labels::saysYes(known ? element.name : called) && Labels::savesWithYes(step.seen))
             read = Labels::None;

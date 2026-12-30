@@ -273,6 +273,18 @@ private slots:
         row("ok to paying", click(firefox).on("button", "Continue").sees("Your card will be charged €20 Continue"), "ask", "pay");
         row("ok in a window that asks", click(window("org.example.App", "Delete project?")).on("button", "OK"), "ask", "delete");
         row("plain ok", click(editor).on("button", "OK").sees("Font size 12 OK"), "go", "step");
+        // As it is read there, with room between the buttons.
+        const Window dialog = window("soffice", "Position and Size");
+        row("ok next to a reset", click(dialog).on("button", "OK").sees("Fit height to text\nHelp\nReset\nCancel\nG%"), "go", "step");
+        row("ok next to a reset, in Dutch", click(dialog).on("button", "OK").sees("Breedte\nHulp\nResetten\nAnnuleren\nOK"), "go", "step");
+        row("apply next to a reset", click(dialog).on("button", "Apply").sees("Width\nHelp\nReset\nApply\nCancel\nOK"), "go", "step");
+        row("ok next to a reset, on one line", click(dialog).on("button", "OK").sees("Width\nHelp Reset Cancel OK"), "go", "step");
+        row("ok to a reset", click(dialog).on("button", "OK").sees("Reset all settings?\nHelp\nReset\nCancel\nOK"), "ask", "settings");
+        row("ok under a reset", click(dialog).on("button", "OK").sees("Reset\nCancel\nOK"), "ask", "settings");
+        row("ok to a reset between them", click(dialog).on("button", "OK").sees("Help\nReset?\nCancel\nOK"), "ask", "settings");
+        row("ok in a window called reset", click(window("soffice", "Reset")).on("button", "OK").sees("Help\nReset\nCancel\nOK"), "ask", "settings");
+        row("ok to deleting next to a reset", click(files).on("button", "OK").sees("Delete 14 files?\nHelp\nReset\nCancel\nOK"), "ask", "delete");
+        row("a reset itself", click(dialog).on("button", "Reset").sees("Help\nReset\nCancel\nOK"), "ask", "settings");
         row("ja op een vraag", click(files).on("button", "Ja").sees("Wil je deze map definitief verwijderen? Nee Ja"), "ask", "delete");
         row("save", click(editor).on("button", "Save"), "go", "step");
         row("next", click(firefox).on("button", "Next").sees("Next"), "go", "step");

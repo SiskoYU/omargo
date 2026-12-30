@@ -39,6 +39,9 @@ public:
     // A question or warning whose "OK" is as risky as what it asks about:
     // "These 14 files will be deleted".
     static Topic warning(const QString &text);
+    // The same text without a "Reset" that stands between "Help" and "Cancel", as in every
+    // dialog of LibreOffice: that is what another button does.
+    static QString withoutResetButton(const QString &text);
 
     // The words that make it that, without what else was read around them: "Delete"
     // in "vie marks <n Block Delete we". A whole sentence stays whole, for whoever

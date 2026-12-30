@@ -1638,6 +1638,17 @@ Labels::Topic Labels::warning(const QString &text) {
     return worst;
 }
 
+QString Labels::withoutResetButton(const QString &text) {
+    static const Index help = indexOf("help|hulp|hilfe|aide|ayuda|ajuda|aiuto|guida|hjælp|hjälp|hjelp|ohje|pomoc|nápověda|yardım|справка|довідка|ヘルプ|도움말|帮助|說明|مساعدة|עזרה");
+    static const QRegularExpression asks("[?？]");
+    QStringList lines = text.split('\n', Qt::SkipEmptyParts);
+    for (qsizetype i = 1; i + 1 < lines.size(); ++i)
+        if (words(lines[i]).size() == 1 && topic(lines[i], Button) == Settings && !lines[i].contains(asks) && isAny(help, lines[i - 1], true)
+            && (isWayBack(lines[i + 1]) || isYes(lines[i + 1])))
+            lines.removeAt(i);
+    return lines.join('\n');
+}
+
 bool Labels::isYes(const QString &label) {
     static const Index index = indexOf(yesWords);
     for (const QList<Word> &words : readings(label))
