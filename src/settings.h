@@ -18,6 +18,9 @@ class Settings : public QObject {
     Q_PROPERTY(QString confirm READ confirm WRITE setConfirm NOTIFY changed)
     // "calm", "balanced" or "fast": how quickly the pointer travels.
     Q_PROPERTY(QString speed READ speed WRITE setSpeed NOTIFY changed)
+    // Whether to ask before one window is closed. A terminal and all windows at once are
+    // asked about in any case. What isn't saved is up to the app, and not every one asks.
+    Q_PROPERTY(bool asksToClose READ asksToClose WRITE setAsksToClose NOTIFY changed)
     // Whether it looks once more at what it made, after the answer, and puts right what
     // isn't. That takes one more question to the AI.
     Q_PROPERTY(bool checks READ checks WRITE setChecks NOTIFY changed)
@@ -79,6 +82,8 @@ public:
     void setConfirm(const QString &value) { set("confirm", value); }
     QString speed() const { return text("speed"); }
     void setSpeed(const QString &value) { set("speed", value); }
+    bool asksToClose() const { return value("asksToClose").toBool(); }
+    void setAsksToClose(bool value) { set("asksToClose", value); }
     bool checks() const { return value("checks").toBool(); }
     void setChecks(bool value) { set("checks", value); }
     QString instructions() const { return text("instructions"); }

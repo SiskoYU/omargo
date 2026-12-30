@@ -156,6 +156,9 @@ public:
         Recorder *recorder = nullptr;
     };
     explicit Assistant(const Parts &parts, QObject *parent = nullptr);
+    // A model on the short way is asked also when only one answer is possible, to see
+    // what it makes of it.
+    void letModelChoose(bool always);
     ~Assistant() override;
 
     QString state() const { return m_state; }

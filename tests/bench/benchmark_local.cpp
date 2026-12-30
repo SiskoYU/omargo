@@ -125,6 +125,8 @@ struct BenchDesk : DeskWith<LocalProviders> {
     bool isReady = false;
     BenchDesk(const QString &model, const LocalProfile &profile, const QJsonObject &calibration) {
         settings.setProviderOption("ollama", "model", model);
+        // It is the model that is measured, also where the app itself would know enough.
+        assistant.letModelChoose(true);
         if (!calibration.isEmpty())
             settings.setModelOption("ollama", LocalProfile::endpoint(ollamaAddress), model, "calibration", calibration);
         providers.refreshOne("ollama");

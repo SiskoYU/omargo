@@ -75,6 +75,8 @@ struct WholeDesk : DeskWith<OllamaProviders> {
             settings.setModelOptions("ollama", LocalProfile::endpoint(OllamaProviders::address), model, {{"automatic", QJsonObject{{"on", false}}}, {"profile", profile->kept()}});
         settings.setProviderOption("ollama", "model", model);
         eyes.elements = gallery();
+        // What the model is asked, and what comes of what it says.
+        assistant.letModelChoose(true);
         // Whatever was clicked last has the keyboard.
         eyes.holds = [this] {
             for (const Element &element : std::as_const(eyes.elements))
@@ -86,6 +88,21 @@ struct WholeDesk : DeskWith<OllamaProviders> {
     }
     bool ready() { return providers.current().value("state") == "ready"; }
     int clicks() const { return int(log.count("left down")); }
+};
+
+// A model that takes the short way, and is asked also when only one answer is possible.
+struct ChoosingDesk : Desk {
+    ChoosingDesk() {
+        ai.ways.compact = true;
+        assistant.letModelChoose(true);
+    }
+};
+// The same as the user has it.
+struct ShortDesk : Desk {
+    template <typename... Rest> explicit ShortDesk(Rest... rest) : Desk(rest...) {
+        ai.ways.compact = true;
+        eyes.elements = gallery();
+    }
 };
 
 QJsonObject tool(const QJsonObject &body, const QString &name) {
@@ -494,8 +511,7 @@ private slots:
         QCOMPARE(curly.text, QString::fromUtf8("it’s fine"));
         // How the model writes it doesn't matter.
         QVERIFY(!Compact::match("Type \"line one\nline two\" in the search field", seen, {}).isValid());
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.eyes.holder = gallery()[3];
         desk.assistant.ask(QString::fromUtf8("Type “it’s  fine” in the search field"));
@@ -1125,6 +1141,285 @@ private slots:
         QCOMPARE(server.chats[4]["messages"].toArray().size(), 10);
     }
 
+    // Nothing is left to choose when they say the full name of the one thing that has it.
+    // Whatever could be a place, a kind of thing, a description or a part of a name is for
+    // the model to weigh, and an empty target here says so.
+    void onlyAFullNameNeedsNoModel_data() {
+        QTest::addColumn<QStringList>("names");
+        QTest::addColumn<QString>("request");
+        QTest::addColumn<QString>("target");
+        const auto on = [](const QStringList &names, const QList<std::pair<const char *, const char *>> &all) {
+            for (const auto &[request, target] : all)
+                QTest::newRow(qPrintable(names.join('/') + ": " + request)) << names << QString::fromUtf8(request) << QString::fromUtf8(target);
+        };
+        // A field ends in a colon here, a text in a full stop, and a list item in a dash.
+        on({"Overview", "Albums", "Settings", "Search:", "Pine Forest", "Waterfall"},
+           {{"I want to browse my albums. Click the Albums button once.", "Albums"}, {"Where can I find the settings? Circle the correct button without clicking.", "Settings"},
+            {"Where are the settings?", "Settings"}, {"Waar zijn de Settings?", "Settings"}, {"Click Waterfall once", "Waterfall"}, {"Click \"Pine Forest\"", "Pine Forest"},
+            {"Tap the button called Albums", "Albums"}, {"Druk op de knop Albums", "Albums"}, {"Type only the word tulips in the search field. Do not press Enter.", "Search"},
+            {"Type \"red and blue boats\" in the search field", "Search"}, {"Typ het woord tulpen in het veld Search, zonder op Enter te drukken.", "Search"},
+            {"Fill the search field with tulips please", "Search"}, {"Vul tulpen in bij Search", "Search"}, {"Put windmills in the search box. Leave the search unsubmitted.", "Search"},
+            // A part of a name, or not the name as it was said.
+            {"Where is the forest?", ""}, {"Click this Albums button", ""}, {"Where are my albums?", ""}, {"Click Albums in this window", ""}, {"Type tulips in the text field", ""},
+            {"I want to see the photos. Click Albums.", ""}});
+        // Places and kinds of things.
+        on({"Garden tips", "First", "Last", "Other", "Left", "Link", "Image"},
+           {{"Click the first link once", ""}, {"Click the last button once", ""}, {"Where is the other button?", ""}, {"Klik op de knop Left", ""}, {"Click the link once", ""},
+            {"Where is the image?", ""}, {"Click \"First\" once", "First"}, {"Click the \"Link\" button", "Link"}, {"Click Garden tips once", "Garden tips"}});
+        on({"Eerste", "Laatste", "Andere", "Rechts", "Knop"},
+           {{"Klik op de eerste knop", ""}, {"Waar is de laatste knop?", ""}, {"Klik op de andere knop", ""}, {"Waar is de knop rechts?", ""}, {"Klik op de knop", ""}});
+        on({"Email:", "First:", "Address:", "Search:"},
+           {{"Type \"Anna\" in the first field", ""}, {"Type \"example.org\" in the address bar", ""}, {"Type \"Main Street\" in the address field", "Address"},
+            {"Type \"Anna\" in the \"First\" field", "First"}, {"Type \"me@example.org\" in the email field", "Email"},
+            // What isn't between quotes can be a description, but hardly in a search field.
+            {"Type username in the email field", ""}, {"Type Anna in the email field", ""}, {"Type tulips in the search bar", "Search"}});
+        // The end of the name was left out, or belongs to another.
+        on({"Open", "Open in app", "Center"}, {{"Click Open in the app", ""}, {"Click the center of the screen", ""}, {"Click Open once", "Open"}});
+        on({"Inbox (12)", "Drafts"}, {{"Where is the inbox?", ""}, {"Click Drafts once", "Drafts"}});
+        // The same name twice, of whatever kind.
+        on({"Order", "Order."}, {{"Where is the order?", ""}, {"Click Order once", "Order"}});
+        on({"Archive", "Archive-"}, {{"Click Archive once", ""}, {"Where is Archive?", ""}});
+        on({"Search:", "Search"}, {{"Type tulips in the search field", "Search"}, {"Click the search button once", "Search"}, {"Click Search once", ""}});
+        // That is all there is to say of one that is called just that.
+        on({"Zoeken:", "Naam:"}, {{"Typ tulpen in het zoekveld", "Zoeken"}, {"Typ \"rode tulpen\" in de zoekbalk", "Zoeken"}});
+        on({"Search mail:", "Name:"}, {{"Type tulips in the search field", ""}});
+        on({"Zoeken:", "Search or enter address:"}, {{"Typ tulpen in het zoekveld", ""}});
+        // Nothing that can be used: a question about the world, most likely.
+        on({"Paris.", "Madrid-"}, {{"Where is Paris?", ""}, {"Where is Madrid?", ""}});
+        // Once is a choice of its own.
+        on({"Toelaten", "Eén keer toelaten"}, {{"Klik op Toelaten één keer", ""}});
+        on({"Sta toe"}, {{"Klik op Sta toe eenmaal", ""}});
+    }
+    void onlyAFullNameNeedsNoModel() {
+        QFETCH(QStringList, names);
+        QFETCH(QString, request);
+        QFETCH(QString, target);
+        Observation seen = seenAs({1280, 800}, {1000, 500, 800, 600});
+        const Element like = seen.elements.first();
+        seen.elements.clear();
+        for (QString name : std::as_const(names)) {
+            Element one = like;
+            one.id = seen.elements.size() + 1;
+            one.box.translate(0, 60 * one.id);
+            one.editable = name.endsWith(':');
+            one.role = one.editable ? "text field" : name.endsWith('.') ? "text" : name.endsWith('-') ? "list item" : "button";
+            if (one.role != "button")
+                name.chop(1);
+            one.name = name;
+            seen.elements << one;
+        }
+        const Compact::Task task = Compact::match(request, seen, {});
+        const auto choice = Compact::withoutModel(task, seen);
+        QCOMPARE(choice ? choice->element.name : QString(), target);
+        if (!choice)
+            return;
+        // It is what a model could have said, and nothing else.
+        QCOMPARE(task.meant, QList<int>{choice->element.id});
+        QCOMPARE(choice->tool, QString(task.kind == Compact::Circle ? "mark" : "act"));
+        // Further down on the page, or when it can't be used, it isn't as clear.
+        Observation other = seen;
+        other.beyond << choice->element;
+        other.beyond.last().id = 50;
+        other.beyond.last().box.translate(0, 4000);
+        QVERIFY(!Compact::withoutModel(Compact::match(request, other, {}), other));
+        // Nor with another of that name beside it, even one that can't be used now.
+        other = seen;
+        other.elements << choice->element;
+        other.elements.last().id = 50;
+        other.elements.last().enabled = false;
+        other.elements.last().box.translate(300, 0);
+        QVERIFY(!Compact::withoutModel(Compact::match(request, other, {}), other));
+        other = seen;
+        other.elements[choice->element.id - 1].enabled = false;
+        if (task.kind != Compact::Circle)
+            QVERIFY(!Compact::withoutModel(Compact::match(request, other, {}), other));
+        other = seen;
+        other.elements[choice->element.id - 1].namedByValue = true;
+        QVERIFY(!Compact::withoutModel(Compact::match(request, other, {}), other));
+    }
+
+    // What was cut off or left out of the text isn't typed as if it was said like that.
+    void aTextIsNeverHalfOfWhatTheySaid() {
+        const Observation seen = seenAs({1280, 800}, {1000, 500, 800, 600});
+        for (const char *request : {"Type log in in the search field", "Type sign in into the search field", "Typ log in in het zoekveld", "Fill the search field with buy now",
+                                    "Fill the search field with dance for me", "Vul Jan aub in bij Search", "Typ niks in het zoekveld", "Typ hier tulpen in het zoekveld",
+                                    "Type hashtag sunset in the search field", "Type cats actually dogs in the search field",
+                                    "Typ snel tulpen in het zoekveld", "Typ alvast tulpen in het zoekveld", "Typ eventjes tulpen in het zoekveld", "Typ tulpen nogmaals in het zoekveld",
+                                    "Typ uhm tulpen in het zoekveld", "Typ voorbeeld punt nl in het zoekveld", "Type tulips immediately in the search field"})
+            QVERIFY2(!Compact::match(request, seen, {}).isValid(), request);
+        QCOMPARE(Compact::match("Type \"log in\" in the search field", seen, {}).text, QString("log in"));
+        QCOMPARE(Compact::match("Vul tulpen in in het zoekveld", seen, {}).text, QString("tulpen"));
+        QCOMPARE(Compact::match("Fill the search field with \"buy now\"", seen, {}).text, QString("buy now"));
+    }
+
+    void aNamedControlNeedsNoModel_data() {
+        QTest::addColumn<QString>("request");
+        QTest::addColumn<QString>("answer");
+        QTest::newRow("circle") << "Where are the settings?" << "Here is “Settings”.";
+        QTest::newRow("click") << "I want to browse my albums. Click the Albums button once." << "Pressed “Albums”.";
+        QTest::newRow("type") << "Type tulips in the search field" << "Typed it in “Search”.";
+    }
+    void aNamedControlNeedsNoModel() {
+        QFETCH(QString, request);
+        QFETCH(QString, answer);
+        ShortDesk desk;
+        desk.debugLog.set(true);
+        desk.eyes.holder = gallery()[3];
+        desk.assistant.ask(request);
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.assistant.answer(), answer);
+        QVERIFY(desk.ai.apart.isEmpty() && desk.ai.sent.isEmpty());
+        QCOMPARE(desk.ai.remembered.size(), 1);
+        QCOMPARE(desk.log.count("left down"), answer.startsWith("Here") ? 0 : 1);
+        QCOMPARE(desk.log.contains("typed tulips"), answer.startsWith("Typed"));
+        QCOMPARE(desk.assistant.marks().size(), answer.startsWith("Here") ? 1 : 0);
+        QVERIFY(!desk.log.join(' ').contains("Return"));
+        QVERIFY2(desk.logged().contains("knows which control it is without the AI") && !desk.logged().contains("answered after"), qPrintable(desk.logged()));
+        // Any other request goes on as ever.
+        desk.assistant.ask("What is this window about?");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        emit desk.ai.turnFinished("A page about birds.");
+        QTRY_COMPARE(desk.logged().count("answered after"), 1);
+        // And what comes next without it isn't an answer that took so long.
+        desk.assistant.ask("Where are the settings?");
+        QTRY_COMPARE(desk.assistant.answer(), QString("Here is “Settings”."));
+        QCOMPARE(desk.logged().count("answered after"), 1);
+    }
+
+    // It passes everything that the choice of a model does.
+    void withoutAModelItIsAsCareful() {
+        const QString click = "I want to browse my albums. Click the Albums button once.", type = "Type tulips in the search field";
+        {
+            ShortDesk desk;
+            desk.eyes.elements[1].name = "Delete account";
+            desk.assistant.ask("Click the Delete account button once.");
+            QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+            desk.assistant.confirm(false);
+            QTRY_COMPARE(desk.assistant.answer(), QString("OK, I left it."));
+            QVERIFY(desk.log.isEmpty() && desk.ai.apart.isEmpty() && desk.ai.remembered.size() == 1);
+        }
+        for (const QString &request : {click, QString("Where are the settings?")}) {
+            ShortDesk desk;
+            desk.eyes.takes = 100;
+            desk.assistant.ask(request);
+            QTRY_VERIFY(desk.eyes.looks > 0);
+            desk.desktop.answer("j/locked", R"({"locked":true})");
+            QTRY_COMPARE(desk.assistant.state(), QString("problem"));
+            QVERIFY(desk.log.isEmpty() && desk.assistant.marks().isEmpty() && desk.ai.apart.isEmpty());
+        }
+        {
+            ShortDesk desk;
+            const QRect box = gallery()[2].box;
+            desk.desktop.addWindow(QString(R"({"address":"0x77","class":"notes","title":"Notes","at":[%1,%2],"size":[300,200],"mapped":true,"hidden":false,"floating":true,"workspace":{"id":1,"name":"1"},"monitor":0,"focusHistoryID":7})")
+                                       .arg(box.x() - 20).arg(box.y() - 20).toUtf8());
+            desk.assistant.ask("Where are the settings?");
+            QTRY_COMPARE(desk.assistant.state(), QString("problem"));
+            QVERIFY(desk.assistant.marks().isEmpty());
+        }
+        // Not a letter before the field says that it has the keyboard, and none in a field
+        // that isn't empty any more, a password, or a menu over it.
+        for (const char *holder : {"Search", "Other", "Password", "Written in", "Menu", "Slow", ""}) {
+            const QByteArray who = holder;
+            ShortDesk desk;
+            if (!who.isEmpty())
+                desk.eyes.holder = gallery()[3];
+            if (who == "Other" || who == "Password") {
+                desk.eyes.holder.name = who;
+                desk.eyes.holder.path = "/other";
+                desk.eyes.holder.box.translate(0, 300);
+                desk.eyes.holder.password = who == "Password";
+            } else if (who == "Written in") {
+                desk.eyes.holder.value = "what the user typed";
+            } else if (who == "Slow") {
+                desk.eyes.hesitates = -1;
+            } else if (who == "Menu") {
+                desk.eyes.holds = [&] {
+                    desk.desktop.answer("j/layers", R"({"A":{"levels":{"3":[{"namespace":"omarchy-menu"}]}}})");
+                    return gallery()[3];
+                };
+            }
+            desk.assistant.ask(type);
+            QTRY_COMPARE(desk.assistant.state(), QString(who == "Search" ? "done" : "problem"));
+            QVERIFY2(desk.log.contains("typed tulips") == (who == "Search"), holder);
+            QVERIFY(desk.ai.apart.isEmpty() && desk.ai.sent.isEmpty());
+        }
+        // Whoever takes the mouse or says stop goes first.
+        {
+            ShortDesk desk;
+            desk.assistant.ask(click);
+            QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+            desk.user("mouse");
+            QTRY_COMPARE(desk.assistant.state(), QString("paused"));
+            QTest::qWait(100);
+            QVERIFY(!desk.pressed());
+            desk.assistant.resume();
+            QTRY_COMPARE(desk.assistant.state(), QString("done"));
+            QCOMPARE(desk.log.count("left down"), 1);
+            desk.assistant.ask(click);
+            QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+            desk.assistant.stop();
+            QTest::qWait(100);
+            QCOMPARE(desk.log.count("left down"), 1);
+        }
+    }
+
+    // "Wait", while it was still looking, also for a button that any AI does without.
+    void aPauseDuringTheFirstLookIsAPause() {
+        for (const char *request : {"I want to browse my albums. Click the Albums button once.", "Click Albums", "Where are the Albums?"}) {
+            ShortDesk desk;
+            desk.eyes.takes = 100;
+            desk.assistant.ask(request);
+            QTRY_VERIFY(desk.eyes.looks > 0);
+            desk.assistant.pause();
+            QCOMPARE(desk.assistant.state(), QString("paused"));
+            QTest::qWait(250);
+            QCOMPARE(desk.assistant.state(), QString("paused"));
+            QVERIFY(desk.log.isEmpty() && desk.assistant.marks().isEmpty() && desk.ai.apart.isEmpty() && desk.ai.sent.isEmpty());
+            const int looks = desk.eyes.looks;
+            desk.assistant.resume();
+            QTRY_COMPARE(desk.assistant.state(), QString("done"));
+            QVERIFY(desk.eyes.looks > looks);
+            QCOMPARE(desk.log.count("left down"), QByteArray(request).startsWith("Where") ? 0 : 1);
+        }
+    }
+
+    // Nor does a no make it go on.
+    void aNoDuringThatPauseIsTheEnd() {
+        for (const char *request : {"Click the Albums button once.", "Click Albums", "Where are the Albums?"}) {
+            ShortDesk desk;
+            desk.eyes.takes = 100;
+            desk.assistant.ask(request);
+            QTRY_VERIFY(desk.eyes.looks > 0);
+            desk.assistant.pause();
+            QTest::qWait(250);
+            desk.assistant.ask("no");
+            QCOMPARE(desk.assistant.state(), QString("done"));
+            QCOMPARE(desk.assistant.answer(), QString("Stopped."));
+            QTest::qWait(150);
+            QVERIFY(desk.log.isEmpty() && desk.assistant.marks().isEmpty() && desk.ai.apart.isEmpty() && desk.ai.sent.isEmpty());
+        }
+    }
+
+    // What is heard in the room is weighed by a model, also when it names a button. And an
+    // answer in a circle comes in place of the one before.
+    void aloudItIsTheSame() {
+        ShortDesk desk;
+        desk.listens();
+        desk.says("what is this window about?");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        emit desk.ai.turnFinished("A page about birds.");
+        QCOMPARE(desk.assistant.answer(), QString("A page about birds."));
+        desk.says("Omargo, where are the settings?");
+        QTRY_COMPARE(desk.assistant.marks().size(), 1);
+        QCOMPARE(desk.assistant.answer(), QString("Here is “Settings”."));
+        QVERIFY(desk.ai.apart.isEmpty());
+        desk.eyes.elements[1].name = "Lunch";
+        desk.says("where is lunch?");
+        QTRY_COMPARE(desk.ai.sent.size() + desk.ai.apart.size(), 2);
+        QTest::qWait(50);
+        QVERIFY(desk.assistant.answer() != QString("Here is “Lunch”."));
+    }
+
     void anythingElseTakesTheUsualWay_data() {
         QTest::addColumn<QString>("request");
         QTest::newRow("it takes eyes") << "Click the red button";
@@ -1134,8 +1429,7 @@ private slots:
     }
     void anythingElseTakesTheUsualWay() {
         QFETCH(QString, request);
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         ASKED(desk, request);
         QVERIFY(desk.ai.apart.isEmpty());
@@ -1157,8 +1451,7 @@ private slots:
         QFETCH(QString, request);
         QFETCH(QByteArray, answer);
         QFETCH(int, calls);
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.assistant.ask(request);
         QTRY_COMPARE(desk.ai.apart.size(), 1);
@@ -1181,8 +1474,7 @@ private slots:
 
     // One that couldn't be read counts as well.
     void aCallBesideABrokenOneIsNotTheOnlyOne() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.assistant.ask("I want to browse my albums. Click the Albums button once.");
         QTRY_COMPARE(desk.ai.apart.size(), 1);
@@ -1197,8 +1489,7 @@ private slots:
     }
 
     void aModelThatOnlySaysItDidDidNothing() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.assistant.ask("I want to browse my albums. Click the Albums button once.");
         QTRY_COMPARE(desk.ai.apart.size(), 1);
@@ -1225,8 +1516,7 @@ private slots:
     void whatChangedMeanwhileIsLeftAlone() {
         QFETCH(QString, request);
         QFETCH(QByteArray, answer);
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.assistant.ask(request);
         QTRY_COMPARE(desk.ai.apart.size(), 1);
@@ -1239,8 +1529,7 @@ private slots:
 
     // Nor what lies under another window, where a circle would be about that one.
     void whatIsCoveredIsNotCircled() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         const QRect box = gallery()[2].box;
         desk.desktop.addWindow(QString(R"({"address":"0x77","class":"notes","title":"Notes","at":[%1,%2],"size":[300,200],"mapped":true,"hidden":false,"floating":true,"workspace":{"id":1,"name":"1"},"monitor":0,"focusHistoryID":7})")
@@ -1269,8 +1558,7 @@ private slots:
         QFETCH(QString, holder);
         QFETCH(bool, types);
         QFETCH(int, hesitates);
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.eyes.hesitates = hesitates;
         if (!holder.isEmpty()) {
@@ -1295,8 +1583,7 @@ private slots:
 
     // It was empty when the user asked, and somebody wrote in it since.
     void nothingIsAddedToWhatIsThere() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.eyes.holder = gallery()[3];
         desk.eyes.holder.value = "what the user typed";
@@ -1309,8 +1596,7 @@ private slots:
 
     // The conversation after it knows that the user said no.
     void aNoIsRemembered() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.eyes.elements[1].name = "Delete account";
         desk.assistant.ask("I want to clear my account. Click the Delete account button once.");
@@ -1325,8 +1611,7 @@ private slots:
 
     // Nor into a menu that opened over the window.
     void aTextStaysOutOfAMenu() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.eyes.holds = [&] {
             desk.desktop.answer("j/layers", R"({"A":{"levels":{"3":[{"namespace":"omarchy-menu"}]}}})");
@@ -1395,8 +1680,7 @@ private slots:
     }
 
     void stoppedMeansStopped() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         const QString request = "I want to browse my albums. Click the Albums button once.";
         desk.assistant.ask(request);
@@ -1418,8 +1702,7 @@ private slots:
     void nothingHappensOnALockedScreen() {
         for (const QByteArray answer : {R"({"action":"click","id":2})", R"({"action":"circle","id":2})"}) {
             const bool click = answer.contains("click");
-            Desk desk;
-            desk.ai.ways.compact = true;
+            ChoosingDesk desk;
             desk.eyes.elements = gallery();
             desk.assistant.ask(click ? "I want to browse my albums. Click the Albums button once." : "Where are the Albums?");
             QTRY_COMPARE(desk.ai.apart.size(), 1);
@@ -1432,8 +1715,7 @@ private slots:
 
     // The short way has the same questions and refusals as the long one.
     void aRiskyButtonStillAsks() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.eyes.elements[1].name = "Delete account";
         desk.assistant.ask("I want to clear my account. Click the Delete account button once.");
@@ -1448,8 +1730,7 @@ private slots:
     }
 
     void takingOverStopsTheTyping() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.eyes.holder = gallery()[3];
         const QString words = QString(330, 'x');
@@ -1474,8 +1755,7 @@ private slots:
 
     // More to it than one request: all of it takes the usual way.
     void somethingMoreTakesTheUsualWay() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.assistant.ask("I want to browse my albums. Click the Albums button once.");
         QTRY_COMPARE(desk.ai.apart.size(), 1);
@@ -1491,8 +1771,7 @@ private slots:
 
     // A plain "done" isn't worth a word, but that nothing came of it is.
     void theShortWaySaysOnlyWhatWentWrong() {
-        Desk desk;
-        desk.ai.ways.compact = true;
+        ChoosingDesk desk;
         desk.eyes.elements = gallery();
         desk.speaks("3");
         desk.listens();

@@ -62,9 +62,28 @@ public:
 
     // The whole label is a yes ("OK", "Continue", "Yes, I'm sure") or a way back ("Cancel").
     static bool isYes(const QString &label);
+    // A yes in so many words. A "Continue" goes on, whatever was asked.
+    static bool saysYes(const QString &label);
     static bool isWayBack(const QString &label);
     // It begins with what every app has a button for that harms nothing: "New", "Reply".
     static bool isEveryday(const QString &label);
+
+    // A no and nothing more, and what goes away from a page or an app: "Leave", "Close tab".
+    static bool isNo(const QString &label);
+    static bool isLeaving(const QString &label);
+    // It speaks of keeping work, as in "Save" and "Don't save". What is "Saved" is done.
+    static bool saysSave(const QString &label);
+    // It asks whether to: "Save changes to Letter?" A no loses them there, and a yes
+    // doesn't. In "Leave without saving?" it is the other way around.
+    static bool asksToSave(const QString &text);
+    // Whether that is what a yes answers, and not a question after it.
+    static bool savesWithYes(const QString &text);
+    static QString tellingSave(const QString &text);
+    // Work would be lost, as in "Changes you made may not be saved".
+    static bool saysUnsaved(const QString &text);
+    // What says that work is lost when this is pressed: a "No" to the question whether to
+    // save, or a "Leave" beside a warning. Empty when nothing does.
+    static QString tellingLoss(const QString &label, const QString &text);
 
     // A word of this sort is in it.
     static bool saysTrash(const QString &label);

@@ -721,6 +721,12 @@ const Phrases hebrew[] = {
     {Labels::Commit, ".אשר|בטל הזמנה|בטל מנוי|ביטול מנוי|עזוב קבוצה|.חסום|.חתום|המשך בכל זאת|להמשיך בכל זאת"},
 };
 
+// Work that would be lost, also as a browser says it of a page. In English and Dutch the
+// words for it stand in too many orders for a list, see lossIn().
+const char *const unsavedWords =
+    "gehen verloren|nicht gespeicherte|nicht gespeichert|seront perdues|pas enregistrées|se perderán|no se guarden|no se guarde|no se guardarán|no se puedan guardar|serão perdidas|não sejam salvas|não serão salvas"
+    "|andranno perse|non verranno salvate|non siano state salvate";
+
 // Said in a question or a warning rather than on a button.
 const Phrases warnings[] = {
     {Labels::Delete, "deleted|deleting|removed|erased|permanently|cannot be undone|cant be undone|can not be undone"
@@ -732,8 +738,6 @@ const Phrases warnings[] = {
                      "|non può essere annullata|esiste già|trwale|usunięte|trvale|slettes|raderas|kalıcı olarak"
                      "|безвозвратно|будет удален|будут удалены|остаточно|完全に|元に戻せません|取り消せません"
                      "|되돌릴수없|영구적|无法撤销|無法復原|永久|نهائي|לצמיתות"},
-    {Labels::Discard, "will be lost|unsaved changes|gaat verloren|gaan verloren|niet opgeslagen|gehen verloren"
-                      "|nicht gespeicherte|seront perdues|se perderán|serão perdidas|andranno perse"},
     {Labels::Pay, "payment|will be charged|betaling|wordt afgeschreven|zahlung|paiement|pagamento|se cobrará"},
     {Labels::Send, "will be sent|wordt verzonden|worden verzonden|wird gesendet|sera envoyé|se enviará"},
     {Labels::Uninstall, "uninstalled|will be uninstalled"},
@@ -741,6 +745,19 @@ const Phrases warnings[] = {
                      "|wil toegang|vraagt toegang|krijgt toegang|deelt je|möchte auf|erhält zugriff|souhaite accéder|quiere acceder|vuole accedere"},
     {Labels::Power, "will restart|will shut down|will be signed out|will be logged out"},
 };
+
+// No and nothing else, what leaves a page or an app, and what keeps work.
+const char *const noWords = "no|nope|nee|nein|non|nej|nei|ei|nie|ne|hayır|não|нет|ні|いいえ|아니요|아니오|否|لا|לא";
+const char *const leaveWords =
+    "revert|revert file|revert changes|revert anyway|terugdraaien|leave|leave page|leave this page|leave site|leave this site|leave anyway|exit|exit anyway|quit|quit anyway|reload|reload page|reload anyway|close|close tab|close window|close anyway"
+    "|verlaten|pagina verlaten|deze pagina verlaten|site verlaten|website verlaten|toch verlaten|afsluiten|toch afsluiten|opnieuw laden|sluiten|tabblad sluiten|venster sluiten|toch sluiten"
+    "|verlassen|seite verlassen|website verlassen|trotzdem verlassen|beenden|neu laden|schließen|trotzdem schließen|quitter|quitter la page|quitter le site|recharger|actualiser|fermer"
+    "|salir|salir de la página|salir del sitio|abandonar|abandonar la página|volver a cargar|cerrar|sair|sair da página|sair do site|recarregar|fechar|esci|abbandona|abbandona la pagina|ricarica|chiudi"
+    "|forlad|forlad side|luk|lämna|lämna sidan|stäng|forlat|forlat siden|lukk|poistu|poistu sivulta|sulje|opuść|opuść stronę|zamknij|odejít|opustit stránku|zavřít|ayrıl|sayfadan ayrıl|kapat"
+    "|покинуть|покинуть страницу|покинуть сайт|закрыть|покинути|закрити|離れる|このページを離れる|閉じる|나가기|닫기|离开|離開|关闭|關閉|مغادرة|إغلاق|עזיבה|סגור";
+const char *const saveWords =
+    "save|saving|keep changes|opslaan|op te slaan|op slaan|bewaren|speichern|enregistrer|sauvegarder|guardar|salvar|salvare|gemme|gem ændringer|gem ændringerne|spara|lagre|tallenna|tallentaa|tallentamatta|zapisz|zapisuj|zapisać|zapisywania"
+    "|uložit|uložení|neukládat|kaydet|kaydetme|kaydetmek|kaydetmeden|сохранить|сохранять|сохранения|зберегти|зберігати|збереження|保存|저장|儲存|حفظ|الحفظ|שמור|לשמור|שמירה|תשמור";
 
 // Labels that are only a yes, or only a way back.
 const char *const yesWords =
@@ -1166,7 +1183,8 @@ QString shape(const QString &word) {
 // "De1ete" and "DeIete" are read as "delete": a mistake of the reader, or a
 // trick of the page.
 void straighten(QList<Word> &words) {
-    static const QSet<QString> known = risks().vocabulary() + warningWords().vocabulary();
+    static const QSet<QString> known = risks().vocabulary() + warningWords().vocabulary()
+        + QSet<QString>{"changes", "edits", "work", "unsaved", "saved", "lost", "lose", "discarded", "wijzigingen", "gegevens", "verloren", "opgeslagen", "bewaard"};
     static const QHash<QString, QString> shapes = [] {
         QHash<QString, QString> all;
         for (const QString &word : known)
@@ -1492,7 +1510,7 @@ static bool isReadable(const QString &line) {
 
 // The lines of it, also two that go on in each other, and of each the sentences.
 static QStringList sentencesIn(const QString &text) {
-    static const QRegularExpression end("(?<=[.?!？。…])[\"”’)]*\\s+");
+    static const QRegularExpression end("(?<=[.?!？。…])[\"”’)]*\\s+"), endsSentence("[.?!？。…]\\W*$");
     QStringList lines = text.left(4000).split('\n', Qt::SkipEmptyParts), all;
     for (QString &line : lines)
         line = line.simplified();
@@ -1500,6 +1518,10 @@ static QStringList sentencesIn(const QString &text) {
         all += line.split(end, Qt::SkipEmptyParts);
     for (qsizetype i = 1; i < lines.size(); ++i)
         all += QString(lines[i - 1] + ' ' + lines[i]).split(end, Qt::SkipEmptyParts);
+    // In a narrow dialog a sentence can take three.
+    for (qsizetype i = 2; i < lines.size(); ++i)
+        if (!endsSentence.match(lines[i - 1]).hasMatch() && !endsSentence.match(lines[i - 2]).hasMatch())
+            all += QString(lines[i - 2] + ' ' + lines[i - 1] + ' ' + lines[i]).split(end, Qt::SkipEmptyParts);
     return all;
 }
 
@@ -1596,6 +1618,13 @@ Labels::Topic Labels::warning(const QString &text) {
     // "Are you sure you want to delete this file?" has it in the middle of a
     // sentence, where it means nothing on a page but everything in a question.
     also(topic(text, Button));
+    if (saysUnsaved(text))
+        also(Discard);
+    // That question goes on on the next line in a narrow dialog.
+    static const QRegularExpression question("[?？]\\W*$");
+    for (const QString &line : text.contains('\n') ? sentencesIn(text) : QStringList())
+        if (question.match(line).hasMatch() && topic(line, Button) == Discard)
+            also(Discard);
     const Index &index = warningWords();
     for (const QList<Word> &words : readings(text.left(4000))) {
         for (qsizetype i = 0; i < words.size(); ++i)
@@ -1618,6 +1647,174 @@ bool Labels::isYes(const QString &label) {
     static const QSet<QString> first{"yes", "ja", "oui", "si", "sim", "ok", "okay", "tak", "ano", "evet", "kylla", "да", "так"};
     const QStringList all = words(label);
     return all.size() > 1 && all.size() <= 6 && first.contains(all.first());
+}
+
+bool Labels::isNo(const QString &label) {
+    static const Index index = indexOf(noWords);
+    return isAny(index, label, true);
+}
+
+bool Labels::isLeaving(const QString &label) {
+    static const Index index = indexOf(leaveWords);
+    return isAny(index, label, true);
+}
+
+bool Labels::saysSave(const QString &label) {
+    static const Index index = indexOf(saveWords);
+    return isAny(index, label, false);
+}
+
+// Not about work somebody made, so nothing of that is lost: "Save this password?", "Save 10%".
+static bool isAboutElse(const QString &line) {
+    static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    static const QRegularExpression never("\\b(delete|overwrite|verwijderen|overschrijven|löschen|überschreiben)\\b", loose),
+        other("\\b(pass ?words?|passcodes?|passkeys?|wachtwoord(en)?|pass(wort|wörter)|kennw(ort|örter)|mots? de passe|contraseñas?|senhas?|log ?ins?|cards?|kaart(en)?|karten?|address(es)?|adres(sen)?|adressen?|cookies?"
+              "|preferences|voorkeuren|einstellungen|history|geschiedenis|verlauf|historial|historique|time|tijd|zeit|money|geld|for later|voor later|für später)\\b|\\d\\s?%|[€$£]\\s?\\d", loose),
+        work("\\b(changes|edits|document|file|draft|drawing|image|picture|project|your work|je werk|uw werk|wijzigingen|veranderingen|bestand|concept|tekening|afbeelding|änderungen|datei|dokument|bild|cambios|archivo"
+             "|documento|modifications|fichier|modifiche|alterações|arquivo|databases?|before (closing|leaving|quitting|exiting|you (close|leave|quit|exit)))\\b", loose);
+    return never.match(line).hasMatch() || (other.match(line).hasMatch() && !work.match(line).hasMatch());
+}
+
+static bool turnsAround(const QString &line) {
+    static const QStringList otherwise = Labels::words("without not don't won't never zonder niet ohne nicht sans pas sin sem senza uden ikke utan inte uten ilman bez nie não не без");
+    const QStringList all = Labels::words(line);
+    return std::any_of(all.begin(), all.end(), [](const QString &word) { return otherwise.contains(word); });
+}
+
+// What it asks, without a name between quotes, "or not", and "if you don't save".
+static QString questionIn(QString line) {
+    static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    static const QRegularExpression quoted("[\"“”„«»][^\"“”„«»]{1,120}[\"“”„«»]|(?<![\\p{L}\\p{N}])['‘‚][^'’‘]{1,120}['’‘](?![\\p{L}\\p{N}])"),
+        either("[,;]?\\s*\\b(or not|of niet|oder nicht|ou non|ou pas|o no)\\b", loose), in("\\b(if|unless|als|indien|wenn|falls)\\b[^,.?!]*,?|\\bsi\\b[^,.?!]*,", loose);
+    line.remove(quoted).remove(either);
+    for (auto match = in.match(line); match.hasMatch();) {
+        const bool out = turnsAround(match.captured());
+        if (out)
+            line.remove(match.capturedStart(), match.capturedLength());
+        match = in.match(line, out ? match.capturedStart() : match.capturedEnd());
+    }
+    return line;
+}
+
+// "Changes you made may be lost", "Als je weggaat, gaan je wijzigingen verloren". What will be
+// lost counts whatever it is, except for a connection and the like. "You lose" and "is lost"
+// say it of too much else, so there it has to be something they made. A file that could not be
+// saved is a message about what went wrong.
+enum class Loss { None, NotSaved, Lost };
+static Loss lossIn(const QString &line) {
+    static const QRegularExpression
+        work("\\b(changes?|edits?|modifications?|work|data|info|information|progress|drafts?|text|entries|answers?|input|contents?|everything|annotations?|drawings?|recordings?|posts?|messages?|comments?"
+             "|reply|replies|responses?|notes?|e ?mails?|forms?|orders?|documents?|files?|photos?|images?|[a-z]*(wijziging(en)?|aanpassing(en)?|gegevens)|veranderingen|bewerkingen|informatie|werk|voortgang"
+             "|invoer|tekst|concept(en)?|alles|bericht(en)?|reacties?|aanvraag|formulier(en)?|fotos?|foto s|bestelling(en)?|antwoord(en)?|notities?|bestand(en)?|tekening(en)?|afbeelding(en)?)\\b"),
+        anything("\\b(will|would|may|might|could|can|shall)( all| then| also)? (be|get)( [a-z]+ly)? (lost|discarded|thrown away)\\b|\\b(gaat|gaan)\\b.{0,120}\\bverloren\\b|\\bverloren (zal |zullen |kan |kunnen )?(gaan|gaat)\\b"),
+        theirs("\\b(to be|are|is)( all| then| also)?( [a-z]+ly)? (lost|discarded|thrown away)\\b|\\b(lose|losing)\\b|\\b(will|would) (discard|undo|revert|reset|drop|erase)\\b"
+               "|\\b(verlies|verliest|verliezen)\\b|\\b(raakt?|raken|bent?)\\b.{0,60}\\bkwijt\\b|\\b(wordt|worden)\\b.{0,120}\\b(verwijderd|gewist|verworpen|genegeerd|weggegooid|ongedaan gemaakt)\\b"),
+        other("\\b(connection|signal|access|features?|functionality|formatting|verbinding|toegang|functies|opmaak)\\b"),
+        kept("\\b(not|never|wont|cant|dont|wouldnt|without|avoid|avoids|prevent|prevents) (be |get |ever )?(lost|discarded|lose|losing)\\b|\\bniet (verloren|kwijt|verliezen)\\b"
+             "|\\b(nothing|none of [a-z ]{1,30}|no( unsaved)? [a-z]+) (will|would|can|gets?|is|are|was|were) (be |get )?(lost|discarded)\\b"
+             "|\\b(niets( van( [a-z]+){1,2})?|geen( van)?( [a-z]+){1,2}) (gaat |gaan |raakt |raken )?(verloren|kwijt)\\b"
+             "|\\bverliest? (je |u )?(geen|niets|niet)\\b"),
+        // "Unsaved Document 1" is a name.
+        unsaved("\\bunsaved\\b(?! [a-z]+ \\d)"),
+        notSaved("\\b((will|would|may|might|have|has|are|is|were|was) not|wont|havent|hasnt|arent|isnt|werent|wasnt)( yet| been| be| all| currently| get)* saved\\b(?! any\\b)"
+                 "|\\b((have|has|did) not|havent|hasnt|didnt)( yet)? saved?\\b(?! any\\b)|\\bniet (zijn )?opgeslagen\\b|\\b(worden|wordt|zijn|is)\\b.{0,40}\\bniet( allemaal| automatisch)? (opgeslagen|bewaard)\\b"
+                 "|\\b(zal|zullen)( mogelijk)? niet worden (opgeslagen|bewaard)\\b|\\bwithout (first )?saving\\b|\\bzonder\\b.{0,60}\\b(op te slaan|opslaan|op slaan|te bewaren|bewaren)\\b"),
+        undone("\\b(cancel|undo|revert|reset|abandon|drop) ((all|any|of|your|the|these) )*(changes|edits)\\b[^.!?]{0,40}[?？]|\\bwijzigingen (annuleren|ongedaan maken|terugdraaien|verwerpen|negeren)\\W*[?？]", QRegularExpression::CaseInsensitiveOption);
+    if (undone.match(line).hasMatch())
+        return Loss::Lost;
+    static const Index index = indexOf(unsavedWords);
+    Loss worst = Loss::None;
+    for (const QList<Word> &words : readings(line)) {
+        QStringList list;
+        for (const Word &word : words)
+            list << word.plain;
+        const QString plain = list.join(' ');
+        const auto says = [&plain](const QRegularExpression &what) { return what.match(plain).hasMatch(); };
+        const bool made = says(work);
+        if (says(unsaved) || (((made && says(theirs)) || ((made || !says(other)) && (says(anything) || isAny(index, plain, false)))) && !says(kept)))
+            return Loss::Lost;
+        if (says(notSaved))
+            worst = Loss::NotSaved;
+    }
+    return worst;
+}
+
+bool Labels::saysUnsaved(const QString &text) {
+    static const QRegularExpression none("\\b(no|geen|keine?|aucune?|nessuna|ninguna?)\\s+(unsaved|niet[- ]?opgeslagen|nicht[- ]gespeicherte|ungespeicherte|modifications? non|modifica non|cambios? sin)", QRegularExpression::CaseInsensitiveOption);
+    const QStringList all = sentencesIn(text);
+    return std::any_of(all.begin(), all.end(), [](const QString &line) {
+        const Loss loss = lossIn(line);
+        return loss != Loss::None && !none.match(line).hasMatch() && (loss == Loss::Lost || !isAboutElse(line));
+    });
+}
+
+// "Did you save your work?" offers nothing.
+static bool offersToSave(const QString &line) {
+    static const QRegularExpression keeping("\\bkeep ((all|any|your|the|these|my) )*(changes|edits|draft|work)\\b", QRegularExpression::CaseInsensitiveOption),
+        did("\\b(did|have) you\\b|\\b(heb|hebt|ben|bent) (je|jij|u)\\b", QRegularExpression::CaseInsensitiveOption);
+    return (Labels::saysSave(line) || keeping.match(line).hasMatch()) && !did.match(line).hasMatch();
+}
+
+bool Labels::asksToSave(const QString &text) { return !tellingSave(text).isEmpty(); }
+
+// With "Save them? … Leave anyway?" it is the last one that a yes answers.
+bool Labels::savesWithYes(const QString &text) {
+    static const QRegularExpression question("[?？]\\W*$"), end("(?<=[.?!？。…])[\"”’)]*\\s+"),
+        going("\\b(leave|continue|proceed|close|quit|exit|reload|anyway|verlaten|doorgaan|sluiten|afsluiten|toch)\\b", QRegularExpression::CaseInsensitiveOption);
+    bool goes = false;
+    for (const QString &line : text.left(4000).simplified().split(end, Qt::SkipEmptyParts)) {
+        const QString asked = questionIn(line);
+        if (offersToSave(asked) && !turnsAround(asked))
+            goes = false;
+        else if (question.match(asked).hasMatch() && going.match(asked).hasMatch())
+            goes = true;
+    }
+    return !goes && asksToSave(text);
+}
+
+QString Labels::tellingSave(const QString &text) {
+    // The sign at the end is easily missed in a picture. A "Save changes" by itself is a button.
+    static const QRegularExpression question("[?？]\\W*$"),
+        wanting("\\b(want|like|wish) to (save|keep)\\b|^\\W*save (the |your |these |any )?changes (to|in|before|for|of)\\b|\\b(wilt u|wil je|wilt)\\b.*\\b(opslaan|bewaren)\\b", QRegularExpression::CaseInsensitiveOption);
+    // "If you want to save your changes, click No": then it is the no that saves.
+    static const QRegularExpression back("^((?!\\b(click|press|choose|select|klik|kiest?|druk)\\b)[^.?!])*\\b(click|press|choose|select|klik|kiest?|druk)( on| op)?\\W+(no|cancel|nee|annuleren)\\b", QRegularExpression::CaseInsensitiveOption);
+    QStringList asks, opposite;
+    for (const QString &line : sentencesIn(text)) {
+        const QString asked = questionIn(line);
+        if (offersToSave(asked) && (question.match(asked).hasMatch() || wanting.match(asked).hasMatch()) && !isAboutElse(asked))
+            (turnsAround(asked) || back.match(line).hasMatch() ? opposite : asks) << line;
+    }
+    // "Leave without / saving your changes?" is one question on two lines.
+    for (const QString &line : std::as_const(asks))
+        if (std::none_of(opposite.begin(), opposite.end(), [&line](const QString &whole) { return whole.contains(line); }))
+            return line;
+    return {};
+}
+
+QString Labels::tellingLoss(const QString &label, const QString &text) {
+    if (isNo(label))
+        return tellingSave(text);
+    if (!isLeaving(label))
+        return {};
+    if (saysUnsaved(text)) {
+        if (const QString line = tellingAll(text, Discard); !line.isEmpty())
+            return line;
+        for (const QString &line : sentencesIn(text))
+            if (saysUnsaved(line))
+                return line;
+    }
+    // A "Close" is a way back as well, unless that is what is asked.
+    static const QRegularExpression question("[?？]\\W*$");
+    for (const QString &line : sentencesIn(text))
+        if (question.match(line).hasMatch() && (topic(line, Button) == Discard || warning(line) == Discard) && !isAboutElse(line) && (!isWayBack(label) || isWithin(label, line)))
+            return line;
+    return isWayBack(label) ? QString() : tellingSave(text);
+}
+
+bool Labels::saysYes(const QString &label) {
+    static const QSet<QString> first{"yes", "yep", "yeah", "ja", "oui", "si", "sim", "tak", "ano", "evet", "kylla", "да", "так", "はい", "예", "네", "是", "是的", "نعم", "כן"};
+    const QStringList all = words(label);
+    return isYes(label) && !all.isEmpty() && first.contains(all.first());
 }
 
 bool Labels::isEveryday(const QString &label) {

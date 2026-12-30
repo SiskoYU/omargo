@@ -216,7 +216,8 @@ ColumnLayout {
         PushButton {
             id: no
             objectName: "no"
-            text: qsTr("No")
+            // In a question where "No" could be either, what it does.
+            text: question.asked.no || qsTr("No")
             KeyNavigation.right: yes
             // Mostly the keyboard gets to the window only after the question did, and Qt
             // takes that for no reason to show where it is.

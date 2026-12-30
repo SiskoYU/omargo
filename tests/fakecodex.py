@@ -81,6 +81,11 @@ def begin(words):
         say("Looking.")
         call(1, n=1)
         script = [lambda: call(2, n=2), lambda: (say("Done."), end())]
+    elif word == "ponder":
+        script = [lambda: (say("Noted."), end())]
+        threading.Timer(0.4, call, [1]).start()
+    elif word == "writes":
+        threading.Timer(0.4, lambda: (event("item/started", item={"type": "agentMessage", "id": "m", "text": ""}), event("item/agentMessage/delta", itemId="m", delta="Done,"))).start()
     elif word == "foreign":
         ask(1, "item/commandExecution/requestApproval", command="rm -r x")
         script = [lambda: ask(2, "item/fileChange/requestApproval"), lambda: ask(3, "item/permissions/requestApproval"),

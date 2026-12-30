@@ -222,6 +222,10 @@ struct Assistant::Private : QObject {
     int misses = 0;
     // It has chosen, so what is left is up to Omargo itself.
     bool decided = false;
+    // Also where there is nothing to choose: see letModelChoose().
+    bool modelChooses = false;
+    // The first look was in while they had said to wait, and what goes with the request.
+    std::optional<QString> looksAgain;
     // The AI is there. A button that is named needs none.
     bool connected = false;
     // How often it wanted to press at a place it can't be trusted with.
@@ -317,6 +321,15 @@ struct Assistant::Private : QObject {
     Window askedWindow;
     // What the button is called that it is about: saying that is a yes.
     QStringList askedNames;
+    // The button that leaves the work unsaved, in a question about that, and whether
+    // somebody answered that with only a yes.
+    QString askedLeave;
+    // When they said yes to that and nothing more, which isn't clear beside "Save changes?".
+    qint64 saidYesAt = 0;
+    bool yesIsClear = false;
+    // It is about throwing something away, also when a yes can only be a yes to that. And the
+    // app asks there whether to save it.
+    bool throwsAway = false, appAsksToSave = false;
     QString approved;
     qsizetype approvedStep = -1;
     // What that was about, when it was a control.
@@ -1343,6 +1356,14 @@ struct Assistant::Private : QObject {
         return complete ? 450 : 800;
     }
 
+    // "Cancel" is the other button beside "Don't save", and not the end of all of it.
+    bool declines(const QString &text) {
+        if (!running || base != "confirming" || askedLeave.isEmpty() || !Instant::isCancel(text))
+            return false;
+        q->confirm(false);
+        return true;
+    }
+
     // A single word to Omargo itself. Returns whether that was all.
     bool understood(const Voice::Said &what, bool held) {
         Instant::Word word = Instant::word(what.text);
@@ -1362,6 +1383,9 @@ struct Assistant::Private : QObject {
             q->listen(false);
             return true;
         }
+        // Said before the question was there, it is about all that Omargo does.
+        if (what.began >= askedAt && declines(what.text))
+            return true;
         if (word == Instant::Word::Stop && (running || !held)) {
             // Said by anybody in the room, it ends what is going on, but not what
             // the user has waited an hour for.
@@ -1436,20 +1460,39 @@ struct Assistant::Private : QObject {
     // somebody access and what is about passwords take a click or a key.
     bool answered(const Voice::Said &what, Instant::Word word, bool held) {
         const bool inTime = what.began >= askedAt + readsIn;
+        const Instant::Saving unsaved = throwsAway ? Instant::saving(what.text) : Instant::Saving::Unsaid;
+        // To "Really?" that is a yes.
+        const bool sure = saidYesAt > 0 && Instant::isSure(what.text);
         // "That's not right" is no yes, whatever it is that isn't. With what it should be
         // behind it, that is for the AI, and a no all the same.
         const QString wrong = DebugLog::complaint(what.text);
         static const QRegularExpression letter("\\p{L}", QRegularExpression::UseUnicodePropertiesOption);
         if (const QString plain = what.text.simplified().replace(QChar(0x2019), '\''); !wrong.isEmpty() && plain.mid(plain.indexOf(wrong) + wrong.size()).contains(letter)) {
             return false;
+        } else if (unsaved == Instant::Saving::Save && (held || what.alone) && what.began >= askedAt) {
+            // The other button, or in another way: "Don't! Save it!" That is for the AI, and a no to this.
+            return false;
         } else if (word == Instant::Word::No || !wrong.isEmpty()) {
             q->confirm(false);
         } else if (word == Instant::Word::Wait) {
             giveTime();
-        } else if (Instant::agrees(what.text, asked.title, askedNames)) {
-            // Once they turned to somebody else, a yes is more likely to be for them.
-            const bool toOthers = !held && what.began > askedAt + parts.stillLooking && chatter > askedAt && !what.text.contains("omargo", Qt::CaseInsensitive);
-            if (inTime && (held || (what.alone && !toOthers)) && asked.canBeSaid())
+        } else if (unsaved == Instant::Saving::Leave || sure || Instant::agrees(what.text, asked.title, askedNames)) {
+            // Once they turned to somebody else, a yes is more likely to be for them. Not
+            // one that says what it is about, or what the button says.
+            const bool clearly = unsaved == Instant::Saving::Leave && (Instant::speaksOfSaving(what.text) || Instant::agrees(what.text, {}, {askedLeave}));
+            const bool toOthers = !clearly && !held && what.began > askedAt + parts.stillLooking && chatter > askedAt && !what.text.contains("omargo", Qt::CaseInsensitive);
+            const bool counts = inTime && (held || (what.alone && !toOthers)) && asked.canBeSaid();
+            // It can be a yes to "Save changes?" as well, and then the work would be gone. The
+            // second one counts when they can have seen that it was asked again.
+            const bool again = saidYesAt > 0 && what.began >= saidYesAt + readsIn;
+            if (counts && !askedLeave.isEmpty() && !yesIsClear && !again && unsaved != Instant::Saving::Leave && (sure || Instant::agrees(what.text, asked.title))) {
+                didntCount(tr("Yes to not saving? Say “%1”, or yes once more.").arg(askedLeave), QStringLiteral("it was a yes, and the app asks the opposite"));
+                // Without the words of an answer, or that would be taken for its own voice.
+                if (saidYesAt == 0) {
+                    saidYesAt = Voice::now();
+                    sayAloud(tr("Really? What isn't saved is gone then."));
+                }
+            } else if (counts)
                 q->confirm(true);
             else if (!asked.canBeSaid())
                 didntCount(takesAHand(), QStringLiteral("it was a yes, but this question takes a click or a key"));
@@ -1482,7 +1525,7 @@ struct Assistant::Private : QObject {
         } else if (held || Instant::isAddressed(what.text) || (what.alone && Instant::beginsWithYes(what.text))) {
             // Neither of the two, so nothing is decided. Whatever else can be heard
             // is no answer.
-            didntCount(asked.canBeSaid() ? tr("I need a yes or a no first. For something else, say no and what it should be.") : takesAHand(),
+            didntCount(!asked.canBeSaid() ? takesAHand() : askedLeave.isEmpty() ? tr("I need a yes or a no first. For something else, say no and what it should be.") : whichOne(),
                        asked.canBeSaid() ? QStringLiteral("it wasn't a yes or a no") : QStringLiteral("it wasn't a yes or a no, and this question takes a click or a key"));
         } else {
             // A few words with nothing else playing, that is. An "okay" or a "hmm" tells nothing.
@@ -1518,8 +1561,25 @@ struct Assistant::Private : QObject {
         question["seconds"] = parts.answerWithin;
         set(&Assistant::m_confirmation, question, &Assistant::confirmationChanged);
     }
+    // As the buttons on the screen say it.
+    QString whichOne() const { return tr("Say “%1” or “%2”, or click.").arg(askedLeave, saveThere()); }
+    QString saveThere() const {
+        for (const Element &element : seen.elements)
+            if (element.canBePressed() && Instant::saving(element.name) == Instant::Saving::Save)
+                return Labels::shown(element.name, 30);
+        return tr("Cancel");
+    }
+    // A "Save" that belongs to the same question, and not one in the bar above all of it.
+    bool savesBeside(const Element &button) const {
+        return button.isValid() && std::any_of(seen.elements.begin(), seen.elements.end(), [&](const Element &other) {
+            const QPoint away = other.box.center() - button.box.center();
+            return other.canBePressed() && qAbs(away.x()) <= 400 && qAbs(away.y()) <= 120 && Instant::saving(other.name) == Instant::Saving::Save;
+        });
+    }
     QString howToAnswer(const Gate::Verdict &verdict) const {
-        return verdict.canBeSaid() && parts.voice->writes() ? tr("Say yes or no, or click.") : tr("Click or press a key for this one.");
+        if (!verdict.canBeSaid() || !parts.voice->writes())
+            return tr("Click or press a key for this one.");
+        return askedLeave.isEmpty() ? tr("Say yes or no, or click.") : whichOne();
     }
     void noteOnQuestion(const QString &note) {
         QVariantMap question = q->m_confirmation;
@@ -1860,6 +1920,7 @@ struct Assistant::Private : QObject {
         }
         progress();
         sent = false;
+        looksAgain.reset();
         if (!again) {
             lesson.clear();
             opened.clear();
@@ -2059,6 +2120,8 @@ struct Assistant::Private : QObject {
             const QString name = before.isEmpty() && mayPress(said.first()) ? Labels::plainName(Instant::pressed(only)) : QString();
             // A list with gaps doesn't tell whether there is another.
             if (const Element *button = name.isEmpty() || !seen.complete ? nullptr : onlyOne(seen.elements, name, Labels::plainName(only))) {
+                if (hasToWait(before))
+                    return;
                 certain();
                 Action click;
                 click.type = Action::Click;
@@ -2127,11 +2190,36 @@ struct Assistant::Private : QObject {
         if (!compact.isValid())
             return false;
         misses = 0;
+        // To have it say what it could only say takes a second or more.
+        if (const auto choice = modelChooses ? std::nullopt : Compact::withoutModel(compact, seen)) {
+            if (hasToWait({}))
+                return true;
+            certain();
+            isAtThis();
+            writeDown();
+            written.clear();
+            jot(DebugLog::Omargo, QStringLiteral("knows which control it is without the AI"));
+            // An answer of its own, and not one that took the AI any time.
+            ++calls;
+            sinceAsked.invalidate();
+            carryOut(*choice);
+            return true;
+        }
         decided = false;
         sent = true;
         jot(DebugLog::Omargo, QStringLiteral("asks the AI the short way: only which control it is"));
         sinceAsked.start();
         engine->sendApart(Compact::instructions(), Compact::definitions(), {Compact::message(compact, seen), {}});
+        return true;
+    }
+
+    // They said to wait while Omargo was still looking. By the time they say to go on
+    // the screen can be another.
+    bool hasToWait(const QString &before) {
+        if (base != "paused")
+            return false;
+        compact = {};
+        looksAgain = before;
         return true;
     }
 
@@ -2166,6 +2254,12 @@ struct Assistant::Private : QObject {
             return;
         }
         engine->interrupt();
+        carryOut(choice);
+    }
+
+    // With everything that any other step passes: the look at what is there now, the
+    // field that has the keyboard, and the questions.
+    void carryOut(const Compact::Choice &choice) {
         decided = true;
         const QString outcome = Compact::said(compact.kind, choice.element);
         if (choice.tool == "mark") {
@@ -2386,6 +2480,7 @@ struct Assistant::Private : QObject {
             connect(current, &Engine::textDelta, this, &Private::textDelta, Qt::UniqueConnection);
             connect(current, &Engine::turnFinished, this, &Private::turnFinished, Qt::UniqueConnection);
             connect(current, &Engine::failed, this, &Private::failed, Qt::UniqueConnection);
+            connect(current, &Engine::tokensUsed, this, &Private::tokensUsed, Qt::UniqueConnection);
         }
         const Engine::Manner manner = engine->manner();
         const QString now = instructions(manner);
@@ -3065,6 +3160,11 @@ struct Assistant::Private : QObject {
     // The AI went on with what the user said against it, so what it calls now is its
     // answer to that. Doing that only the second time would cost them a whole turn.
     void caughtUp() { outdated = false; }
+
+    // What isn't remembered it has to read again, and that shows in how long it takes.
+    void tokensUsed(int input, int cached, int output) {
+        jot(DebugLog::Ai, QStringLiteral("read %1 tokens, %2 of them remembered, and wrote %3").arg(input).arg(cached).arg(output));
+    }
 
     void serve() {
         if (serving || queue.isEmpty() || base == "paused")
@@ -3944,6 +4044,7 @@ struct Assistant::Private : QObject {
         if (const Element *field = action.type == Action::Type_ && types ? seen.known(action.field) : nullptr)
             step.element = *field;
         step.seen = types ? seenAtFocus : QString();
+        step.unread = types && lookedAround && seenAtFocus.isEmpty();
         if (types && !lookedAround && Gate::needsContext(step))
             step.seen = wordsAround(step.focus);
         if (!action.window.isEmpty() && !action.window.startsWith("workspace:") && !step.window.isValid()) {
@@ -4505,7 +4606,7 @@ struct Assistant::Private : QObject {
             const bool context = Gate::needsContext(step), named = step.element.isValid() && !step.element.name.isEmpty() && (found.element.isValid() || found.menu) && !maybeInMenu;
             // Next to it as it was in the list, before the page moved.
             const Element *listed = seen.known(action.element);
-            const QString around = context && listed ? wordsAround(*listed) : QString();
+            const QString around = (context || Labels::isLeaving(step.element.name)) && listed ? wordsAround(*listed) : QString();
             step.seen = around;
             if (!presses || (named && (!context || saysEnough(around))) || !parts.reader->available()) {
                 judge(step, place, end);
@@ -4513,13 +4614,17 @@ struct Assistant::Private : QObject {
             }
             // Nothing but the model says what is there, so the words are read
             // from the picture. The pointer is on its way meanwhile.
-            auto both = std::make_shared<int>(2);
+            const bool asks = Gate::needsDialog(step);
+            auto both = std::make_shared<int>(asks ? 3 : 2);
             auto words = std::make_shared<Reader::Found>();
-            const auto go = within([this, both, words, step, place, end] {
+            auto question = std::make_shared<QString>();
+            const auto go = within([this, both, words, question, step, place, end, context, asks] {
                 if (--*both > 0)
                     return;
                 Gate::Step complete = step;
+                complete.dialog = *question;
                 complete.seen = words->around;
+                complete.unread = (context || asks) && question->isEmpty();
                 complete.at = words->at;
                 complete.clear = words->clear;
                 complete.close = words->close;
@@ -4534,9 +4639,17 @@ struct Assistant::Private : QObject {
             // name counts, which is at the place that is pressed: when what is meant
             // moved a little, that is no longer the middle of the picture.
             if (context)
-                parts.reader->readDialog(found.dialog, [know](const QString &read) { know({{}, read, {}}); });
+                parts.reader->readDialog(found.dialog, [know, question](const QString &read) {
+                    *question = read;
+                    know({{}, read, {}});
+                });
             else
                 parts.reader->readAt(found.crop, found.at + (place - point) * step.window.scale, know);
+            if (asks)
+                parts.reader->readDialog(found.dialog, [question, go](const QString &read) {
+                    *question = read;
+                    go();
+                });
             Action hover;
             hover.type = Action::Hover;
             perform(hover, place, {}, go);
@@ -4810,12 +4923,33 @@ struct Assistant::Private : QObject {
         bool named = false;
         return wish.asked && Gate::isMeant(wish.called, window, &named) && (named || window.isSame(front));
     }
+    // The first of some steps that together close every window there is, but for those that
+    // it may not close: its own, and those of an app they keep private.
+    bool takesAllWindows(Gate::Step step, const Gate::Rules &rules) const {
+        QSet<QString> going;
+        for (qsizetype i = 0; i < call.steps.size(); ++i)
+            if (const Action &one = call.steps[i]; one.type == Action::CloseWindow) {
+                if (i < call.next)
+                    return false;
+                going << (one.window.isEmpty() ? inFront().address : one.window);
+            }
+        qsizetype closes = 0;
+        for (const Window &window : seen.windows) {
+            step.window = window;
+            if (going.contains(window.address))
+                ++closes;
+            else if (Gate::judge(step, rules).answer != Gate::Refuse)
+                return false;
+        }
+        return closes > 1;
+    }
     // How much of what was said has had its window closed: it was about one.
     qsizetype closedFor = 0;
 
     // Most steps go ahead at once. Only for a question does it matter what the launcher
     // calls the app, and whether the user had asked for this very thing.
     Gate::Verdict judged(Gate::Step step, const Gate::Rules &rules) const {
+        step.hasMore = step.window.pid > 0 && std::any_of(seen.windows.begin(), seen.windows.end(), [&](const Window &other) { return other.pid == step.window.pid && other.address != step.window.address; });
         const Gate::Verdict verdict = Gate::judge(step, rules);
         if (verdict.answer == Gate::Go)
             return verdict;
@@ -4831,8 +4965,15 @@ struct Assistant::Private : QObject {
     }
 
     Gate::Verdict verdictOn(const Gate::Step &step, const Window &end) const {
-        const Gate::Rules rules{parts.settings->confirm(), parts.settings->privateApps(), cookies.isEmpty() ? parts.settings->cookies() : cookies};
+        const Gate::Rules rules{parts.settings->confirm(), parts.settings->privateApps(), cookies.isEmpty() ? parts.settings->cookies() : cookies,
+                                // Nobody waits for what it does while it looks over its work, so that closes nothing.
+                                lookingOver == Mending || parts.settings->asksToClose()};
         Gate::Verdict verdict = judged(step, rules);
+        // Also when the first is a terminal, which is asked about anyway: a yes to that one
+        // would be all there is, and the others went without a question.
+        const bool single = verdict.answer == Gate::Go || (verdict.kind == "close" && !rules.asksToClose && rules.confirm != "always");
+        if (single && step.action.type == Action::CloseWindow && takesAllWindows(step, rules))
+            return Gate::closesAll();
         if (step.action.type != Action::Drag)
             return verdict;
         const auto also = [&](const Gate::Step &other) {
@@ -4920,6 +5061,7 @@ struct Assistant::Private : QObject {
                 askedOn.role = "menu item";
             askedFor = Tools::inWords(step.action, seen);
             askedNames = namesOf(step);
+            appAsksToSave = Labels::asksToSave(step.dialog.isEmpty() ? step.seen : step.dialog) || Labels::asksToSave(wordsAround(step.element)) || savesBeside(step.element);
             askedWindow = step.window;
             jot(DebugLog::Omargo, QStringLiteral("asks you first, before step %1 in %2 (%3): ").arg(call.next + 1).arg(appOf(step.window), verdict.kind) + "%1 — %2" + aboutStep(step.action) + whyAsked(step),
                  {reason(verdict.title), inLog(step.action)});
@@ -4929,8 +5071,15 @@ struct Assistant::Private : QObject {
         if (verdict.answer == Gate::Go && verdict.kind == "signin")
             jot(DebugLog::Omargo, QStringLiteral("doesn't ask first in %1: you asked to sign in there").arg(appOf(step.window)));
         if (verdict.answer == Gate::Go && verdict.kind == "close") {
-            jot(DebugLog::Omargo, QStringLiteral("doesn't ask first in %1: you asked to close it").arg(appOf(step.window)));
-            closedFor = said.size();
+            const bool theirs = asksToClose(step.window);
+            // Without a question nobody sees which one goes, so it has to be the one in the picture.
+            if (!theirs && step.action.type == Action::Shortcut && (newFront || !step.window.isSame(keyboard))) {
+                finishSteps(QStringLiteral("another window is in front than in the picture. Look which one it is first."), false);
+                return;
+            }
+            jot(DebugLog::Omargo, QStringLiteral("doesn't ask first in %1: %2").arg(appOf(step.window), theirs ? "you asked to close it" : "you don't want to be asked before a window closes"));
+            if (theirs)
+                closedFor = said.size();
         }
         approved.clear();
         nodded = verdict.answer == Gate::Ask;
@@ -4964,12 +5113,28 @@ struct Assistant::Private : QObject {
 
     void askUser(const Gate::Verdict &question, bool mayMove = true) {
         asked = question;
-        // Whoever reads the button aloud means it.
-        if (const QString yes = Gate::yesTo(question); !yes.isEmpty())
+        throwsAway = Gate::throwsAway(question);
+        // Whoever reads the button aloud means it. "Discard changes" can be that too.
+        const bool unsaved = Gate::losesWork(question) || (throwsAway && appAsksToSave);
+        // The app asks "Save changes?" there, so what its button says is clearer than a yes.
+        askedLeave = {};
+        for (const QString &name : std::as_const(askedNames))
+            if (unsaved && askedLeave.isEmpty() && Labels::topic(name, Labels::Button) == Labels::Discard)
+                askedLeave = Labels::shown(name, 30);
+        saidYesAt = 0;
+        // With an "OK" or a "Leave" the app asks the same as Omargo does, unless it asks whether
+        // to save. With a key it isn't known.
+        yesIsClear = unsaved && askedLeave.isEmpty() && !appAsksToSave && (Labels::isYes(askedNames.value(0)) || Labels::isLeaving(askedNames.value(0)));
+        if (unsaved && askedLeave.isEmpty())
+            askedLeave = Gate::yesTo(question);
+        const QString yes = unsaved ? askedLeave : Gate::yesTo(question);
+        if (!yes.isEmpty())
             askedNames << yes;
-        set(&Assistant::m_confirmation,
-            QVariantMap{{"title", question.title}, {"detail", question.detail}, {"kind", question.kind}, {"yes", Gate::yesTo(question)}, {"seconds", parts.answerWithin}},
-            &Assistant::confirmationChanged);
+        QVariantMap all{{"title", question.title}, {"detail", question.detail}, {"kind", question.kind}, {"yes", yes}, {"seconds", parts.answerWithin}};
+        // Beside "Don't save" a "No" could be either.
+        if (unsaved)
+            all["no"] = tr("Cancel");
+        set(&Assistant::m_confirmation, all, &Assistant::confirmationChanged);
         slow.stop();
         countdown.start();
         askedAt = Voice::now();
@@ -6076,6 +6241,8 @@ Assistant::Assistant(const Parts &parts, QObject *parent) : QObject(parent), d(n
 
 Assistant::~Assistant() { delete d; }
 
+void Assistant::letModelChoose(bool always) { d->modelChooses = always; }
+
 bool Assistant::busy() const { return d->running; }
 
 void Assistant::press(bool down) {
@@ -6211,7 +6378,7 @@ void Assistant::Private::take(const Part &part) {
         isAskedHere();
         // What nobody answered in time is asked again, and only done after that.
         if (!undone.isEmpty() && (!part.overheard || part.alone)) {
-            if (Instant::agrees(request, asked.title, askedNames)) {
+            if (Instant::agrees(request, asked.title, askedNames) || (throwsAway && Instant::saving(request) == Instant::Saving::Leave)) {
                 begin(std::exchange(undone, {}));
                 return;
             }
@@ -6226,6 +6393,8 @@ void Assistant::Private::take(const Part &part) {
     // It was a question that was cut off, and no answer.
     cutOff = false;
     // More to go on for the task that is running. It may just be a stop.
+    if (declines(request))
+        return;
     const Instant::Command command = known(request, parts.hyprland->windows());
     if (command.own == "stop" || Instant::word(request) == Instant::Word::Stop) {
         q->stop();
@@ -6267,7 +6436,7 @@ void Assistant::Private::take(const Part &part) {
     }
     // No AI hears of what is added to these. The short way is for one request, so
     // with more to it all of it takes the usual one.
-    if (call.instant || call.whole || compact.isValid()) {
+    if (call.instant || call.whole || compact.isValid() || looksAgain) {
         if (aside && !part.alone)
             return;
         static const QRegularExpression no("^\\W*(no|nope|nee|never ?mind|forget it|laat maar|toch niet|niet doen)([\\s,]+(thanks|thank you|bedankt|dank je|dank je wel))?\\W*$",
@@ -6297,8 +6466,12 @@ void Assistant::Private::take(const Part &part) {
         // going on after one that was meant could do what they don't want.
         said << part;
         said.last().front = inFront();
-        if (engine && sent)
-            engine->steer(forTheAi({part}, !unsure));
+        if (engine && sent) {
+            Engine::Message passed = forTheAi({part}, !unsure);
+            // Right after the request it may well be the rest of that.
+            passed.aside = !corrects && calls > 0;
+            engine->steer(passed);
+        }
         if (!unsure)
             sayHeard();
         if (corrects)
@@ -6576,6 +6749,11 @@ void Assistant::resume() {
     QString id = d->call.open ? d->call.id : QString();
     if (d->call.instant) {
         d->startActing();
+        return;
+    }
+    if (const auto before = std::exchange(d->looksAgain, {})) {
+        d->call = {};
+        d->sendRequest(*before, false);
         return;
     }
     if (d->compact.isValid()) {

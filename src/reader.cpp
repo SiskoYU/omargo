@@ -554,7 +554,7 @@ void Reader::readDialog(const QImage &picture, std::function<void(const QString 
     // that draws the panel, for the same words.
     const QSize usual = picture.deviceIndependentSize().toSize();
     read(usual.width() < picture.width() ? picture.scaled(usual, Qt::IgnoreAspectRatio, Qt::SmoothTransformation) : picture, std::move(done),
-         1500, {2400, 1000});
+         3000, {2400, 1000}); // With a page full of text behind it, half of that is too short.
 }
 
 void Reader::read(const QImage &picture, std::function<void(const QString &)> done, int budget, const QSize &most) {

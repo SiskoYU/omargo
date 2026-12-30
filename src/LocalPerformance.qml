@@ -229,7 +229,7 @@ ColumnLayout {
             line: true
             visible: local.has("compact")
             title: qsTr("Compact controls")
-            about: qsTr("A plain request about one button or field goes out as a short list of names, without a picture.")
+            about: qsTr("A plain request about one button or field goes out as a short list of names, without a picture. When you say the full name of the only one, Omargo doesn't ask the model at all.")
             end: OnOff {
                 objectName: "compact"
                 text: qsTr("Compact controls")

@@ -158,7 +158,6 @@ Rectangle {
             answer: !visible ? "" : assistant.answer !== "" ? assistant.answer : qsTr("Done.")
             tallest: Math.round((panel.monitor ? panel.monitor.height : 1000) * 0.4)
             onTyped: text => entry.add(text)
-            onOpened: assistant.hide()
         }
 
         PushButton {
@@ -275,7 +274,6 @@ Rectangle {
             Layout.bottomMargin: brief ? 10 : 4
             visible: debugLog.on
             brief: panel.slim || panel.hearing || panel.asking
-            onOpened: assistant.hide()
         }
     }
 

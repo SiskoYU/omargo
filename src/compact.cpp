@@ -105,12 +105,16 @@ bool isPlainText(const QString &text) {
         "one two three four five six seven eight nine ten dozen few many several more less all each every both half twice once times "
         "type enter press click tap open close delete remove clear save send submit search paste copy cut undo followed backwards reversed uppercase lowercase capitals caps spelled translated "
         "out down up off around back slowly quickly fast carefully twice question mark exclamation comma period dot quote quotes emoji gibberish random "
+        "hashtag underscore percent slash dash hyphen capital um uh uhm erm ah actually literally immediately simply asap oops correction "
         "clipboard selected selection selection's contents content focus cursor pointer mouse line break newline tab space spaces image picture photo table link file text word words number date time "
         "de het een wat iets niets alles mijn jouw je jij uw zijn haar hun ons onze dit dat deze die hem ze zij hij wij ik mij wie welke waar wanneer hoe waarom "
         "en of maar dan ook met zonder van voor naar in op aan bij uit als tenzij totdat terwijl boven onder achter tussen hieronder hierboven "
         "niet geen nooit nog straks later zo weer nu even eens gewoon graag alsjeblieft alstublieft vandaag morgen gisteren eerst laatste volgende vorige andere liever bedoel wacht stop nee ja "
         "twee drie vier vijf zes zeven acht negen tien paar alle elke beide keer typ tik druk klik open sluit verwijder wis bewaar verstuur zoek plak kopieer knip gevolgd achterstevoren hoofdletters "
-        "klembord geselecteerde selectie inhoud focus cursor regel spatie afbeelding foto tabel bestand tekst woord woorden nummer getal datum tijd");
+        "niks opnieuw aub svp hier daar er dezelfde hetzelfde zelfde willekeurig willekeurige volledig volledige letters keren hekje streepje procent hoofdletter eh uh ehm uhm euh hmm eigenlijk oeps correctie "
+        "snel vlug gauw meteen zometeen direct gelijk onmiddellijk alvast gerust rustig langzaam voorzichtig toch wel zelf letterlijk bijvoorbeeld misschien hopelijk daarna vervolgens nogmaals "
+        "eventjes effe effen ff punt komma vraagteken uitroepteken apenstaartje "
+        "klembord geselecteerde selectie inhoud focus cursor regel spatie spaties afbeelding foto tabel bestand tekst woord woorden nummer getal datum tijd");
     static const QRegularExpression odd("[,;:()\\[\\]{}'\"/\\\\]");
     const QStringList words = text.toCaseFolded().split(' ', Qt::SkipEmptyParts);
     return !words.isEmpty() && words.size() <= 3 && !hasQuote(text) && !text.contains(odd) && std::any_of(text.begin(), text.end(), [](QChar c) { return c.isLetterOrNumber(); })
@@ -152,9 +156,12 @@ Sentence readSentence(QString text, bool question) {
                                     pressKey = whole("(?:press|hit|push)(?: on)? (.+)|druk(?: (?:maar|even|eens|nu|dan))* op (.+)|op (.+) (?:drukken|drukt)"),
                                     onlyOnce = whole("(.+?),? (?:just )?(?:once|one time|eenmaal|één keer|een keer)"),
                                     write = whole("(type|enter|write|put|typ|tik|schrijf|zet|vul|voer)(?: (?:maar|even|eens|nu|dan))* (.+?)(?: in)? (?:in|into|inside|bij) (.+?)(?: in)?"),
-                                    fill = whole("(?:fill|vul)(?: in)? (.+?) (?:with|met) (.+)"), composing = whole("write|schrijf");
+                                    fill = whole("(?:fill|vul)(?: in)? (.+?) (?:with|met) (.+)"), composing = whole("write|schrijf"), fillsIn = whole("vul|voer"),
+                                    thanks = whole("[\\s,]*(?:please|thanks|thank you|omargo|alsjeblieft|alstublieft|bedankt|dank je|dank je wel)");
     Sentence sentence;
+    const QString untidy = text;
     const bool asked = tidy(&text);
+    const QString cutOff = untidy.mid(untidy.lastIndexOf(text) + text.size());
     const auto is = [&sentence](Sentence::What what, const QString &about = {}) {
         sentence.what = what;
         sentence.about = about;
@@ -210,10 +217,17 @@ Sentence readSentence(QString text, bool question) {
     }
     if (const auto match = write.match(text); match.hasMatch()) {
         sentence.text = textIn(match.captured(2), composing.match(match.captured(1)).hasMatch());
+        // "Type log in in the search field": the first of the two may well be a part of it.
+        const QStringList between = text.mid(match.capturedEnd(2), match.capturedStart(3) - match.capturedEnd(2)).split(' ', Qt::SkipEmptyParts);
+        if (between.size() > 1 && !isQuote(sentence.text) && !fillsIn.match(match.captured(1)).hasMatch())
+            sentence.text.clear();
         return is(sentence.text.isEmpty() ? Sentence::Unknown : Sentence::Write, match.captured(3));
     }
     if (const auto match = fill.match(text); match.hasMatch()) {
         sentence.text = textIn(match.captured(2), false);
+        // And "with buy now" isn't about buying something now.
+        if (!cutOff.isEmpty() && !isQuote(sentence.text) && !thanks.match(cutOff).hasMatch())
+            sentence.text.clear();
         return is(sentence.text.isEmpty() ? Sentence::Unknown : Sentence::Write, match.captured(1));
     }
     return is(Sentence::Unknown);
@@ -249,33 +263,36 @@ struct Named {
     // Each way to divide it into a name and what kind of thing it is.
     struct Way {
         QString name, kind;
+        bool quoted = false;
     };
     QList<Way> ways;
     QString bare;
 
-    Named(const QString &about, const QStringList &quoted) {
+    // To the letter, only what everybody leaves out of a name is left out: "my orders"
+    // needn't be the button "Orders", nor "Open in the app" the button "Open".
+    Named(const QString &about, const QStringList &quoted, bool toTheLetter = false) {
         static const char *const kinds = "(text field|text box|input field|button|link|tab|field|box|bar|input|menu|item|option|checkbox|switch|toggle"
                                          "|knop|koppeling|tabblad|veld|vak|balk|tekstveld|tekstvak|invoerveld|vakje|vinkje|optie|schakelaar)";
-        static const QRegularExpression article = whole("(?:the|this|my|de|het|dit|deze|die|mijn) (.+)"), here = whole("(.+) (?:in|on|of|op|van) (?:the|this|de|het|dit|deze) (?:window|app|page|screen|venster|pagina|scherm)"),
+        static const QRegularExpression article = whole("(?:the|this|my|de|het|dit|deze|die|mijn) (.+)"), onlyThe = whole("(?:the|de|het) (.+)"), here = whole("(.+) (?:in|on|of|op|van) (?:the|this|de|het|dit|deze) (?:window|app|page|screen|venster|pagina|scherm)"),
                                         after = whole(QString("(.+) %1").arg(kinds)), before = whole(QString("%1 (?:(?:called|named|labelled|labeled|genaamd|with the name|met de naam) )?(.+)").arg(kinds));
         const auto plain = [&quoted](const QString &text) { return isQuote(text) ? quoted.value(text[0].unicode() - firstQuote) : text; };
         QStringList all{about};
-        if (const auto match = here.match(about); match.hasMatch())
+        if (const auto match = here.match(about); match.hasMatch() && !toTheLetter)
             all << match.captured(1);
         for (const QString &one : QStringList(all))
-            if (const auto match = article.match(one); match.hasMatch())
+            if (const auto match = (toTheLetter ? onlyThe : article).match(one); match.hasMatch())
                 all << match.captured(1);
         bare = all.last().toCaseFolded();
         for (const QString &one : std::as_const(all)) {
             // Between quotes it is clearly a name.
             if (isQuote(one))
-                ways << Way{folded(plain(one)), "quoted"};
+                ways << Way{folded(plain(one)), "quoted", true};
             else
                 ways << Way{folded(one), {}};
             if (const auto match = after.match(one); match.hasMatch())
-                ways << Way{folded(plain(match.captured(1))), match.captured(2).toCaseFolded()};
+                ways << Way{folded(plain(match.captured(1))), match.captured(2).toCaseFolded(), isQuote(match.captured(1))};
             if (const auto match = before.match(one); match.hasMatch())
-                ways << Way{folded(plain(match.captured(2))), match.captured(1).toCaseFolded()};
+                ways << Way{folded(plain(match.captured(2))), match.captured(1).toCaseFolded(), isQuote(match.captured(2))};
         }
     }
 
@@ -294,6 +311,29 @@ struct Named {
             return way.kind.isEmpty() ? !needsKind && way.name.size() > 1 && !grammar.contains(way.name) : way.kind == "quoted" ? !needsKind : isKind(way.kind, element);
         });
     }
+    // Its full name, and not words that could just as well say where it is or what:
+    // "the first link", "the left button", "click the link", "the address bar".
+    bool isTheNameOf(const Element &element, bool needsKind) const {
+        static const QSet<QString> loose = setOf("first second third last left right top bottom upper lower middle center centre other same only one "
+                                                 "eerste tweede derde laatste links rechts linker rechter linkse rechtse boven onder bovenste onderste midden middelste andere zelfde enige "
+                                                 "button link tab field box bar input menu item option checkbox switch toggle icon image picture photo text word page window screen "
+                                                 "knop koppeling tabblad veld vak balk tekstveld tekstvak invoerveld vakje vinkje optie schakelaar icoon afbeelding plaatje foto tekst woord pagina venster scherm");
+        static const QSet<QString> bars{"bar", "balk"};
+        static const QSet<QString> searches{"search", "zoek", "zoeken"};
+        const QString name = folded(element.name);
+        // "The search field" is all there is to say of one that is called just that.
+        if (searches.contains(name) && isSearchField(element))
+            return true;
+        return isAbout(element, needsKind) && std::any_of(ways.begin(), ways.end(), [&](const Way &way) {
+            if (way.name != name || (!way.quoted && loose.contains(name)))
+                return false;
+            return way.kind.isEmpty() ? !needsKind && name.size() > 1 : way.quoted && way.kind == "quoted" ? !needsKind : isKind(way.kind, element) && (!bars.contains(way.kind) || isForSearching(element));
+        });
+    }
+    static bool isForSearching(const Element &element) {
+        static const QRegularExpression called("^(?:search|zoek|zoeken)\\b", QRegularExpression::CaseInsensitiveOption);
+        return element.editable && called.match(element.name.trimmed()).hasMatch();
+    }
     // Every word that was said is in its name. To look at that will do, unless it is
     // about on or off.
     bool isPartOf(const Element &element) const {
@@ -307,8 +347,8 @@ struct Named {
     }
     // "The search field", and what search fields are called: "Search mail…".
     bool isSearchField(const Element &element) const {
-        static const QRegularExpression said = whole("search|search (?:field|box|bar)|zoekveld|zoekvak|zoekbalk"), called("^(?:search|zoek|zoeken)\\b", QRegularExpression::CaseInsensitiveOption);
-        return element.editable && said.match(bare).hasMatch() && called.match(element.name.trimmed()).hasMatch();
+        static const QRegularExpression said = whole("search|search (?:field|box|bar)|zoekveld|zoekvak|zoekbalk");
+        return isForSearching(element) && said.match(bare).hasMatch();
     }
     // "The text field", of which there had better be one.
     bool isAnyField() const {
@@ -321,6 +361,17 @@ struct Named {
         return said.match(bare).hasMatch();
     }
 };
+
+// Something else that goes by the same name, wherever it is on the page. A row around a
+// link is one thing with it, and in a label next to a field nobody can type.
+bool isMistakenFor(const Element &one, const Element &other, Compact::Kind kind) {
+    static const QRegularExpression count("\\s*\\(\\d+\\)$");
+    if (folded(other.name).remove(count) != folded(one.name).remove(count))
+        return false;
+    if (kind == Compact::Type)
+        return other.editable;
+    return !(kind == Compact::Click && isText(other)) && !one.box.contains(other.box) && !other.box.contains(one.box);
+}
 
 QString line(const Element &element) { return QStringLiteral("[%1] %2 %3").arg(element.id).arg(element.role, Tools::quoted(element.name, 80)); }
 
@@ -446,7 +497,8 @@ Compact::Task Compact::match(const QString &request, const Observation &seen, co
         if (task.needsKind && !Input::parseCombination(name).isEmpty())
             return {};
         // "Allow once" is a choice of its own.
-        static const QRegularExpression consent("\\b(?:allow|accept|permit|trust|approve|authori[sz]e|grant|share|run|remember|toestaan|accepteren|vertrouwen|goedkeuren|delen)\\b",
+        static const QRegularExpression consent("\\b(?:allow|accept|permit|trust|approve|authori[sz]e|grant|share|run|remember|agree|toestaan|sta|toelaten|accepteren|accepteer|vertrouwen|vertrouw"
+                                                "|goedkeuren|delen|deel|uitvoeren|voer|onthouden|onthoud|akkoord)\\b",
                                                 QRegularExpression::CaseInsensitiveOption);
         if (task.once && consent.match(name).hasMatch())
             return {};
@@ -490,12 +542,33 @@ Compact::Task Compact::match(const QString &request, const Observation &seen, co
     Task result;
     result.kind = kind;
     result.request = request.trimmed();
+    result.text = toType;
+    // What was found by a part of its name, or among more than one, is for the model
+    // to weigh, and so is a text that could be a description of one.
+    const Element &one = *meant.first();
+    // The field beside "the search button" isn't what they mean by it.
+    const auto isField = [&](const Element &other) { return kind == Click && other.editable && !Named(task.about, quoted, true).isAbout(other, task.needsKind); };
+    const auto isOther = [&](const Element &other) { return &other != &one && isMistakenFor(one, other, kind) && !isField(other); };
+    if (meant.size() == 1 && one.isValid() && !one.namedByValue && !mine.trimmed().isEmpty() && Named(where.isEmpty() ? task.about : where, quoted, true).isTheNameOf(one, task.needsKind)
+        && (kind == Type ? one.contents().isEmpty() && (isQuote(task.text) || Named::isForSearching(one)) : one.canBePressed() || (kind == Circle && one.editable))
+        && std::none_of(seen.elements.begin(), seen.elements.end(), isOther) && std::none_of(seen.beyond.begin(), seen.beyond.end(), isOther)
+        && std::all_of(purposes.begin(), purposes.end(), [&](const QString &purpose) { return spaced(purpose).contains(mine); }))
+        result.certain = one.id;
     for (const Element *element : std::as_const(able))
         result.offered << element->id;
     for (const Element *element : std::as_const(meant))
         result.meant << element->id;
-    result.text = toType;
     return result;
+}
+
+std::optional<Compact::Choice> Compact::withoutModel(const Task &task, const Observation &seen) {
+    if (!task.isValid() || !task.certain)
+        return {};
+    QJsonObject call{{"action", task.kind == Circle ? "circle" : task.kind == Click ? "click" : "type"}, {"id", task.certain}};
+    if (task.kind == Type)
+        call["text"] = task.text;
+    const Choice choice = read("control", call, task, seen);
+    return choice.isValid() ? std::optional(choice) : std::nullopt;
 }
 
 QString Compact::instructions() {

@@ -9,9 +9,10 @@ Item {
 
     property string answer
     property real tallest: 400
+    // For what a link opens. The window with the steps stays where it is.
+    property bool makesWay: true
     readonly property string pointedAt: words.hoveredLink
     signal typed(string text)
-    signal opened()
 
     implicitHeight: Math.min(Math.ceil(words.implicitHeight), tallest)
 
@@ -73,8 +74,10 @@ Item {
             onLinkActivated: link => {
                 if (!Markdown.canOpen(link))
                     return;
-                Qt.openUrlExternally(link);
-                view.opened();
+                if (view.makesWay)
+                    panelWindow.open(link);
+                else
+                    Qt.openUrlExternally(link);
             }
 
             // Text doesn't say what gave it the keyboard, and only a key makes

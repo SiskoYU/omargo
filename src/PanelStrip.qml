@@ -367,7 +367,6 @@ Item {
                     answer: strip.answer
                     tallest: Math.round((strip.panel.monitor ? strip.panel.monitor.height : 1000) * 0.4)
                     onTyped: text => entry.add(text)
-                    onOpened: assistant.hide()
                 }
                 IconButton {
                     id: copy
@@ -737,7 +736,6 @@ Item {
             brief: strip.tight >= 1 || !strip.panel.open
             wordless: strip.tight >= 2
             edged: true
-            onOpened: assistant.hide()
         }
 
         RowLayout {

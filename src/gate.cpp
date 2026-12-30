@@ -182,6 +182,9 @@ QString appName(const Window &window) {
         name = pieces.value(pieces.size() - 1);
     }
     name.replace('-', ' ').replace('_', ' ');
+    // What it calls the windows with its questions.
+    if (name.compare(QLatin1String("soffice"), Qt::CaseInsensitive) == 0)
+        name = "libreoffice";
     if (name.startsWith("libreoffice", Qt::CaseInsensitive))
         name = "libreOffice" + name.mid(11).toLower();
     if (name == name.toLower() || name.startsWith("libreOffice")) {
@@ -223,6 +226,8 @@ bool isPassword(const Element &element) {
 }
 
 bool isSearch(const Element &element) { return roleHas(element, {"search"}) || Labels::saysSearch(element.name); }
+
+bool closesWhatTheyMeant(const Step &step);
 
 bool isTerminalStep(const Step &step) {
     if (Gate::isTerminal(step.window))
@@ -302,7 +307,9 @@ QString kindOf(Labels::Topic topic, const QString &words = {}) {
 QString titleOf(Labels::Topic topic) {
     switch (topic) {
     case Labels::Delete: return Gate::tr("Delete this?");
-    case Labels::Discard: return Gate::tr("Throw away what isn't saved?");
+    // The app mostly asks the opposite, "Save changes?", so this has to say by itself
+    // what a yes does.
+    case Labels::Discard: return Gate::tr("Go on without saving?");
     case Labels::Pay: return Gate::tr("Pay for or order this?");
     case Labels::Publish: return Gate::tr("Publish this?");
     case Labels::Send: return Gate::tr("Send this?");
@@ -323,6 +330,9 @@ QString titleOf(Labels::Topic topic) {
 
 // Which of the two it is, as far as the words say so.
 QString titleOf(Labels::Topic topic, const QString &words) {
+    // "Discard draft" and "Discard all changes": those may well be saved.
+    if (topic == Labels::Discard && Labels::words(words).size() > 1 && !Labels::saysSave(words) && !Labels::saysUnsaved(words))
+        return Gate::tr("Throw this away?");
     if (topic != Labels::SignIn)
         return titleOf(topic);
     switch (Labels::signing(words)) {
@@ -398,6 +408,16 @@ QString describedByWords(const Step &step, const QString &words) {
 
 // ---- The kinds of steps ----
 
+// "The No button" is a "No".
+QString pressedName(const QString &target) {
+    static const QRegularExpression around("^(the|de|het)\\s+((button|knop)\\s+)?|[\"“”'‘’]|\\s+(button|knop)$", QRegularExpression::CaseInsensitiveOption);
+    return headOf(target).remove(around).simplified();
+}
+
+// What it does with work that isn't saved stands around it. A "Close" is on so much that
+// it isn't looked up for that alone.
+bool mayLose(const QString &label) { return Labels::isNo(label) || (Labels::isLeaving(label) && !Labels::isWayBack(label)); }
+
 Verdict judgePress(const Step &step) {
     const Element &element = step.element;
     const bool known = element.isValid() && !Labels::shown(element.name).isEmpty();
@@ -456,13 +476,25 @@ Verdict judgePress(const Step &step) {
     // "OK" is about everything around it.
     const bool yes = known ? Labels::isYes(element.name) : Labels::isYes(head) || Labels::isYes(written);
     const bool agrees = known && Labels::isWithin(element.name, own);
+    // A no to "Save changes?" loses them, and so does leaving a page that warns of it.
+    // To choose one of two in a form loses nothing.
+    // The icon on a button is read as a letter: "x No".
+    const QString called = pressedName(step.action.target);
+    const QString label = known ? element.name : written.isEmpty() || Labels::isWithin(called, written) ? called : written;
+    if (const QString loss = isToggle(element) ? QString() : Labels::tellingLoss(label, step.dialog.isEmpty() ? step.seen : step.dialog); !loss.isEmpty())
+        return ask(Labels::Discard, also(described(known ? element : Element(), label, step.window), Gate::tr("It says “%1” there.").arg(Labels::shown(loss, 120))));
+    if (step.unread && !isToggle(element) && mayLose(label))
+        return ask(Labels::Commit, also(described(known ? element : Element(), label, step.window), Gate::tr("Omargo can't read what that answers, so look at it first.")));
     Labels::Topic read = Labels::None;
     QString asked;
     if (yes) {
         read = Labels::warning(step.seen);
+        // "There are unsaved changes. Save them?" Nothing is lost with a yes to that.
+        if (read == Labels::Discard && Labels::saysYes(known ? element.name : called) && Labels::savesWithYes(step.seen))
+            read = Labels::None;
         if (read == Labels::None && !isBrowser(step.window))
             read = unlessUndone(Labels::warning(step.window.title), step.window.title);
-    } else if (!agrees && !file) {
+    } else if (!agrees && !file && !(known && (Labels::isNo(label) || Labels::isLeaving(label)))) {
         read = counted(Labels::topic(own, Labels::Picture));
         // "Get rid of it" says nothing by itself, but the question over it does. The
         // other buttons still count for nothing, and "New" is no answer to anything.
@@ -529,7 +561,7 @@ Verdict judgePress(const Step &step) {
                                           "lukk", "sulje", "zamknij", "zavrit", "kapat"};
         const QStringList words = Labels::words(element.name);
         if (words.size() <= 2 && !words.isEmpty() && closes.contains(words.first()))
-            return ask(Labels::Close, Gate::tr("Close this window?"), described(element, element.name, step.window));
+            return closesWhatTheyMeant(step) ? go("close") : ask(Labels::Close, Gate::tr("Close this window?"), described(element, element.name, step.window));
     }
     return go(known || readable ? "step" : "unknown");
 }
@@ -695,7 +727,7 @@ Verdict judgePressedByKey(const Step &step) {
     Step press = step;
     press.element = focusOf(step);
     // What was read around an earlier click is about something else.
-    if (!Labels::isYes(press.element.name))
+    if (!Labels::isYes(press.element.name) && !mayLose(press.element.name))
         press.seen.clear();
     if (isFileManager(step.window) && namesProgram(press.element.name))
         return refuse("command", Gate::tr("Omargo doesn't start files as programs"), described(press.element, press.element.name, step.window));
@@ -1162,7 +1194,7 @@ Verdict judgeShortcut(const Step &step) {
     if (closes.match(does).hasMatch() && !all.match(does).hasMatch())
         return judgeClose(step);
     if (closes.match(does).hasMatch())
-        return ask(Labels::Close, Gate::tr("Close all windows?"), Gate::tr("Apps ask about unsaved work themselves, but not all of them do."));
+        return Gate::closesAll();
     if (locks.match(does).hasMatch())
         return ask(Labels::Settings, Gate::tr("Change whether the screen locks by itself?"), Gate::tr("“%1”").arg(Labels::shown(does)));
     if (const Labels::Topic topic = Labels::topic(does); topic != Labels::None)
@@ -1343,6 +1375,20 @@ bool isAboutCookies(const Step &step) {
         && (words.contains("cookie", Qt::CaseInsensitive) || button.match(element.name).hasMatch() || button.match(step.seen).hasMatch() || button.match(step.clear).hasMatch());
 }
 
+// A terminal says nothing of what still runs in it, and pressed twice it takes another
+// window as well. So does quitting an app that has more of them, and "Close other windows".
+bool isAboutOneWindow(const Step &step, const Verdict &verdict) {
+    static const QRegularExpression several("\\b(windows|others?)\\b", QRegularExpression::CaseInsensitiveOption),
+        one("^(close( this)? window|(dit )?venster sluiten|sluit( dit)? venster)$", QRegularExpression::CaseInsensitiveOption);
+    if (isTerminalStep(step) || step.action.amount > 1)
+        return false;
+    // In its menu, and not on a page that calls something of its own a window.
+    if (verdict.title == titleOf(Labels::Close))
+        return step.action.type == Action::Click && roleHas(step.element, {"menu item", "menuitem"}) && !isBrowser(step.window) && one.match(step.element.name.simplified()).hasMatch();
+    const Keys keys = step.action.type == Action::Key ? keysOf(step.action) : Keys();
+    return verdict.title == Gate::tr("Close this window?") && !(step.hasMore && keys.ctrl && keys.isLetter('q')) && !(step.action.type == Action::Shortcut && several.match(step.action.text).hasMatch());
+}
+
 bool isOnlyLooking(const Action &action) {
     return action.type == Action::Hover || action.type == Action::Scroll || action.type == Action::Wait || action.type == Action::Enter
         || action.type == Action::Verify;
@@ -1354,6 +1400,9 @@ Gate::Verdict Gate::judge(const Step &step, const Rules &rules) {
     Verdict verdict = decide(step, rules);
     if (verdict.answer == Ask && rules.cookies == "accept" && verdict.title == titleOf(Labels::Agree) && isAboutCookies(step))
         verdict = go();
+    // Who wants to be asked about every step is asked about this one by its name.
+    if (verdict.answer == Ask && !rules.asksToClose && rules.confirm != "always" && isAboutOneWindow(step, verdict))
+        verdict = go("close");
     // What it is called there, for what the flag of the AI leaves open.
     const QString head = headOf(step.action.target), words = Labels::signing(step.element.name) != Labels::NotSigning ? step.element.name : Labels::signing(step.at) != Labels::NotSigning ? step.at : head;
     // A line in a drawing does nothing outside of it, whatever the AI thinks of its name.
@@ -1434,7 +1483,8 @@ QString Gate::yesTo(const Verdict &question) {
         {tr("Download this program?"), tr("Download")},
         {tr("Move this to the trash?"), tr("Move it there")},
         {tr("Clear your reminders?"), tr("Clear them")},
-        {tr("Throw away what isn't saved?"), tr("Throw it away")},
+        {tr("Go on without saving?"), tr("Don't save")},
+        {tr("Throw this away?"), tr("Throw it away")},
         {tr("Save this file?"), tr("Save it")},
         {tr("Write in this file?"), tr("Write in it")},
         {tr("Paste into the terminal?"), tr("Paste it")},
@@ -1461,6 +1511,12 @@ QString Gate::yesTo(const Verdict &question) {
     // Without one it is only a yes.
     return usual.value(question.kind);
 }
+
+bool Gate::losesWork(const Verdict &question) { return question.title == titleOf(Labels::Discard); }
+
+bool Gate::throwsAway(const Verdict &question) { return losesWork(question) || question.title == tr("Throw this away?"); }
+
+Gate::Verdict Gate::closesAll() { return ask(Labels::Close, tr("Close all windows?"), tr("Apps ask about unsaved work themselves, but not all of them do.")); }
 
 QString Gate::nameOf(const Window &window) { return appName(window); }
 
@@ -1563,16 +1619,20 @@ bool Gate::needsContext(const Step &step) {
     switch (step.action.type) {
     case Action::Click:
     case Action::DoubleClick:
-        return Labels::isYes(step.element.name.isEmpty() ? headOf(step.action.target) : step.element.name);
+        return Labels::isYes(step.element.name.isEmpty() ? headOf(step.action.target) : step.element.name) || mayLose(step.element.name);
     case Action::Key:
     case Action::Type_: {
         const bool pressing = step.action.type == Action::Key ? presses(step.action) : step.action.text.contains(' ') || step.action.text.contains('\n');
         const Element focus = focusOf(step);
-        return pressing && focus.isValid() && !isEditable(focus) && !isTerminalStep(step) && Labels::isYes(focus.name);
+        return pressing && focus.isValid() && !isEditable(focus) && !isTerminalStep(step) && (Labels::isYes(focus.name) || mayLose(focus.name));
     }
     default:
         return false;
     }
+}
+
+bool Gate::needsDialog(const Step &step) {
+    return (step.action.type == Action::Click || step.action.type == Action::DoubleClick) && step.element.name.isEmpty() && mayLose(pressedName(step.action.target));
 }
 
 QString Gate::typedAfter(const QString &typed, const Action &action, Where where) {

@@ -164,6 +164,8 @@ void ResponsesEngine::read(const EventStream::Event &event) {
 }
 
 void ResponsesEngine::wrapUp(const QJsonObject &response) {
+    if (const QJsonObject usage = response["usage"].toObject(); !usage.isEmpty())
+        emit tokensUsed(usage["input_tokens"].toInt(), usage["input_tokens_details"]["cached_tokens"].toInt(), usage["output_tokens"].toInt());
     if (!m_refusal.isEmpty())
         return refuse(m_refusal);
     if (m_items.isEmpty()) {

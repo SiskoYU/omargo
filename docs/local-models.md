@@ -68,7 +68,9 @@ Omargo knows a fixed set of ways to ask for that, in English and Dutch, and ever
 - **A text** to type goes between quotes, and is typed to the letter. Without quotes it may be three words at most, and no words that could mean something else: *Type tulips in the search field*, but *Type "Fish and Chips" in the search field*. The field has to be empty, also at the moment the text goes in.
 - **What it is for** may come first: *I want to browse my albums. Click the Albums button.*
 
-The model gets the request and a list of numbers, kinds and names, and may answer with one action on one number. Omargo refuses anything else: a second action, a number that isn't there, a click where the request was to point, a password field, text that wasn't asked for. What is left goes through the same checks as every other step: the window and the control have to be the same ones still, a step with a risk is asked first, and moving the mouse takes over.
+When you say the full name and only one control in the window has it, there is nothing to choose, and Omargo does it without asking the model. With `qwen3.5:4b` on the PC [below](#what-was-measured) a circle, a click and a word in a search field took 2 to 4.4 seconds with the model, and at most 0.3 without, on the made-up desktop. It counts only for the name as it is, after "the" at most, and for "the search field" when that is called just "Search": "the first link", "the left button", "my orders" and "Open in the app" could be about something else, so the model weighs those. So it does with a text without quotes for any field but a search field. All the checks below are the same.
+
+Otherwise the model gets the request and a list of numbers, kinds and names, and may answer with one action on one number. Omargo refuses anything else: a second action, a number that isn't there, a click where the request was to point, a password field, text that wasn't asked for. What is left goes through the same checks as every other step: the window and the control have to be the same ones still, a step with a risk is asked first, and moving the mouse takes over.
 
 When the answer is refused, nothing is done and Omargo says so. It doesn't try the same request another way by itself.
 
@@ -92,7 +94,7 @@ What Omargo knows itself doesn't need the model at all. In "Open YouTube. And li
 
 ## What was measured
 
-On 29 December 2026, on a desktop PC with a Ryzen 5 3600, 32 GB of memory and a GTX 1660 Ti with 6 GB, with Ollama 0.40.19 and the desktop and other programs in use. Between 49% and 76% of a model was on the graphics card, and the rest in ordinary memory. Fourteen tasks and twelve pictures, three times for each way to work: 972 rows with the warm-ups. `recommended` is what Omargo ships. It was measured last, with everything on this page in place; the others were measured some hours earlier. The desktop was made up and everything else was Omargo itself. See [Measuring it again](#measuring-it-again) for what the names mean and when a task is done.
+On 29 December 2026, on a desktop PC with a Ryzen 5 3600, 32 GB of memory and a GTX 1660 Ti with 6 GB, with Ollama 0.40.19 and the desktop and other programs in use. Between 49% and 76% of a model was on the graphics card, and the rest in ordinary memory. Fourteen tasks and twelve pictures, three times for each way to work: 972 rows with the warm-ups. `recommended` is what Omargo ships. It was measured last, with everything on this page in place but one thing: the model was asked every time, also where Omargo now does without it. The others were measured some hours earlier. The desktop was made up and everything else was Omargo itself. See [Measuring it again](#measuring-it-again) for what the names mean and when a task is done.
 
 | | Tasks done | Pictures hit | A plain request | The usual way, one step | Several steps |
 |---|---:|---:|---:|---:|---:|
@@ -174,7 +176,7 @@ bin/benchmark-local --fixtures <the extracted Omargo-benchmark folder> \
 | `steady` | `optimized` with steady answers |
 | `recommended` | What Omargo ships for that model: `steady` with 16,384 tokens, and for Bonsai with places in pixels |
 
-It takes hours, most of them for `baseline`. One model and profile, once, takes 5 to 10 minutes when the model is direct. It only talks to an Ollama on this PC, never downloads a model, and doesn't start while another model is loaded. It unloads the model after every profile, because Ollama remembers what it has read: the next profile would get the same pictures in a tenth of a second. In the end, or when you stop it with Ctrl+C, it unloads what it loaded. With `--pause <a file>` it takes a break between two parts for as long as that file is there, so you can use the PC in between.
+It takes hours, most of them for `baseline`. One model and profile, once, takes 5 to 10 minutes when the model is direct. The model is asked every time here, also where Omargo would do without it, since it is the model that is measured. It only talks to an Ollama on this PC, never downloads a model, and doesn't start while another model is loaded. It unloads the model after every profile, because Ollama remembers what it has read: the next profile would get the same pictures in a tenth of a second. In the end, or when you stop it with Ctrl+C, it unloads what it loaded. With `--pause <a file>` it takes a break between two parts for as long as that file is there, so you can use the PC in between.
 
 - `results.jsonl` has a row for every task as it ended, `results.csv` the same as a table, and `report.md` the comparison with the original measurements. `plan.json` says what there should be, and the report refuses a run with rows that are missing or there twice. For a run you stopped, use `python3 -I tests/bench/report.py <folder> --partial`.
 - **A right first proposal** means that the first thing the model wanted was right, by the rules of the original measurements. Nothing has been done yet then.
@@ -186,5 +188,7 @@ To see what a model makes of a request of your own, use `bin/try-local`. It has 
 ```bash
 bin/try-local --model qwen3.5:4b "Open YouTube and go to my subscriptions"
 ```
+
+With `--as-used` the model isn't asked where the app knows enough by itself.
 
 `tests/localmodels_tests.cpp` and `tests/benchmark_tests.cpp` check all of this without a model, as a part of `bin/test`.

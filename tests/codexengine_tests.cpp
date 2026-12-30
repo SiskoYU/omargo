@@ -245,7 +245,75 @@ private slots:
         QCOMPARE(steered["input"][0]["text"], "no, the red one");
     }
 
-    // Codex keeps what was added until the AI has written what it was writing.
+    // For each thing it is sent, Codex throws away what the AI was writing and asks it again.
+    void anAsideDoesntMakeItBeginAnew() {
+        Talk talk(program());
+        talk.engine.send({"ponder", {}});
+        QTRY_COMPARE(received("turn/start").size(), 1);
+        QTest::qWait(50);
+        talk.engine.steer({"what shall we eat", {}, {}, true});
+        talk.engine.steer({"or shall we go out", {}, {"RIFF"}, true});
+        QTRY_COMPARE(talk.call.size(), 1);
+        QVERIFY(received("turn/steer").isEmpty());
+        talk.engine.answerTool("call-1", {"Clicked.", {}}, true);
+        QTRY_COMPARE(talk.finished.size(), 1);
+        const QJsonValue content = answerTo(1)["result"]["contentItems"];
+        QCOMPARE(content[0]["text"].toString(), QString("Clicked.\n\nThe user says, while you work: what shall we eat\n\nor shall we go out"));
+        QCOMPARE(content[1]["type"].toString(), QString("inputAudio"));
+        QVERIFY(received("turn/steer").isEmpty());
+        // And only once.
+        talk.engine.send({"hello", {}});
+        QTRY_COMPARE(talk.finished.size(), 2);
+        QCOMPARE(received("turn/start").value(1)["input"][0]["text"], "hello");
+    }
+    // No call may come any more then, so it hears of it now, or never.
+    void anAsideIsHeardBeforeTheLastWord_data() {
+        QTest::addColumn<int>("after");
+        QTest::addColumn<QString>("written");
+        // Codex begins the answer again, so nothing of the first is left standing before it.
+        QTest::newRow("before it writes") << 50 << "Noted.";
+        QTest::newRow("while it writes") << 700 << "Done,\n\nNoted.";
+    }
+    void anAsideIsHeardBeforeTheLastWord() {
+        QFETCH(int, after);
+        QFETCH(QString, written);
+        Talk talk(program());
+        talk.engine.send({"writes", {}});
+        QTRY_COMPARE(received("turn/start").size(), 1);
+        QTest::qWait(after);
+        talk.engine.steer({"and make it blue", {}, {}, true});
+        QTRY_COMPARE(talk.finished.size(), 1);
+        QCOMPARE(received("turn/steer").size(), 1);
+        QCOMPARE(received("turn/steer")[0]["input"][0]["text"], "and make it blue");
+        QCOMPARE(talk.written(), written);
+    }
+    // It was done after all: then all of it is shown.
+    void anAsideThatCameTooLateTakesNothingAway() {
+        Talk talk(program());
+        talk.engine.send({"writes", {}});
+        QTRY_COMPARE(received("turn/start").size(), 1);
+        QTest::qWait(50);
+        talk.engine.steer({"too late", {}, {}, true});
+        QTRY_COMPARE(talk.finished.size(), 1);
+        QCOMPARE(talk.written(), QString("Bye."));
+    }
+    // What they do say to it goes at once, and what was said before that before it.
+    void aCorrectionDoesntWait() {
+        Talk talk(program());
+        QSignalSpy caughtUp(&talk.engine, &Engine::caughtUp);
+        talk.engine.send({"slow", {}});
+        QTRY_COMPARE(received("turn/start").size(), 1);
+        QTest::qWait(50);
+        talk.engine.steer({"what shall we eat", {}, {}, true});
+        QTest::qWait(50);
+        QVERIFY(received("turn/steer").isEmpty() && talk.finished.isEmpty());
+        talk.engine.steer({"no, the red one", {}});
+        QTRY_COMPARE(received("turn/steer").size(), 2);
+        QCOMPARE(received("turn/steer")[0]["input"][0]["text"], "what shall we eat");
+        QCOMPARE(received("turn/steer")[1]["input"][0]["text"], "no, the red one");
+    }
+
+    // Codex says when it asks the AI again with what was added.
     void saysWhenTheAiHasWhatWasAdded() {
         Talk talk(program());
         talk.engine.send({"deaf", {}});

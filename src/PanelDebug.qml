@@ -11,7 +11,6 @@ RowLayout {
     property bool wordless: false
     // On a line with other words, these would look like some more of them.
     property bool edged: false
-    signal opened()
 
     spacing: 12
 
@@ -52,10 +51,7 @@ RowLayout {
         look: recording.edged ? "plain" : "quiet"
         text: qsTr("Open the log")
         font.pixelSize: Look.small
-        onClicked: {
-            Qt.openUrlExternally("file://" + debugLog.path);
-            recording.opened();
-        }
+        onClicked: panelWindow.open("file://" + debugLog.path)
     }
 
     Timer {

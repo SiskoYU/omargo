@@ -210,6 +210,7 @@ struct WholeDesk : DeskWith<LocalProviders> {
             settings.setProviderOption("custom", "address", LocalProviders::address + "/v1");
         settings.setProvider(id);
         providers.refreshOne(id);
+        assistant.letModelChoose(true);
     }
     bool ready() { return providers.current().value("state") == "ready"; }
     QVariantMap tuning() { return providers.current().value("tuning").toMap(); }

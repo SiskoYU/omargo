@@ -1,5 +1,6 @@
 #include "panelwindow.h"
 
+#include <QDesktopServices>
 #include <QGuiApplication>
 #include <QEvent>
 #include <QJsonArray>
@@ -18,6 +19,8 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
+
+#include <wayland-client.h>
 
 namespace {
 
@@ -42,6 +45,37 @@ public:
 PanelWindow::PanelWindow(const QString &hyprland, QObject *parent) : QObject(parent), m_hyprland(hyprland) {
     if (m_hyprland.isEmpty() && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE"))
         m_hyprland = qEnvironmentVariable("XDG_RUNTIME_DIR") + "/hypr/" + qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+}
+
+PanelWindow::~PanelWindow() {
+    if (m_opening)
+        wl_callback_destroy(m_opening);
+}
+
+void PanelWindow::open(const QUrl &url) {
+    const bool taken = QDesktopServices::openUrl(url);
+    const auto *wayland = taken ? qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>() : nullptr;
+    if (!wayland || !wayland->display()) {
+        emit opened();
+        return;
+    }
+    if (m_opening)
+        return;
+    // It answers in the order it was asked, so by this one Qt has its leave.
+    static const wl_callback_listener listener{[](void *data, wl_callback *callback, uint32_t) {
+        auto *window = static_cast<PanelWindow *>(data);
+        wl_callback_destroy(callback);
+        window->m_opening = nullptr;
+        // Not from in here: what Qt does with it may still have to happen.
+        QMetaObject::invokeMethod(window, &PanelWindow::opened, Qt::QueuedConnection);
+    }};
+    m_opening = wl_display_sync(wayland->display());
+    if (!m_opening) {
+        emit opened();
+        return;
+    }
+    wl_callback_add_listener(m_opening, &listener, this);
+    wl_display_flush(wayland->display());
 }
 
 PanelWindow *PanelWindow::setUp(QQmlEngine *engine) {

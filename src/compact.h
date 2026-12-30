@@ -7,6 +7,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <optional>
+
 #include "types.h"
 
 // The short way to a small model on this PC. A request that is plainly about one
@@ -30,6 +32,9 @@ public:
         QList<int> offered, meant;
         // What has to be typed, to the letter.
         QString text;
+        // The one control they mean, when its full name was said and nothing is left
+        // to choose. 0 leaves it to the model.
+        int certain = 0;
         bool isValid() const { return kind != None; }
     };
     // most is how long the list may get, in characters.
@@ -49,6 +54,9 @@ public:
         bool isValid() const { return wrong.isEmpty(); }
     };
     static Choice read(const QString &tool, const QJsonObject &arguments, const Task &task, const Observation &seen);
+    // The same without a model, when that could only have said this. It takes a second
+    // or more on this PC to say so.
+    static std::optional<Choice> withoutModel(const Task &task, const Observation &seen);
 
     // What to tell the user once it is done.
     static QString said(Kind kind, const Element &element);

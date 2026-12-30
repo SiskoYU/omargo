@@ -58,6 +58,9 @@ QtMessageHandler usualHandler = nullptr;
 void passOn(QtMsgType type, const QMessageLogContext &context, const QString &message) {
     if (usualHandler)
         usualHandler(type, context, message);
+    // Qt says this whenever a screen reader or Omargo itself asks for the tree of its panel.
+    if (message.startsWith(QLatin1String("AtSpiAdaptor::")) && message.contains(QLatin1String("does not implement")))
+        return;
     if (debugging && debugging->isOn() && type != QtDebugMsg && type != QtInfoMsg)
         QMetaObject::invokeMethod(debugging, [message] {
             if (debugging)

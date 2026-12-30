@@ -810,6 +810,50 @@ bool Instant::agrees(const QString &said, const QString &question, const QString
     });
 }
 
+Instant::Saving Instant::saving(const QString &said) {
+    static const QString it("it|that|this|them|these|the (file|document|drawing|sheet|picture|image|text|work|draft)|(all )?((the|my|your|these|any) )?changes|anything|everything|draft|het|dat|dit|hem|'m|ze|die|deze|alles"
+                            "|(het|dit|dat) (bestand|document|concept)|(de|die|deze) (tekening|tekst|afbeelding)|(alle )?((de|mijn|deze) )?(wijzigingen|veranderingen)|concept"),
+        little("maar|even|nu|now|gewoon|gerust|please|just|er|hoor|graag|dan|toch|ook|then|this time|deze keer|thanks|thank you|bedankt|dank je|dankjewel|alsjeblieft|alstublieft|omargo"),
+        any = QString("( (%1|%2))*").arg(it, little), nothing("(niet|niets|niks)"),
+        // "No, don't save" and "yes, don't save" are the same answer.
+        first("^((no|nope|nee|yes|yeah|yep|sure|ja|jawel|ok|oke|oké|okay|prima|fine|well|nou|oh|uh|uhm|um|eh|hey|hé|omargo|please|just|gewoon|maar|and|en|then|dan|you can|you may|i want to|je mag|je kunt|je kan|dat mag je|" + it + ") )*"),
+        close("(close|quit|exit|leave|go on|continue|sluit|sluiten|afsluiten|ga door|ga verder|doorgaan)"),
+        saves = QStringList{
+        "save (as|all)", "opslaan als", "alles opslaan", "(save|keep)" + any + "( first)?( (as|in|to|on|under) .+)?", "sla" + any + "( (wel|eerst))?" + any + " op" + any + "( (als|in|naar|onder) .+)?", "bewaar" + any + "( (wel|eerst))?" + any + "( (als|in|naar|onder) .+)?",
+        "(saving|opslaan|op slaan|bewaren)" + any + "( (als|in|naar|onder) .+)?",
+        "(do not|don't|dont|not|never) (discard|trash|lose|throw)" + any + "( away)?" + any, "throw nothing away", "(lose|discard) nothing", nothing + " (meer )?weggooien" + any, "gooi" + any + ' ' + nothing + any + " weg" + any,
+        "(mag|kan|moet)" + any + ' ' + nothing + any + " (weg|weggooien)" + any}.join('|');
+    static const QRegularExpression leave("^(?!.*\\b(ze|die|deze)\\b.*\\bmag\\b)" + first.mid(1) + "(" + QStringList{
+        "(do not|don't|dont|not|never|no need to|you don't have to|there's no need to) (save|keep)" + any, "(save|keep) nothing", "(no|not) saving" + any, close + any + " without saving" + any, "without saving" + any,
+        "(discard|trash)" + any, "throw" + any + " away" + any,
+        nothing + " (meer )?(opslaan|op slaan|bewaren)" + any, "(opslaan|bewaren) (is|hoeft) niet( (nodig|meer))?" + any, "(hoeft|moet) niet (opgeslagen|bewaard|opslaan|bewaren)( te)?( worden)?" + any,
+        "(je )?hoeft" + any + " niet" + any + " (op te slaan|te bewaren)" + any, "(dat|dit|het|die|deze|(de|die|deze|mijn) (wijzigingen|veranderingen)) hoef je" + any + " niet" + any + " (op te slaan|te bewaren)" + any, "sla" + any + ' ' + nothing + any + " op" + any, "bewaar" + any + ' ' + nothing + any,
+        "(" + close + any + " )?zonder" + any + " (op te slaan|opslaan|op slaan|te bewaren)" + any + "( af)?", "gooi" + any + " weg" + any, "weggooien" + any, "mag( (maar|wel|gewoon|nu|even))* weg" + any, "weg ermee"}.join('|') + ")$"),
+        save(first + "((wel|toch|eerst|first|do) )*(" + saves + ")( (" + saves + "))*$"),
+        // "Don't! Save it!" and "Nee, niks. Opslaan." With the signs gone those say the opposite.
+        broken("\\b(don'?t|do not|no|not|never|niet|niets|niks)\\s*[^\\p{L}\\p{N}\\s']+\\s*(?=(save|saving|keep|opslaan|op slaan|bewaren)\\b)", QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    const QString plain = said.contains('?') ? QString() : wordsOf(said);
+    const bool leaves = leave.match(plain).hasMatch(), keeps = save.match(plain).hasMatch();
+    if (!plain.isEmpty() && broken.match(QString(said).replace(QChar(0x2019), '\'')).hasMatch())
+        return leaves || keeps ? Saving::Save : Saving::Unsaid;
+    return leaves ? Saving::Leave : keeps ? Saving::Save : Saving::Unsaid;
+}
+
+bool Instant::speaksOfSaving(const QString &said) {
+    static const QRegularExpression words("\\b(save|saving|keep|opslaan|op te slaan|op slaan|opgeslagen|sla\\b.*\\bop|bewaar|bewaren|bewaard)\\b");
+    return words.match(wordsOf(said)).hasMatch();
+}
+
+bool Instant::isSure(const QString &said) {
+    static const QRegularExpression sure("^((yes|yeah|yep|ja|jawel|omargo) )*((i'm|i am)( (very|quite|really|absolutely))? sure|(ik )?weet( ik)?( het)? (heel )?zeker|heel zeker)( (yes|ja|hoor|omargo))*$");
+    return sure.match(wordsOf(said)).hasMatch();
+}
+
+bool Instant::isCancel(const QString &said) {
+    static const QRegularExpression cancel("^((no|nee|ok|oke|oké|okay|please|omargo) )*(cancel|annuleer|annuleren)( (it|that|please|maar|het|dat|omargo))*$");
+    return cancel.match(wordsOf(said)).hasMatch();
+}
+
 QString Instant::signInPlace(const QString &said) {
     static const QString place("((?: [\\p{L}\\p{N}.'’-]+){1,5})"), until("(?=\\s*(?:$|[,;:!?\\n]|\\.(?:\\s|$)| (?:and|then|en|dan|so|zodat|want|because|using|met|with|und|et|y)\\b))"),
         doing("(?:(?:sign|log)(?:ged)?(?: (?:me|us))?[ -]?in|log(?:ged)?(?: me)? on|inloggen|in te loggen|aanmelden|aan te melden|einloggen|anmelden)");

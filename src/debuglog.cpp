@@ -361,7 +361,7 @@ void DebugLog::mark(const QString &words, bool asked) {
         return QStringLiteral("#%1 (%2, %3 s earlier): %4").arg(entry.number).arg(entry.time).arg((now - entry.at) / 1000.0, 0, 'f', 1).arg(entry.text);
     };
     put(QStringLiteral("\n==== MARK %1 ==== You said that something was wrong here.\n").arg(m_marked));
-    write(You, words.isEmpty() ? QStringLiteral("pressed “That's not right”") : QStringLiteral("said “%1”"), {words});
+    write(You, words.isEmpty() ? QStringLiteral("pressed “Something went wrong”") : QStringLiteral("said “%1”"), {words});
     // An answer can be wrong as well, and then an earlier step has nothing to do with it.
     const Entry &step = asked ? m_earlier.step : m_step, &request = asked ? m_earlier.request : m_request, &answer = asked ? m_earlier.answer : m_answer;
     const bool onlySaid = step.number < request.number && answer.number > request.number;

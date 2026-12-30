@@ -1898,6 +1898,7 @@ private slots:
         QTRY_COMPARE(desk.ai.answers.size(), 2);
         desk.ai.act(R"([{"do":"click","element":77}])", "3");
         QTRY_COMPARE(desk.ai.answers.size(), 3);
+        emit desk.ai.tokensUsed(20000, 19000, 40);
         emit desk.ai.turnFinished("I kept it for Augusta Ada King, the Countess of Lovelace.");
         QTRY_COMPARE(desk.assistant.state(), QString("done"));
         desk.assistant.ask("That's not right, it should be blue");
@@ -1908,7 +1909,7 @@ private slots:
         for (const char *line : {"you     asked: press keep, my password ‹hidden›", "omargo  looked, in ", " controls", "omargo  asks the AI (", "ai      calls act after ",
                                  "ai        wants 1 of 3: Click “Keep” [1]", "ai        wants 2 of 3: Type text (20 letters)", "omargo  did step 1 of 3 in browser, in ", "Click “Keep” [1]",
                                  "omargo  did step 2 of 3 in browser", "omargo  asks you first, before step 1 in browser (delete)", "you     said no", "omargo  didn't do step 1 of 1: Click “Keep” [1]. the user said no.",
-                                 "no control 77", "ai      answered after ", "==== MARK 1 ====", "said “That's not right”", "It is about  #", "The request  #", "asked: That's not right, it should be blue"}) {
+                                 "no control 77", "ai      read 20000 tokens, 19000 of them remembered, and wrote 40", "ai      answered after ", "==== MARK 1 ====", "said “That's not right”", "It is about  #", "The request  #", "asked: That's not right, it should be blue"}) {
             const qsizetype found = log.indexOf(QString::fromUtf8(line), at);
             QVERIFY2(found >= 0, qPrintable(line + QString("\nafter that in\n") + log.mid(at)));
             at = found;
@@ -5457,6 +5458,21 @@ private slots:
         QCOMPARE(desk.assistant.state(), QString("acting"));
     }
 
+    // To pass it on costs the AI all it was thinking, so that waits. Not right after the
+    // request: then it may well be the rest of it.
+    void onlyAnAsideCanWait() {
+        Desk desk;
+        desk.listens();
+        desk.says("make a list of these");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.says("and sort them by name");
+        QTRY_COMPARE(desk.ai.asides, QList<bool>{false});
+        desk.ai.act(R"([{"do":"wait","amount":6000}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+        desk.says("and put a line under it");
+        QTRY_COMPARE(desk.ai.asides, (QList<bool>{false, true}));
+    }
+
     void aCorrectionHoldsWhatIsLinedUp_data() {
         QTest::addColumn<QByteArray>("said");
         QTest::addColumn<bool>("aloud");
@@ -5485,6 +5501,7 @@ private slots:
         else
             desk.assistant.ask(said);
         QCOMPARE(desk.ai.steered.size(), 1);
+        QCOMPARE(desk.ai.asides, QList<bool>{aloud && goesOn});
         QTRY_COMPARE_WITH_TIMEOUT(desk.ai.answers.size(), 1, 10000);
         QCOMPARE(desk.log.contains("key End"), goesOn);
         QCOMPARE(desk.ai.answers[0].text.contains("the user had something to say."), !goesOn);
@@ -6537,6 +6554,327 @@ private slots:
         // Not of every app there is: with many of them it hears words in noise.
         QVERIFY2(asked().contains("--initial-prompt Browser, ") && !asked().contains("Kdenlive"), qPrintable(asked()));
         QVERIFY2(asked().contains("Sol") && asked().contains("Terra") && asked().contains("Omargo. transcribe"), qPrintable(asked()));
+    }
+
+    // Without the question, when they would rather not have it.
+    void aWindowClosesWithoutAQuestion() {
+        Desk desk;
+        desk.settings.setAsksToClose(false);
+        desk.debugLog.set(true);
+        desk.desktop.answer("j/binds", someBinds);
+        desk.desktop.answers["j/clients"].replace("\"browser\"", "\"editor\"");
+        ASKED(desk, "Tidy this up for me");
+        desk.ai.act(R"([{"do":"shortcut","text":"Close window","risk":"other"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok && desk.log.filter("key super+").size() == 1, qPrintable(desk.ai.answers[0].text));
+        QVERIFY2(desk.logged().contains("you don't want to be asked before a window closes"), qPrintable(desk.logged()));
+    }
+    // Then nobody sees which one it is, so it has to be the one that was in the picture.
+    void onlyTheWindowItLookedAtCloses() {
+        Desk desk;
+        desk.settings.setAsksToClose(false);
+        desk.desktop.answer("j/binds", someBinds);
+        desk.desktop.answers["j/clients"].replace("\"browser\"", "\"music\"");
+        const auto closed = [&] { return desk.log.filter("key super+").size(); };
+        ASKED(desk, "Tidy this up for me");
+        desk.desktop.bringForward("0x1");
+        desk.ai.act(R"([{"do":"shortcut","text":"Close window"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(!desk.ai.answers[0].ok && desk.ai.answers[0].text.contains("another window is in front than in the picture"), qPrintable(desk.ai.answers[0].text));
+        QCOMPARE(closed(), 0);
+        // Seen now. The second one is another window again.
+        desk.ai.act(R"([{"do":"shortcut","text":"Close window"},{"do":"shortcut","text":"Close window"}])", "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY(!desk.ai.answers[1].ok);
+        QCOMPARE(closed(), 1);
+        desk.desktop.obeys = true;
+        desk.ai.act(R"([{"do":"focus","window":"w2"},{"do":"shortcut","text":"Close window"}])", "3");
+        QTRY_COMPARE(desk.ai.answers.size(), 3);
+        QVERIFY2(desk.ai.answers[2].ok, qPrintable(desk.ai.answers[2].text));
+        QCOMPARE(closed(), 2);
+    }
+
+    // Also when it does so one at a time.
+    void allWindowsAtOnceIsAsked_data() {
+        QTest::addColumn<QByteArray>("steps");
+        QTest::addColumn<bool>("asks");
+        QTest::newRow("all") << QByteArray(R"([{"do":"close_window","window":"w1"},{"do":"close_window","window":"w2"},{"do":"close_window","window":"w3"}])") << true;
+        QTest::newRow("some") << QByteArray(R"([{"do":"close_window","window":"w1"},{"do":"close_window","window":"w2"}])") << false;
+        QTest::newRow("a terminal first") << QByteArray(R"([{"do":"close_window","window":"w1"},{"do":"close_window","window":"w2"},{"do":"close_window","window":"w3"}])") << true;
+        QTest::newRow("all but its own") << QByteArray(R"([{"do":"close_window","window":"w1"},{"do":"close_window","window":"w2"}])") << true;
+    }
+    void allWindowsAtOnceIsAsked() {
+        QFETCH(QByteArray, steps);
+        QFETCH(bool, asks);
+        const QByteArray which = QTest::currentDataTag();
+        Desk desk;
+        desk.settings.setAsksToClose(false);
+        if (which != "all" && which != "some")
+            desk.desktop.answers["j/clients"].replace(which == "a terminal first" ? "\"browser\"" : "\"music\"", which == "a terminal first" ? "\"foot\"" : "\"omargo\"");
+        ASKED(desk, "Tidy this up for me");
+        desk.ai.act(steps);
+        QTRY_VERIFY(!desk.ai.answers.isEmpty() || desk.assistant.state() == "confirming");
+        QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString(asks ? "Close all windows?" : ""));
+        if (!asks)
+            return;
+        // Once for all of them.
+        desk.assistant.confirm(true);
+        QTRY_VERIFY(!desk.ai.answers.isEmpty() || desk.assistant.state() == "confirming");
+        QVERIFY(desk.assistant.state() != "confirming");
+    }
+
+    // To quit an app takes every window of it along.
+    void quittingAnAppWithMoreWindowsIsAsked_data() {
+        QTest::addColumn<QByteArray>("pid");
+        QTest::addColumn<bool>("asks");
+        QTest::newRow("one window") << QByteArray("14") << false;
+        QTest::newRow("two of one app") << QByteArray("12") << true;
+    }
+    void quittingAnAppWithMoreWindowsIsAsked() {
+        QFETCH(QByteArray, pid);
+        QFETCH(bool, asks);
+        Desk desk;
+        desk.settings.setAsksToClose(false);
+        desk.desktop.answers["j/clients"].replace("\"browser\"", "\"music\"");
+        desk.desktop.addWindow(R"({"address":"0x4","stableId":"d","pid":)" + pid + R"(,"mapped":true,"hidden":false,"at":[0,0],"size":[10,10],
+            "workspace":{"name":"7"},"monitor":0,"class":"music","title":"List","fullscreen":0,"focusHistoryID":3,"visible":false})");
+        ASKED(desk, "Tidy this up for me");
+        desk.ai.act(R"([{"do":"key","keys":"ctrl+q"}])");
+        QTRY_VERIFY(!desk.ai.answers.isEmpty() || desk.assistant.state() == "confirming");
+        QCOMPARE(desk.assistant.state() == "confirming", asks);
+        QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString(asks ? "Close this window?" : ""));
+    }
+
+    // "Save changes?", asks the app, so a yes to Omargo could be about that. What the
+    // buttons say is always clear, in any order of words.
+    void whatIsntSavedIsAskedInItsOwnWords_data() {
+        QTest::addColumn<QByteArrayList>("said");
+        QTest::addColumn<QString>("comes");
+        QTest::newRow("in Dutch") << QByteArrayList{"Niet opslaan."} << "gone";
+        QTest::newRow("a no to the app") << QByteArrayList{"Nee, niet opslaan."} << "gone";
+        QTest::newRow("as the button says it") << QByteArrayList{"Don’t save."} << "gone";
+        QTest::newRow("after talk with somebody else") << QByteArrayList{"Shall we have lunch in a minute", "Niet opslaan"} << "gone";
+        QTest::newRow("to somebody else") << QByteArrayList{"Shall we have lunch in a minute", "Gooi maar weg"} << "for me";
+        QTest::newRow("throw it away") << QByteArrayList{"Gooi maar weg"} << "gone";
+        QTest::newRow("don't, save it") << QByteArrayList{"Don’t! Save it!"} << "no, and this";
+        QTest::newRow("cancel") << QByteArrayList{"Cancel."} << "no";
+        QTest::newRow("only a yes") << QByteArrayList{"Yes."} << "again";
+        QTest::newRow("a yes twice") << QByteArrayList{"Ja.", "Ja."} << "gone";
+        QTest::newRow("sure of it") << QByteArrayList{"Yes.", "I’m sure."} << "gone";
+        QTest::newRow("sure of it, in Dutch") << QByteArrayList{"Ja.", "Ik weet het zeker."} << "gone";
+        QTest::newRow("sure of what") << QByteArrayList{"I’m sure."} << "nothing";
+        QTest::newRow("go on") << QByteArrayList{"Ga door."} << "again";
+        QTest::newRow("save") << QByteArrayList{"Save it."} << "save";
+        QTest::newRow("save, in Dutch") << QByteArrayList{"Ja, opslaan."} << "save";
+        QTest::newRow("no") << QByteArrayList{"No."} << "no";
+    }
+    void whatIsntSavedIsAskedInItsOwnWords() {
+        QFETCH(QByteArrayList, said);
+        QFETCH(QString, comes);
+        Desk desk(45, false, 300000, 20000, 100);
+        desk.listens();
+        for (const char *name : {"Don’t Save", "Cancel", "Save"}) {
+            Element button = Desk::button(name);
+            button.id = desk.eyes.elements.size() + 1;
+            button.box.translate(100 * (button.id - 1), 0);
+            desk.eyes.elements << button;
+        }
+        desk.says("tidy this up for me");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(R"([{"do":"click","element":1}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        const QVariantMap question = desk.assistant.confirmation();
+        QCOMPARE(question.value("title").toString(), QString("Go on without saving?"));
+        QCOMPARE(question.value("note").toString(), QString("Say “Don’t Save” or “Save”, or click."));
+        QCOMPARE(question.value("yes").toString() + '/' + question.value("no").toString(), QString("Don’t Save/Cancel"));
+        QTest::qWait(3700);
+        for (const QByteArray &one : said) {
+            desk.says(one);
+            // What was said began some seconds before it was over.
+            QTest::qWait(&one == &said.last() ? 100 : 3700);
+        }
+        if (comes == "gone") {
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+            QVERIFY(desk.ai.answers[0].ok && desk.pressed());
+            return;
+        }
+        QVERIFY(!desk.pressed());
+        if (comes == "nothing") {
+            QVERIFY(desk.assistant.state() == "confirming" && desk.ai.answers.isEmpty());
+            return;
+        }
+        if (comes == "for me") {
+            QCOMPARE(desk.assistant.confirmation().value("note").toString(), QString("Was that yes for me? Say it once more, or click."));
+            return;
+        }
+        if (comes == "again") {
+            QCOMPARE(desk.assistant.state(), QString("confirming"));
+            QCOMPARE(desk.assistant.confirmation().value("note").toString(), QString("Yes to not saving? Say “Don’t Save”, or yes once more."));
+            QVERIFY(desk.assistant.confirmation().value("missed").toInt() == 1);
+            return;
+        }
+        // The AI hears what they want instead, or that they don't.
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY(!desk.ai.answers[0].ok);
+        QCOMPARE(desk.ai.answers[0].text.contains("something else instead"), comes == "save");
+        QCOMPARE(!desk.ai.steered.isEmpty() && desk.ai.steered.last().contains("ave it"), comes == "no, and this" || said.last() == "Save it.");
+        QVERIFY(desk.assistant.busy());
+    }
+    // Whoever answers by ear hears that it is asked again, without the words that would
+    // be the answer: those would be taken for its own voice. A yes that began before that
+    // is still the first one.
+    void theSecondYesComesAfterTheQuestion() {
+        Desk desk;
+        desk.speaks("0.2");
+        desk.listens();
+        desk.eyes.elements = {Desk::button("Don’t Save")};
+        desk.says("tidy this up for me");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(R"([{"do":"click","element":1}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QCOMPARE(desk.speaker.words(), QString("Go on without saving?"));
+        QCOMPARE(desk.assistant.confirmation().value("note").toString(), QString("Say “Don’t Save” or “Cancel”, or click."));
+        QTest::qWait(3700);
+        const qint64 before = Voice::now();
+        desk.says("Yes.");
+        QTRY_COMPARE(desk.assistant.confirmation().value("missed").toInt(), 1);
+        QCOMPARE(desk.speaker.words(), QString("Really? What isn't saved is gone then."));
+        emit desk.voice.heard({QStringLiteral("Yes."), {}, before + 200, true});
+        QCOMPARE(desk.assistant.state(), QString("confirming"));
+        QCOMPARE(desk.assistant.confirmation().value("missed").toInt(), 2);
+        QTest::qWait(3700);
+        desk.says("Yes.");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY(desk.ai.answers[0].ok && desk.pressed());
+    }
+    // With a key nothing says what is pressed, and an "OK" is asked about by the app as
+    // Omargo does. What is thrown away from a list of drafts is an ordinary question.
+    void whatItSaysFitsTheButtons_data() {
+        QTest::addColumn<QString>("button");
+        QTest::addColumn<QByteArray>("step");
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("buttons");
+        QTest::addColumn<QString>("note");
+        QTest::addColumn<bool>("atOnce");
+        const QByteArray click = R"([{"do":"click","element":1}])";
+        const QString lost = "Go on without saving?", say = "Say “Don't save” or “Cancel”, or click.", plain = "Say yes or no, or click.";
+        QTest::newRow("a key") << "Notes" << QByteArray(R"([{"do":"key","keys":"alt+d","target":"Don’t save"}])") << lost << "Don't save/Cancel" << say << false;
+        QTest::newRow("ok") << "OK" << click << lost << "Don't save/Cancel" << say << true;
+        QTest::newRow("leave") << "Leave" << click << lost << "Don't save/Cancel" << say << true;
+        QTest::newRow("a draft") << "Discard draft" << click << "Throw this away?" << "Throw it away/" << plain << true;
+    }
+    void whatItSaysFitsTheButtons() {
+        QFETCH(QString, button);
+        QFETCH(QByteArray, step);
+        QFETCH(QString, title);
+        QFETCH(QString, buttons);
+        QFETCH(QString, note);
+        QFETCH(bool, atOnce);
+        Desk desk;
+        desk.listens();
+        Element text = Desk::button("Unsaved changes will be lost. Continue?");
+        text.id = 2;
+        text.role = "text";
+        text.box.translate(0, -40);
+        desk.eyes.elements = {Desk::button(button), text};
+        desk.says("tidy this up for me");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(step);
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        const QVariantMap question = desk.assistant.confirmation();
+        QCOMPARE(question.value("title").toString(), title);
+        QCOMPARE(question.value("yes").toString() + '/' + question.value("no").toString(), buttons);
+        QCOMPARE(question.value("note").toString(), note);
+        QTest::qWait(3700);
+        desk.says("Yes.");
+        if (atOnce)
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+        else
+            QTRY_COMPARE(desk.assistant.confirmation().value("missed").toInt(), 1);
+    }
+
+    // The app asks whether to save there, so a yes could be to that.
+    void discardIsNoYesToSave_data() {
+        QTest::addColumn<QString>("beside");
+        QTest::addColumn<QPoint>("where");
+        QTest::addColumn<bool>("both");
+        QTest::newRow("the question") << "Save the changes to Letter before closing?" << QPoint(0, -40) << true;
+        QTest::newRow("a button") << "Save As" << QPoint(150, 0) << true;
+        QTest::newRow("a button far away") << "Save As" << QPoint(0, -300) << false;
+        QTest::newRow("nothing") << "Drafts" << QPoint(0, -40) << false;
+    }
+    void discardIsNoYesToSave() {
+        QFETCH(QString, beside);
+        QFETCH(QPoint, where);
+        QFETCH(bool, both);
+        Desk desk;
+        desk.listens();
+        desk.reads("Discard Changes");
+        Element other = Desk::button(beside);
+        other.id = 2;
+        other.role = beside.contains(' ') && !beside.contains('?') ? "button" : "text";
+        other.box.translate(where);
+        desk.eyes.elements = {Desk::button("Discard Changes"), other};
+        desk.says("tidy this up for me");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(R"([{"do":"click","element":1}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString("Throw this away?"));
+        QCOMPARE(desk.assistant.confirmation().value("yes").toString(), QString(both ? "Discard Changes" : "Throw it away"));
+        QTest::qWait(3700);
+        desk.says("Yes.");
+        if (both)
+            QTRY_COMPARE(desk.assistant.confirmation().value("missed").toInt(), 1);
+        else
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QCOMPARE(desk.pressed(), !both);
+    }
+    // To keep it is a no, and what the AI has to hear.
+    void keepingADraftIsANo() {
+        Desk desk;
+        desk.listens();
+        desk.eyes.elements = {Desk::button("Discard draft")};
+        desk.says("tidy this up for me");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(R"([{"do":"click","element":1}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QTest::qWait(3700);
+        desk.says("Keep it.");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY(!desk.ai.answers[0].ok && desk.ai.answers[0].text.contains("something else instead") && !desk.pressed());
+    }
+    // It was on its way when the question came, so it is about everything.
+    void anEarlierCancelStopsItAll() {
+        Desk desk;
+        desk.listens();
+        desk.eyes.elements = {Desk::button("Don’t Save")};
+        desk.says("tidy this up for me");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(R"([{"do":"click","element":1}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        desk.says("Cancel.");
+        QTRY_VERIFY(!desk.assistant.busy());
+        QVERIFY(!desk.pressed());
+    }
+    // An app without a tree: what stands at the place is read, and the question higher up.
+    void theQuestionOverANoIsReadAsWell_data() {
+        QTest::addColumn<QByteArray>("dialog");
+        QTest::addColumn<QString>("title");
+        QTest::newRow("saving") << QByteArray("Save changes to Letter before closing?\\nYes No Cancel\\n") << "Go on without saving?";
+        QTest::newRow("something else") << QByteArray("Do you want to hear from us?\\nYes No\\n") << "";
+        // The button itself is there, so that means it couldn't be read in time.
+        QTest::newRow("nothing") << QByteArray(" ") << "Go ahead with this?";
+    }
+    void theQuestionOverANoIsReadAsWell() {
+        QFETCH(QByteArray, dialog);
+        QFETCH(QString, title);
+        Desk desk;
+        desk.reads({Desk::Written{"No"}}, dialog);
+        ASKED(desk, "go on");
+        desk.ai.act(R"([{"do":"click","x":500,"y":250,"target":"No"}])");
+        QTRY_VERIFY(!desk.ai.answers.isEmpty() || desk.assistant.state() == "confirming");
+        QCOMPARE(desk.assistant.confirmation().value("title").toString(), title);
+        QCOMPARE(desk.pressed(), title.isEmpty());
     }
 
     // Only what is there to be called, and nothing that could end up in an answer.
@@ -7907,8 +8245,15 @@ private slots:
         QVERIFY(!desk.assistant.busy());
     }
     // Nobody waits for that, so nobody has to answer a question about it either.
+    void asksNothingWhileItLooksOver_data() {
+        QTest::addColumn<bool>("asks");
+        QTest::newRow("asks to close") << true;
+        QTest::newRow("closes at once") << false;
+    }
     void asksNothingWhileItLooksOver() {
+        QFETCH(bool, asks);
         PlanDesk desk;
+        desk.settings.setAsksToClose(asks);
         draws(desk);
         QTRY_COMPARE(desk.ai.sent.size(), 2);
         desk.eyes.elements = {Desk::button("Send")};

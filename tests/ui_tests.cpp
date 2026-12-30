@@ -766,6 +766,14 @@ private slots:
         Ui::click(ui.find("yes"));
         QCOMPARE(ui.taken(), QStringList());
 
+        // Where "No" could be either, it says what it does.
+        QCOMPARE(ui.text("no"), QString("No"));
+        QVariantMap unsaved = question;
+        unsaved["no"] = "Cancel";
+        ui.set("confirmation", unsaved);
+        QCOMPARE(ui.text("no"), QString("Cancel"));
+        ui.set("confirmation", question);
+
         ui.find("no")->forceActiveFocus();
         QTest::qWait(700);
         QTest::keyClick(ui.panel(), Qt::Key_Return);
@@ -941,6 +949,13 @@ private slots:
         Ui::click(ui.find("notRight"));
         QCOMPARE(ui.fakes.debugLog.marked, 1);
         QTRY_VERIFY(ui.text("debugOn").contains("Marked"));
+        visited.clear();
+        ui.taken();
+        Ui::click(ui.find("readLog"));
+        QCOMPARE(visited, QList<QUrl>{QUrl("file:///nowhere/omargo-debug-1.log")});
+        QCOMPARE(ui.taken(), QStringList{"hide"});
+        visited.clear();
+        QVERIFY(ui.open("ready"));
         ui.fakes.debugLog.setProperty("problem", "Omargo can't write the debug log: no room");
         QTRY_VERIFY(ui.text("debugOn").contains("no room"));
         QVERIFY(!ui.shows("notRight"));
@@ -2018,6 +2033,9 @@ private slots:
         QVERIFY(ui.settings.checks());
         QMetaObject::invokeMethod(ui.inSettings("checks"), "click");
         QVERIFY(!ui.settings.checks());
+        QVERIFY(ui.settings.asksToClose());
+        QMetaObject::invokeMethod(ui.inSettings("asksToClose"), "click");
+        QVERIFY(!ui.settings.asksToClose());
         QMetaObject::invokeMethod(ui.inSettings("barIcon"), "click");
         QVERIFY(ui.fakes.barIcon.shown);
         QMetaObject::invokeMethod(ui.inSettings("browsers"), "click");
@@ -3932,6 +3950,8 @@ private slots:
         QCOMPARE(ui.settings.cookies(), QString());
         ui.inSettings("choice-risky")->forceActiveFocus(Qt::TabFocusReason);
         QTest::keyClick(window, Qt::Key_Tab);
+        QCOMPARE(Ui::focus(window), QString("asksToClose"));
+        QTest::keyClick(window, Qt::Key_Tab);
         QCOMPARE(Ui::focus(window), QString("choice-refuse"));
         QCOMPARE(ui.settings.cookies(), QString());
         QTest::keyClick(window, Qt::Key_Space);
@@ -4092,7 +4112,7 @@ private slots:
         QQuickWindow *window = ui.settingsWindow();
         window->setProperty("section", 1);
         QTRY_VERIFY(ui.inSettings("moreSettings"));
-        const QStringList lesser{"view", "confirm", "cookies", "checks", "speed", "speechLanguage", "browsers", "startAtLogin", "keepLog", "instructions"};
+        const QStringList lesser{"view", "confirm", "asksToClose", "cookies", "checks", "speed", "speechLanguage", "browsers", "startAtLogin", "keepLog", "instructions"};
         const auto there = [&] { return std::count_if(lesser.begin(), lesser.end(), [&](const QString &name) { return ui.inSettings(name)->isVisible(); }); };
         const auto resize = [&](int width, int height) {
             window->resize(width, height);
@@ -4227,7 +4247,7 @@ private slots:
         // Everything there is to set, at every size.
         for (const char *name : {"noticeButton", "tryTyping", "choice-compact", "choice-bar", "choice-off", "barDetails", "showsLevels", "showsModel", "showsNext", "showsRequest",
                                  "barIcon", "previewSidebar", "sidebar", "shortcutKeys", "changeShortcut", "choice-held", "speaks", "voice", "choice-screen", "choice-window",
-                                 "choice-risky", "choice-always", "choice-refuse", "choice-accept", "choice-ask", "checks", "choice-calm", "choice-balanced", "choice-fast",
+                                 "choice-risky", "choice-always", "asksToClose", "choice-refuse", "choice-accept", "choice-ask", "checks", "choice-calm", "choice-balanced", "choice-fast",
                                  "speechLanguage", "browsers", "startAtLogin", "keepLog", "instructions"}) {
             QQuickItem *one = ui.inSettings(name);
             QVERIFY2(one && one->isVisible() && one->width() > 20, name);
@@ -4293,13 +4313,13 @@ private slots:
         QTest::qWait(250);
         QVERIFY(!ui.inSettings("talking")->isVisible() && !ui.inSettings("speaks")->isVisible() && !ui.inSettings("speechLanguage")->isVisible());
         QVERIFY(aboutOf(ui.inSettings("changeShortcut")).startsWith("Opens Omargo from anywhere"));
-        QVERIFY(beside("keepLog", "instructions"));
+        QVERIFY(beside("startAtLogin", "keepLog"));
+        QCOMPARE(row("instructions")->width(), ui.inSettings("presentation")->width());
         picture(window, "general-less");
         ui.fakes.voice.available = true;
         emit ui.fakes.voice.availableChanged();
-        QTRY_VERIFY(beside("startAtLogin", "keepLog"));
-        QCOMPARE(row("instructions")->width(), ui.inSettings("presentation")->width());
-        QVERIFY(beside("barIcon", "sidebar") && beside("changeShortcut", "talking") && beside("confirm", "cookies"));
+        QTRY_VERIFY(beside("keepLog", "instructions"));
+        QVERIFY(beside("barIcon", "sidebar") && beside("changeShortcut", "talking") && beside("confirm", "asksToClose") && beside("cookies", "checks"));
         ui.fakes.speaker.available = false;
         emit ui.fakes.speaker.availableChanged();
         QVERIFY(!ui.inSettings("speaks")->isEnabled() && aboutOf(ui.inSettings("speaks")).contains("sudo pacman -S espeak-ng"));
@@ -4928,6 +4948,40 @@ private slots:
         ui.assistant.become("hidden");
         QTRY_VERIFY(sidebarShows("nothing") && !sidebarShows("foot"));
         QCOMPARE(ui.taken(), QStringList());
+    }
+
+    // It stays where it is, and so does all that is in it. Only the panel makes way.
+    void aLinkInTheSidebarLeavesItAlone() {
+        Ui ui;
+        QVERIFY(openSidebar(ui));
+        sidebar()->resize(380, 1000);
+        someSteps(ui);
+        ui.set("answer", "[look](https://example.org/look)");
+        ui.assistant.become("done");
+        QTRY_VERIFY(sidebarShows("answerView"));
+        QQuickItem *words = item(inSidebar("answerView"), "answer");
+        QVERIFY(words);
+        ui.taken();
+        visited.clear();
+        const auto link = [words]() -> QPoint {
+            for (int y = 4; y < words->height(); y += 6)
+                for (int x = 4; x < words->width(); x += 6) {
+                    QString found;
+                    QMetaObject::invokeMethod(words, "linkAt", Q_RETURN_ARG(QString, found), Q_ARG(double, x), Q_ARG(double, y));
+                    if (!found.isEmpty())
+                        return words->mapToScene(QPointF(x, y)).toPoint();
+                }
+            return {};
+        };
+        QTRY_VERIFY(!link().isNull());
+        QTest::qWait(300);
+        QVERIFY(link().y() < sidebar()->height());
+        QTest::mouseClick(sidebar(), Qt::LeftButton, {}, link());
+        QTRY_COMPARE(visited, QList<QUrl>{QUrl("https://example.org/look")});
+        QTest::qWait(100);
+        QCOMPARE(ui.taken(), QStringList());
+        QVERIFY(sidebarShows("answerView"));
+        visited.clear();
     }
 
     // The strip under the bar is over everything, so no label may be behind it.

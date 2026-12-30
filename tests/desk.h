@@ -33,6 +33,7 @@ public:
         bool ok;
     };
     QStringList sent, steered;
+    QList<bool> asides; // Whether each of what was steered could wait.
     QList<qsizetype> sounds; // How many came with each request.
     QList<QByteArray> heard;
     QList<Answer> answers;
@@ -49,7 +50,11 @@ public:
         sounds << message.sounds.size();
     }
     void answerTool(const QString &id, const Message &result, bool ok) override { answers << Answer{id, result.text, int(result.pictures.size()), ok}; }
-    void steer(const Message &message) override { steered << message.text; heard << message.sounds; }
+    void steer(const Message &message) override {
+        steered << message.text;
+        heard << message.sounds;
+        asides << message.aside;
+    }
     void interrupt() override { ++interrupted; }
     // As if it is set to work in another way, see Engine::Manner.
     Manner ways;

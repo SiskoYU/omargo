@@ -56,9 +56,9 @@ int main(int argc, char **argv) {
     }
     QCommandLineParser parser;
     const QCommandLineOption model("model", "Which model.", "name", "qwen3.5:4b"), where("address", "Ollama on this PC.", "address", "http://127.0.0.1:11434"), empty("empty", "Without a window."),
-        usual("usual", "With the settings any model gets."), context("context", "Room for so many tokens.", "tokens"),
+        usual("usual", "With the settings any model gets."), asUsed("as-used", "Without the model where the app does without it. Otherwise it is asked every time."), context("context", "Room for so many tokens.", "tokens"),
         desktop("desktop", "What Hyprland says to a question, from a file: j/binds=binds.json. A shortcut in it is never pressed.", "question=file");
-    parser.addOptions({model, where, empty, usual, context, desktop});
+    parser.addOptions({model, where, empty, usual, asUsed, context, desktop});
     parser.addPositionalArgument("requests", "What to ask, one after the other.");
     parser.addHelpOption();
     parser.process(app);
@@ -77,6 +77,7 @@ int main(int argc, char **argv) {
         QByteArray last;
         DeskWith<LocalProviders> desk;
         desk.settings.setProviderOption("ollama", "model", parser.value(model));
+        desk.assistant.letModelChoose(!parser.isSet(asUsed));
         for (const char *app : {"YouTube", "Firefox", "Pinta", "Files"})
             desk.install(app);
         desk.records();

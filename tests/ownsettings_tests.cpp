@@ -162,6 +162,11 @@ private slots:
         QVERIFY(goes("language", "Dutch", false) && desk.settings.speechLanguage() == "nl");
         QVERIFY(goes("language", "Deutsch", false) && desk.settings.speechLanguage() == "de");
         QVERIFY(goes("language", "any", false) && desk.settings.speechLanguage().isEmpty());
+        QVERIFY(goes("asks_to_close", "off", true) && !desk.settings.asksToClose());
+        QVERIFY(goes("asks_to_close", "on", false) && desk.settings.asksToClose());
+        desk.settings.setConfirm("always");
+        QVERIFY(own.change("asks_to_close", "off").detail.contains("before every step"));
+        desk.settings.setConfirm("risky");
         QVERIFY(goes("debug_log", "on", false) && desk.settings.debug());
         QVERIFY(goes("debug_log", "off", true) && !desk.settings.debug());
         QVERIFY(!own.change("language", "Klingon").isPossible());
@@ -276,7 +281,7 @@ private slots:
         const OwnSettings own = of(desk);
         all.addData(own.described().toUtf8());
         all.addData(OwnSettings::names().join(' ').toUtf8());
-        QCOMPARE(QString::fromLatin1(all.result().toHex()), QString("390cbe89cebb10c0eb77346b28e76be0fc99de2a50854c9778406fe01be77083"));
+        QCOMPARE(QString::fromLatin1(all.result().toHex()), QString("b8264672a31196b5af4df6e460b3db38950c0c13b740d38f5d60546ed6725170"));
     }
 };
 

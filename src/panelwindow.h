@@ -8,7 +8,9 @@
 #include <QQuickWindow>
 #include <QRect>
 #include <QString>
+#include <QUrl>
 
+struct wl_callback;
 class QQmlEngine;
 class QQuickTextDocument;
 
@@ -26,6 +28,7 @@ class PanelWindow : public QObject {
 public:
     // Tests pass their own directory with a .socket.sock in it.
     explicit PanelWindow(const QString &hyprland = {}, QObject *parent = nullptr);
+    ~PanelWindow() override;
 
     // Makes "panelWindow" known to the QML, and keeps the QML off the network:
     // an answer is written by a model that reads whatever is on screen, and a
@@ -50,6 +53,11 @@ public:
     // not even one on this PC.
     Q_INVOKABLE void write(QQuickTextDocument *page, const QString &answer, const QColor &link) const;
 
+    // Opens a link or a file, and says when the panel can go. Qt first asks the
+    // compositor for leave, in the name of the window with the keyboard. When that
+    // window goes before the answer is in, nothing opens, and nothing says so.
+    Q_INVOKABLE void open(const QUrl &url);
+
 public slots:
     // What Hyprland says that happened: a surface is only there to be found once
     // it says so, and another one that comes or goes may push it aside.
@@ -60,6 +68,7 @@ public:
 
 signals:
     void positionChanged();
+    void opened();
 
 private:
     void apply();
@@ -69,6 +78,7 @@ private:
 
     QString m_hyprland;
     QPointer<QQuickWindow> m_window;
+    wl_callback *m_opening = nullptr; // Until the compositor got to it.
     QRegion m_input;
     bool m_applied = false;
     QPoint m_position;

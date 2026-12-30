@@ -69,8 +69,6 @@ public:
 signals:
     // A conversation is open. The next request goes out at once, if the account is known.
     void ready();
-    // What the last answer took, for measuring.
-    void tokensUsed(int input, int cached, int output);
 
 private:
     void startServer();
@@ -83,6 +81,8 @@ private:
     void startTurn();
     void turnStarted(int serial, const QString &thread, const QString &turn, const QJsonObject &error);
     void adoptTurn(const QString &id);
+    void passOn(const Message &message);
+    void passOnAsides();
     void endTurn();
     void interruptTurn(const QString &thread, const QString &turn, int serial, bool again = false);
     void settle(int serial);
@@ -120,11 +120,13 @@ private:
     QString m_turn; // Empty until Codex has named it.
     QSet<QString> m_over; // The turns of this conversation that have ended.
     QHash<QString, QJsonValue> m_calls; // Tool calls without an answer, and the request each came in.
-    QList<Message> m_later; // What the user added and Codex didn't take yet.
+    QList<Message> m_later; // What the user added and Codex didn't take yet, or an aside that waits for a call.
     QString m_added; // The last of what it was sent while it worked, until the AI has it.
 
     QString m_answer;
     bool m_wrote = false, m_newMessage = false;
+    bool m_writing = false; // To the user, and no call came since.
+    bool m_heldBack = false; // What it writes now, until it is whole.
     QElapsedTimer m_retryingSince;
     QJsonObject m_lastError;
     qint64 m_resetsAt = 0; // When the allowance that ran out starts again.

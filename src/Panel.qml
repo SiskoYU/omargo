@@ -334,6 +334,7 @@ Window {
     Connections {
         target: panelWindow
         function onPositionChanged() { panel.shape(); }
+        function onOpened() { assistant.hide(); }
     }
 
     Shortcut {

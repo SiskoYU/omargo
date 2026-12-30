@@ -31,6 +31,9 @@ public:
         QList<Picture> pictures;
         // What the user said, as WAV files. Only for an AI that hears().
         QList<QByteArray> sounds = {};
+        // Said into the room while it works, and maybe not meant for it at all. That is not
+        // worth beginning an answer anew: it can wait for what the AI is told next.
+        bool aside = false;
     };
     enum class Problem {
         NotSetUp, // The program or key is missing: the user has to do something in Settings.
@@ -140,4 +143,7 @@ signals:
     void textDelta(const QString &text);
     void turnFinished(const QString &text);
     void failed(Engine::Problem problem, const QString &message);
+    // How many tokens the AI read for an answer, how many of those it still remembered
+    // from before, and how many it wrote. Only from one that is told.
+    void tokensUsed(int input, int cached, int output);
 };

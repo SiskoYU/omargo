@@ -474,7 +474,7 @@ void CodexEngine::startTurn() {
     const Message message = *std::exchange(m_waiting, std::nullopt);
     m_turn.clear();
     m_answer.clear();
-    m_wrote = m_newMessage = false;
+    m_wrote = m_newMessage = m_writing = m_heldBack = false;
     m_added.clear();
     m_retryingSince.invalidate();
     m_lastError = {};
@@ -542,14 +542,38 @@ void CodexEngine::adoptTurn(const QString &id) {
 }
 
 void CodexEngine::steer(const Message &message) {
-    if (m_turn.isEmpty()) {
+    // Whatever it is sent, Codex throws away what the AI was writing and asks it all over
+    // again, which takes seconds. For an aside the answer to the next call is soon enough.
+    // Once the AI writes to the user no call may come, and it would never hear of it.
+    if (m_turn.isEmpty() || (message.aside && !m_writing)) {
         m_later.append(message);
         return;
     }
+    // Now that it is asked again anyway, what was said before this goes before it.
+    passOnAsides();
+    // An aside is no answer to what was said instead of the request.
+    if (!message.aside)
+        m_added = message.text;
+    passOn(message);
+}
+
+void CodexEngine::passOnAsides() {
+    for (const Message &held : std::exchange(m_later, {})) {
+        if (held.aside)
+            passOn(held);
+        else
+            m_later.append(held);
+    }
+}
+
+void CodexEngine::passOn(const Message &message) {
+    // The first word of what Codex throws away for it can still come, and would stand
+    // before the answer.
+    if (m_writing && m_newMessage)
+        m_heldBack = true;
     QJsonArray input{QJsonObject{{"type", "text"}, {"text", message.text}}};
     for (const QJsonValue &sound : heard(message))
         input.append(sound);
-    m_added = message.text;
     m_server->request("turn/steer", {{"threadId", m_thread}, {"expectedTurnId", m_turn}, {"input", input}},
                       [this, message, serial = m_serial, thread = m_thread](const QJsonObject &, const QJsonObject &error) {
                           // It was just done. Keep it, unless the user stopped it or began anew.
@@ -562,13 +586,16 @@ void CodexEngine::answerTool(const QString &callId, const Message &result, bool 
     const QJsonValue request = m_calls.take(callId);
     if (request.isUndefined() || request.isNull() || !m_server)
         return;
-    QStringList text(result.text);
+    QStringList text(result.text), added;
     QJsonArray sounds;
     for (const Message &more : std::exchange(m_later, {})) {
-        text << more.text;
+        added << more.text;
         for (const QByteArray &sound : more.sounds)
             sounds.append(QJsonObject{{"type", "inputAudio"}, {"audioUrl", dataUrl(sound)}});
     }
+    // Nothing else says whose words those are.
+    if (!added.isEmpty())
+        text << "The user says, while you work: " + added.join("\n\n");
     QJsonArray content{QJsonObject{{"type", "inputText"}, {"text", text.join("\n\n")}}};
     for (const QJsonValue &sound : std::as_const(sounds))
         content.append(sound);
@@ -661,15 +688,15 @@ void CodexEngine::receive(const QJsonObject &message) {
         adoptTurn(params["turn"]["id"].toString());
     } else if (method == "item/started") {
         itemStarted(params["item"]["type"].toString());
-        // Codex keeps what was added until the AI is done with what it was writing. This
-        // says that it goes along with the next question to it.
+        // With what was added Codex asks the AI again, and says so with this.
         if (params["item"]["type"] == "userMessage" && !m_added.isEmpty() && params["item"]["content"][0]["text"] == m_added) {
             m_added.clear();
             emit caughtUp();
         }
     } else if (method == "item/agentMessage/delta") {
         m_retryingSince.invalidate();
-        write(params["delta"].toString());
+        if (!m_heldBack)
+            write(params["delta"].toString());
     } else if (method == "item/completed") {
         m_retryingSince.invalidate();
         if (params["item"]["type"].toString() != "agentMessage")
@@ -708,8 +735,13 @@ void CodexEngine::write(const QString &text) {
 
 void CodexEngine::itemStarted(const QString &type) {
     m_retryingSince.invalidate();
-    if (type == "agentMessage")
+    m_heldBack = false;
+    if (type == "agentMessage") {
         m_newMessage = true;
+        m_writing = true;
+        if (!m_turn.isEmpty())
+            passOnAsides();
+    }
     if (!actsAlone(type))
         return;
     endTurn();
@@ -735,6 +767,7 @@ void CodexEngine::answerRequest(const QJsonObject &message) {
             return reply({{"success", false}, {"contentItems", QJsonArray{no}}});
         }
         m_calls.insert(callId, id);
+        m_writing = false;
         emit toolCall(callId, name, params["arguments"].toObject());
     } else if (method == "item/commandExecution/requestApproval" || method == "item/fileChange/requestApproval") {
         reply({{"decision", "decline"}});

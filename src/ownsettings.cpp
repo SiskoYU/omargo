@@ -125,7 +125,7 @@ QStringList OwnSettings::kindsOf(const QVariantList &models) {
 }
 
 QStringList OwnSettings::names() {
-    return {"ai", "model", "fast_mode", "answer_aloud", "voice", "language", "listening", "pointer_speed", "sees", "asks_first", "voice_goes_to", "debug_log", "mark"};
+    return {"ai", "model", "fast_mode", "answer_aloud", "voice", "language", "listening", "pointer_speed", "sees", "asks_first", "asks_to_close", "voice_goes_to", "debug_log", "mark"};
 }
 
 QVariantList OwnSettings::modelsCalled(const QString &said, const QVariantList &all) {
@@ -215,6 +215,24 @@ OwnSettings::Change OwnSettings::change(const QString &setting, const QString &g
         if (!*on) {
             change.title = tr("Turn the debug log off?");
             change.detail = tr("What Omargo does is then no longer written down. What is in the log already stays there.");
+        }
+        return change;
+    }
+
+    if (setting == "asks_to_close") {
+        Change change{setting};
+        const auto on = onOrOff(value);
+        if (!on) {
+            change.why = tr("It can be on or off.");
+            return change;
+        }
+        change.value = *on ? "on" : "off";
+        change.already = d.settings->asksToClose() == *on;
+        change.say = *on ? tr("I ask before I close a window") : tr("I close a window without asking");
+        if (!*on) {
+            change.title = tr("Close windows without asking?");
+            change.detail = d.settings->confirm() == "always" ? tr("Omargo asks before every step now, so before this too.")
+                                                              : tr("Most apps ask about what isn't saved, but not all of them do. Omargo still asks about a terminal, and before it closes all windows at once.");
         }
         return change;
     }
@@ -440,6 +458,8 @@ void OwnSettings::make(const Change &change) const {
         d.settings->setSpeechLanguage(change.value);
     else if (change.setting == "debug_log")
         d.settings->setDebug(on);
+    else if (change.setting == "asks_to_close")
+        d.settings->setAsksToClose(on);
     else if (change.setting == "presentation")
         d.settings->setPresentation(change.value);
     else if (change.setting == "mark" && d.debug)
@@ -484,6 +504,7 @@ QString OwnSettings::described() const {
             values << one.first;
         lines << QStringLiteral("- %1: %2. Can be: %3 (%4)").arg(QString::fromLatin1(choice.setting), named(choice, (d.settings->*choice.now)()), values.join(", "), QString::fromLatin1(choice.about));
     }
+    lines << QStringLiteral("- asks_to_close: %1. Whether Omargo asks before it closes a window; the user is asked before off").arg(state(d.settings->asksToClose()));
     lines << QStringLiteral("- debug_log: %1. Writes down on this PC what Omargo does, to find out what went wrong").arg(state(d.debug && d.debug->isOn()));
     lines << QStringLiteral("- mark: puts a mark in the debug log, for something that went wrong");
     lines << QStringLiteral("Only the user changes these, in the Settings window (settings_window opens it). AI: signing in, keys, a server's address, and agreeing to an AI that wasn't used before. "

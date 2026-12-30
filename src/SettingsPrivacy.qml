@@ -253,7 +253,7 @@ SettingsPage {
     SettingRow {
         sign: "bug"
         title: qsTr("Debug log")
-        about: qsTr("For when something goes wrong. Writes down step by step what you ask, what Omargo tries, and why something didn't work. Say “that's not right”, or press that in the panel, and it is marked there.")
+        about: qsTr("For when something goes wrong. Writes down step by step what you ask, what Omargo tries, and why something didn't work. Say “that's not right”, or press “Something went wrong” in the panel, and it is marked there.")
         end: OnOff {
             id: debug
             objectName: "debug"

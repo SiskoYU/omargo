@@ -313,6 +313,7 @@ Window {
                                 height: implicitHeight
                                 // The list around it scrolls.
                                 tallest: 100000
+                                makesWay: false
                                 answer: !parent.visible ? "" : assistant.answer !== "" ? assistant.answer : qsTr("Done.")
                             }
                         }

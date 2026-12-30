@@ -81,6 +81,17 @@ public:
     // or what the button it is about is called, "nu inloggen". Any other word in it, and
     // it is no yes.
     static bool agrees(const QString &said, const QString &question, const QStringList &buttons = {});
+    // What they say of work that isn't saved: "don't save", "nee, niet opslaan", "gooi maar
+    // weg", or "save it", "bewaar het" and "don't throw it away". A question about it is
+    // neither, and so is anything with more to it, except how or where to save.
+    enum class Saving { Unsaid, Save, Leave };
+    static Saving saving(const QString &said);
+    // "Gooi maar weg" can be about anything in the room, and this can't.
+    static bool speaksOfSaving(const QString &said);
+    // "I'm sure", once Omargo asked whether they are.
+    static bool isSure(const QString &said);
+    // Only "cancel", which is what the button beside such a question says.
+    static bool isCancel(const QString &said);
     // Where to, in "log in to my mail": what comes after it, until the sentence goes on.
     static QString signInPlace(const QString &said);
     static bool beginsWithYes(const QString &said);

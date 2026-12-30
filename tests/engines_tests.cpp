@@ -199,7 +199,7 @@ QByteArray stream(Kind kind, const QString &text, const QList<WantedCall> &calls
             item["arguments"] = QString::fromUtf8(json(call.arguments));
             bytes += said({{"type", "response.output_item.done"}, {"output_index", index++}, {"item", item}});
         }
-        return bytes + said({{"type", "response.completed"}, {"response", QJsonObject{{"status", "completed"}}}});
+        return bytes + said({{"type", "response.completed"}, {"response", QJsonObject{{"status", "completed"}, {"usage", QJsonObject{{"input_tokens", 900}, {"input_tokens_details", QJsonObject{{"cached_tokens", 800}}}, {"output_tokens", 7}}}}}});
     }
     case Anthropic: {
         bytes += said({{"type", "message_start"}, {"message", QJsonObject{{"role", "assistant"}}}});
@@ -1553,6 +1553,7 @@ private slots:
                                [&](auto done) { QTimer::singleShot(5, &engine, [&asked, done] { done(QString("token-%1").arg(++asked), {}); }); });
         engine.setUp("You help.", tools);
         Listener heard(&engine);
+        QSignalSpy used(&engine, &Engine::tokensUsed);
         server.answers = {whole(Responses, stream(Responses, "Looking.", {{"call_1", "look", {}}})),
                           whole(Responses, stream(Responses, "Done.")), whole(Responses, stream(Responses, "Again."))};
         engine.send({"Go", {picture}});
@@ -1562,6 +1563,8 @@ private slots:
         QCOMPARE(server.requests.at(0).headers.value("authorization"), "Bearer token-1");
         QCOMPARE(server.requests.at(1).headers.value("authorization"), "Bearer token-2");
         QCOMPARE(server.requests.at(0).path, "/v1/responses");
+        QCOMPARE(used.size(), 2);
+        QCOMPARE(used[0], (QVariantList{900, 800, 7}));
 
         const QJsonObject body = server.requests.at(1).body;
         QCOMPARE(body["store"], QJsonValue(false));

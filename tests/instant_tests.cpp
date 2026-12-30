@@ -1021,6 +1021,50 @@ private slots:
         const QString said = QString::fromUtf8(QTest::currentDataTag()).section(" / ", 0, 0);
         QVERIFY(!Instant::agrees(said, question, {button}));
     }
+    void knowsWhatToDoWithUnsavedWork_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<int>("wish");
+        const auto rows = [](Instant::Saving wish, const QStringList &all) {
+            for (const QString &said : all)
+                QTest::newRow(qPrintable(said)) << said << int(wish);
+        };
+        rows(Instant::Saving::Leave, {"Niet opslaan.", "Nee, niet opslaan", "Ja, niet opslaan", "niet op slaan", "Niet bewaren hoor", "Sla maar niet op", "Je hoeft het niet op te slaan", "Hoeft niet opgeslagen te worden",
+                                      "Opslaan is niet nodig", "Gooi maar weg", "Ja, gooi het maar weg", "Weggooien", "Mag weg", "Dat mag weg hoor", "Weg ermee", "Sluit maar zonder opslaan", "Zonder op te slaan",
+                                      "Sluit het zonder op te slaan af", "Don't save", "Don’t Save", "Don't save it.", "No, don't save it", "Yes, don't save", "Do not save the changes", "No need to save it", "You don't have to save this",
+                                      "Discard", "Discard the changes", "Throw it away", "just throw it away please", "Close without saving", "Without saving", "Omargo, don't save", "No. Don't save.", "Nee. Niet opslaan.",
+                                      "Discard draft", "Yes, discard the draft", "Discard all changes", "Don't save changes", "Niks opslaan", "Sla niks op", "Opslaan hoeft niet",
+                                      "Dat hoef je niet op te slaan", "Nee, dat hoef je niet op te slaan", "Dit hoef je niet te bewaren"});
+        rows(Instant::Saving::Save, {"Save", "Save it", "Yes, save it", "No, save it first", "Save the document", "Save it as Letter", "Opslaan", "Ja, opslaan", "Nee, wel opslaan", "Sla het op", "Sla maar op", "Nee, sla het eerst op",
+                                     "Bewaar het maar", "Sla het op als brief", "Don't throw it away", "Niet weggooien", "Gooi het niet weg", "Don't discard the changes",
+                                     // Without their signs these would say the opposite.
+                                     "Don't! Save it!", "Don’t, save it", "Never, keep it", "No, saving it.", "Nee, niet! Opslaan!", "Nee, niks. Opslaan.", "Niet... bewaren!",
+                                     "Gooi niks weg", "Nee, niks weggooien!", "Niets weggooien", "Mag niks weg", "Je mag niks weggooien", "Throw nothing away",
+                                     "Save changes", "Save As…", "Save all", "Opslaan als", "Save draft", "Save it, don't throw it away", "Opslaan, niet weggooien"});
+        rows(Instant::Saving::Unsaid, {"", "Yes", "Nee", "Don't", "Niet doen", "Did you save it?", "Niet opslaan?", "Is it saved", "Save me a seat", "Heb je het opgeslagen", "Close it", "Sluit maar", "The other one",
+                                       "Don't save the date for them", "Gooi de bal weg", "Hij slaat het op", "I don't save much these days", "You save", "Cancel",
+                                       // Those are about something in the room, or a question.
+                                       "That can go", "Die kan weg", "Ze mag weg", "Die mag weg", "Mag dat weg", "Kan het weg", "Hoef je dat niet op te slaan", "Hoef je niet op te slaan", "Dat hoef je niet op te slaan?", "Don't lose it, throw it", "Don't save. Close it"});
+    }
+    void knowsWhatToDoWithUnsavedWork() {
+        QFETCH(QString, said);
+        QFETCH(int, wish);
+        QCOMPARE(int(Instant::saving(said)), wish);
+    }
+    void knowsWhatElseIsSaidOfIt() {
+        for (const char *said : {"Don't save", "Niet opslaan", "Sla het niet op", "zonder op te slaan", "Je hoeft het niet te bewaren"})
+            QVERIFY2(Instant::speaksOfSaving(said), said);
+        for (const char *said : {"Gooi maar weg", "Throw it away", "Discard", "Slaap er een nacht over"})
+            QVERIFY2(!Instant::speaksOfSaving(said), said);
+        for (const char *said : {"Cancel", "Cancel.", "No, cancel", "Annuleren", "Annuleer maar", "cancel it please"})
+            QVERIFY2(Instant::isCancel(said), said);
+        for (const char *said : {"", "Stop", "Never mind", "No", "Cancel the meeting", "Don't cancel"})
+            QVERIFY2(!Instant::isCancel(said), said);
+        for (const char *said : {"I'm sure", "I am sure.", "Yes, I am sure", "I'm quite sure", "Ik weet het zeker", "Ja, ik weet het heel zeker.", "Heel zeker"})
+            QVERIFY2(Instant::isSure(said), said);
+        for (const char *said : {"", "I'm not sure", "Are you sure", "I'm sure it was here", "Really", "Ik weet het niet zeker", "Zeker niet"})
+            QVERIFY2(!Instant::isSure(said), said);
+    }
+
     void knowsWhereToSignIn() {
         const auto place = [](const char *said) { return Instant::signInPlace(QString::fromUtf8(said)); };
         QCOMPARE(place("Log in to Folio"), QString("Folio"));
@@ -1037,7 +1081,7 @@ private slots:
         const auto yes = [](const char *said, const char *button, const char *question = "Click this?") { return Instant::agrees(said, question, {button}); };
         QVERIFY(yes("Check in", "Check in") && yes("Click check in, please", "Check in") && yes("Vraag maar aan", "Vraag maar aan") && yes("Klik op vraag aan", "Vraag aan"));
         QVERIFY(yes("Not now", "Not now") && yes("Click here", "Click here") && yes("Got it", "Got it") && yes("press the button got it", "Got it"));
-        QVERIFY(yes("Throw it away", "Throw it away", "Throw away what isn't saved?") && yes("Move it there", "Move it there", "Move this to the trash?"));
+        QVERIFY(yes("Don't save", "Don’t Save", "Go on without saving?") && !yes("Save", "Don’t Save", "Go on without saving?") && !yes("Save it", "Don’t Save", "Go on without saving?") && yes("Move it there", "Move it there", "Move this to the trash?"));
         QVERIFY(yes("Press Enter", "Press Enter", "Press Enter in the terminal?") && yes("Yes, press Enter.", "Press Enter", "Press Enter in the terminal?") && yes("Okay, press Enter, please", "Press Enter", "Press Enter in the terminal?")
                 && yes("Ja, druk maar op enter", "Press Enter", "Press Enter in the terminal?") && yes("Okay, click here please", "Click here") && yes("yes, drop it", "Drop it there", "Drop this in the terminal?"));
         for (const char *said : {"Post it", "Share it", "Deel het maar", "Plaats het", "publish it now"})

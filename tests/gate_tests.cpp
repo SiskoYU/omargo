@@ -1040,6 +1040,10 @@ private slots:
         QCOMPARE(press("Delete", files).judge().detail, QString("What is selected in Folio"));
         QCOMPARE(press("Delete", firefox).flag("delete").judge().detail, QString("Omargo wants to press Delete in Firefox."));
         QCOMPARE(click(window("libreoffice-calc")).on("button", "Send").judge().detail, QString("Button “Send” in LibreOffice Calc"));
+        verdict = click(window("soffice", "Save Document?")).on("button", "Don’t Save").judge();
+        QCOMPARE(verdict.title, QString("Go on without saving?"));
+        QCOMPARE(verdict.detail, QString("Button “Don’t Save” in LibreOffice"));
+        QVERIFY(Gate::losesWork(verdict) && Gate::yesTo(verdict) == "Don't save");
         QCOMPARE(click(window("org.telegram.desktop")).on("button", "Send").judge().detail, QString("Button “Send” in Telegram"));
     }
 
@@ -1378,6 +1382,369 @@ private slots:
             CommandLine::check(junk);
             QVERIFY2(timer.elapsed() < 300, qPrintable(junk.left(20) + ": " + QString::number(timer.elapsed())));
         }
+    }
+
+    // Who doesn't want to be asked before a window closes is still asked about the rest.
+    void closesWithoutAskingWhenTheySaySo_data() {
+        QTest::addColumn<Gate::Step>("step");
+        QTest::addColumn<QString>("title");
+        const auto row = [](const char *name, const Case &one, const char *title = "") { QTest::newRow(name) << one.step << title; };
+        Case twice = press("Super+W", editor), cross = click(editor).on("button", "Close");
+        twice.step.action.amount = 2;
+        cross.step.window.geometry = QRect(0, 0, 1000, 600);
+        cross.step.element.box = QRect(960, 5, 30, 30);
+        row("a key", press("Super+W", editor));
+        row("the window", Case(Action::CloseWindow, editor));
+        row("the browser", Case(Action::CloseWindow, firefox).flag("other"));
+        Case more = press("Ctrl+Q", editor), browser = press("Ctrl+Shift+Q", firefox), all(Action::Shortcut, editor);
+        more.step.hasMore = browser.step.hasMore = true;
+        row("all of the app", press("Ctrl+Q", editor));
+        row("the app with its other windows", more, "Close this window?");
+        row("the browser with its other windows", browser, "Close this window?");
+        row("a shortcut", Case(Action::Shortcut, editor).text("Close window"));
+        row("a shortcut for the others", Case(Action::Shortcut, editor).text("Close other windows"), "Close this window?");
+        row("a shortcut for several", Case(Action::Shortcut, editor).text("Close windows on this workspace"), "Close this window?");
+        row("a shortcut for all of them", all.text("Close all windows"), "Close all windows?");
+        row("its menu", click(editor).on("menu item", "Close Window"));
+        row("its menu, in Dutch", click(editor).on("menu item", "Venster sluiten"));
+        row("quit in its menu", click(editor).on("menu item", "Quit"), "Close this?");
+        row("all in its menu", click(editor).on("menu item", "Close All"), "Close this?");
+        row("something on a page", click(firefox).on("menu item", "Close Window"), "Close this?");
+        row("the cross in the corner", cross);
+        row("more than one", twice, "Close this window?");
+        row("a terminal", press("Super+W", foot), "Close this window?");
+        row("the terminal itself", Case(Action::CloseWindow, foot), "Close this window?");
+        row("what isn't saved", click(calc).on("button", "Don't Save"), "Go on without saving?");
+        row("a file", press("Delete", files), "Move this to the trash?");
+        row("a mail", click(mail).on("button", "Send"), "Send this?");
+    }
+    void closesWithoutAskingWhenTheySaySo() {
+        QFETCH(Gate::Step, step);
+        QFETCH(QString, title);
+        Gate::Rules rules;
+        const Gate::Verdict asked = Gate::judge(step, rules);
+        QVERIFY(asked.answer == Gate::Ask);
+        rules.asksToClose = false;
+        const Gate::Verdict verdict = Gate::judge(step, rules);
+        QCOMPARE(verdict.title, title);
+        QVERIFY(verdict.answer == (title.isEmpty() ? Gate::Go : Gate::Ask));
+        // Every step is every step, and it still says which window.
+        rules.confirm = "always";
+        QCOMPARE(Gate::judge(step, rules).title, asked.title);
+        QCOMPARE(Gate::judge(step, rules).detail, asked.detail);
+    }
+
+    // Whatever the button is called, what goes with it is asked about.
+    void asksBeforeWorkIsLost_data() {
+        QTest::addColumn<Gate::Step>("step");
+        QTest::addColumn<QString>("title");
+        QTest::addColumn<QString>("detail");
+        const auto row = [](const char *name, const Case &one, const char *title = "", const char *detail = "") { QTest::newRow(name) << one.step << title << detail; };
+        const QString saves = "Save changes to Letter before closing?", either = "The document has unsaved changes. Do you want to save your changes or discard them?",
+                      leaves = "Leave site?\nChanges you made may not be saved.", verlaat = "Website verlaten?\nWijzigingen die je hebt aangebracht, worden mogelijk niet opgeslagen.";
+        const char *lost = "Go on without saving?";
+        row("no", click(editor).on("button", "No").sees(saves), lost, "Button “No” in TextEditor. It says “Save changes to Letter before closing?” there.");
+        row("no, in Dutch", click(editor).on("button", "Nee").sees("Wilt u de wijzigingen opslaan?"), lost);
+        row("no to one of two", click(editor).on("button", "No").sees(either), lost);
+        row("no, read from the picture", click(editor).says("No").sees(saves + "\nYes No").reads("No"), lost);
+        row("no, with a key", press("Return", editor).focus("button", "No").sees(saves), lost);
+        row("yes saves", click(editor).on("button", "Yes").sees(saves));
+        row("yes saves, also of two", click(editor).on("button", "Yes").sees(either));
+        row("yes saves, in Dutch", click(editor).on("button", "Ja").sees("Er zijn niet opgeslagen wijzigingen. Wilt u ze opslaan?"));
+        row("yes to the opposite", click(editor).on("button", "Yes").sees("There are unsaved changes. Leave without saving them?"), lost);
+        row("ok", click(editor).on("button", "OK").sees("Unsaved changes will be lost. Continue?"), lost);
+        row("leave", click(firefox).on("button", "Leave").sees(leaves), lost, "Button “Leave” in Firefox. It says “Changes you made may not be saved.” there.");
+        row("leave, in Dutch", click(firefox).on("button", "Verlaten").sees(verlaat), lost);
+        row("reload", click(firefox).on("button", "Reload").sees("Reload site?\nChanges you made may not be saved."), lost);
+        row("close", click(editor).on("button", "Close").sees("You have unsaved changes."), lost);
+        row("stay", click(firefox).on("button", "Cancel").sees(leaves));
+        row("save", click(editor).on("button", "Save").sees(saves));
+        row("no to something else", click(editor).on("button", "No").sees("Delete this file? It can't be undone."));
+        row("no to news", click(firefox).on("button", "No").sees("Do you want to hear from us?"));
+        row("leave a call", click(firefox).on("button", "Leave").sees("Raise hand"));
+        row("it is saved", click(firefox).on("button", "Close").sees("Your changes were saved."));
+        // Of these it may well be saved.
+        row("a draft", click(gmail).on("button", "Discard draft"), "Throw this away?");
+        row("in version control", click(window("code")).on("button", "Discard All Changes"), "Throw this away?");
+        row("discard", click(editor).on("button", "Discard"), lost);
+        row("close without saving", click(editor).on("button", "Close without Saving"), lost);
+    }
+    void asksBeforeWorkIsLost() {
+        QFETCH(Gate::Step, step);
+        QFETCH(QString, title);
+        QFETCH(QString, detail);
+        // Also for who doesn't want to be asked about a window.
+        Gate::Rules rules;
+        rules.asksToClose = false;
+        const Gate::Verdict verdict = Gate::judge(step, rules);
+        QCOMPARE(verdict.title, title);
+        QVERIFY(verdict.answer == (title.isEmpty() ? Gate::Go : Gate::Ask));
+        if (!detail.isEmpty())
+            QCOMPARE(verdict.detail, detail);
+        QCOMPARE(Gate::losesWork(verdict), title == "Go on without saving?");
+        QCOMPARE(Gate::yesTo(verdict), QString(title.isEmpty() ? "" : Gate::losesWork(verdict) ? "Don't save" : "Throw it away"));
+    }
+    // As apps and sites say it themselves, in many ways.
+    void knowsWhatLosesWork_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("around");
+        QTest::addColumn<QString>("role");
+        QTest::addColumn<bool>("asks");
+        bool asks = true;
+        const auto row = [&asks](const char *name, const char *around, const char *role = "button") { QTest::addRow("%s: %s", name, around) << QString(name) << QString(around) << QString(role) << asks; };
+        row("Continue", "You have unsaved changes. Do you want to save before you continue?");
+        row("Continue", "Unsaved changes\nYou have unsaved changes that will be lost if you continue.\nSave changes Continue");
+        row("Yes", "Are you sure you want to leave?\nYou have unsaved changes.\nSave changes Yes No");
+        row("Yes", "Discard unsaved changes?\nYes No Save changes");
+        row("OK", "You have unsaved changes. Click Cancel to save changes, or OK to leave this page.");
+        row("Doorgaan", "Je hebt niet-opgeslagen wijzigingen. Wil je ze opslaan voordat je doorgaat?");
+        row("No", "Do you want to save your changes?\nIf you don't save your changes, they will be lost.");
+        row("No", "Save changes before closing?\nIf you don't save changes, they will be lost.");
+        row("Nee", "Wilt u de wijzigingen opslaan?\nAls u de wijzigingen niet wilt opslaan, kiest u Nee.");
+        row("No", "Save changes to Letter\nIf you don't save, your changes will be lost.");
+        row("No", "Do you want to save your work, or not?");
+        row("No", "Save changes to “Without you.odt”?");
+        row("Leave", "Leave without saving?");
+        row("Close", "Close without saving?");
+        row("Sluiten", "Sluiten zonder op te slaan?");
+        row("Verlaten", "Pagina verlaten zonder op te slaan?");
+        row("Leave", "Discard changes?");
+        row("Leave", "Do you want to save your changes before you leave?");
+        row("Leave", "You haven't saved your changes. Are you sure you want to leave?");
+        row("Yes", "If you leave now, you'll lose your changes.");
+        row("Leave", "This document hasn't been saved.");
+        row("Leave", "You have unsaved work.");
+        row("Verlaten", "Je wijzigingen worden niet bewaard.");
+        row("Verlaten", "Je raakt je wijzigingen kwijt.");
+        row("Verlaten", "Je hebt wijzigingen die nog niet zijn opgeslagen.");
+        row("No", "Save the changes to image “Untitled” before closing?");
+        row("Não", "Deseja salvar as alterações?");
+        row("Nein", "Möchten Sie die Änderungen speichern?");
+        row("Non", "Voulez-vous enregistrer les modifications ?");
+        row("No", "¿Desea guardar los cambios?");
+        row("No", "Si desidera salvare le modifiche?");
+        row("Nej", "Vil du gemme ændringerne?");
+        row("いいえ", "変更を保存しますか？");
+        // Nothing of theirs is lost with these, or it is kept.
+        row("OK", "Any changes you have made may be lost.");
+        row("Leave", "Changes you made may be lost.");
+        row("OK", "Changes that you made may be lost if you leave this page.");
+        row("OK", "The information you entered may be lost.");
+        row("Continue", "Any data you entered may be lost. Do you want to continue?");
+        row("Leave", "Your edits may be lost.");
+        row("OK", "Your progress may be lost.");
+        row("OK", "Your draft may be lost.");
+        row("OK", "Your changes would be lost.");
+        row("OK", "The changes you made will be\nlost if you navigate away from this page.");
+        row("OK", "The changes you made will\nbe lost if you leave.");
+        row("Yes", "Are you sure you want to leave without\nsaving your changes?");
+        row("OK", "Changes you made may not\nbe saved.");
+        row("Continue", "Leave this page?\nAny changes you made will not\nbe saved.\nCancel Continue");
+        row("Ja", "Weet je zeker dat je deze pagina wilt verlaten zonder\nop te slaan?");
+        row("Yes", "Are you sure you want to leave without saving?\nIf you want to save your changes, click No.");
+        row("Yes", "You have unsaved changes. Are you sure you want to leave?\nIf you want to save your changes, click Cancel.");
+        row("Verlaten", "Als je deze pagina verlaat, gaan je wijzigingen verloren.");
+        row("OK", "Als je deze pagina verlaat, gaan je wijzigingen verloren.");
+        row("Doorgaan", "Hierdoor gaan uw wijzigingen verloren.");
+        row("OK", "Als u doorgaat, gaan alle ingevoerde gegevens verloren.");
+        row("OK", "Je wijzigingen kunnen verloren gaan.");
+        row("Doorgaan", "Alle wijzigingen zullen verloren gaan. Doorgaan?");
+        row("Verlaten", "Wijzigingen die je hebt aangebracht, worden mogelijk niet opgeslagen.");
+        row("Yes", "Cancel all changes?");
+        row("Revert", "Revert ’Untitled’ to ’/home/me/a.xcf’?\nBy reverting the image to the state saved on disk, you will lose all changes, including all undo information.");
+        row("OK", "Your changes will be discarded.");
+        row("Yes", "Your changes will be discarded. Continue?");
+        row("Leave", "Are you sure you want to leave this page?\nYour changes will be discarded.");
+        row("Leave", "Your changes have not yet been saved.");
+        row("Leave", "Your changes are not saved.");
+        row("Leave", "Your changes aren’t saved yet. Leave anyway?");
+        row("Leave", "You have unsaved edits.");
+        row("OK", "Changes that are not saved will be lost.");
+        row("Leave", "Everything you typed will be lost.");
+        row("OK", "You’ll lose your progress if you leave now.");
+        row("Leave", "You haven’t saved yet.");
+        row("Verlassen", "Nicht gespeicherte Änderungen gehen verloren.");
+        row("OK", "Changes you made may be 1ost.");
+        row("Leave", "You have unsaved chan9es, and unsaved work.");
+        row("No", "You have unsaved changes. If you want to save your changes, click Yes.");
+        row("No", "If you want to save your changes click Yes, otherwise click No.");
+        row("Yes", "Are you sure you want to leave without saving?\nIf you want to save your changes,\nclick Cancel.");
+        row("Leave", "All your answers will be permanently lost.");
+        row("Leave", "Any unsaved changes will be permanently lost.");
+        row("Verlaten", "Als je weggaat, gaan je wijzigingen\nverloren.");
+        row("Ja", "Weet je het zeker? Je bericht gaat verloren.");
+        row("OK", "Formuliergegevens gaan verloren.");
+        row("OK", "Je e-mail gaat verloren.");
+        row("OK", "Je foto’s gaan verloren.");
+        row("Verlaten", "Als u de pagina sluit, gaat uw aanvraag verloren.");
+        row("Verlaten", "Je reactie is nog niet geplaatst en gaat verloren.");
+        row("Leave", "If you leave now, the information you entered, such as your name and address, will be lost.");
+        row("OK", "Your address and card details will be lost.");
+        row("Continue", "Your progress (45%) will be lost.");
+        row("OK", "Je adres en andere ingevulde gegevens gaan verloren.");
+        row("OK", "All unsaved time entries will be lost.");
+        row("Leave", "You will lose all the data you entered this time.");
+        row("Leave", "You have unsaved preferences. Leave anyway?");
+        row("Ja", "Weet je zeker dat je wilt stoppen? Je verliest al je voortgang.");
+        row("Verlaten", "Als je deze pagina verlaat, verlies je je wijzigingen.");
+        row("Doorgaan", "Als u doorgaat, verliest u uw gegevens.");
+        row("OK", "Hierdoor kunt u uw wijzigingen verliezen.");
+        row("Terugdraaien", "“foto.xcf” terugdraaien naar de versie op schijf? U verliest dan alle wijzigingen.");
+        row("OK", "Hiermee worden al uw wijzigingen ongedaan gemaakt.");
+        row("OK", "Je wijzigingen worden genegeerd.");
+        row("OK", "De ingevulde gegevens worden gewist.");
+        row("OK", "You are about to leave this page without\nsaving your changes. Do you want to continue?");
+        row("Continue", "You are about to leave this page without\nsaving your changes. Do you want to continue?");
+        row("OK", "You are about to close this document without\nsaving it.");
+        row("Leave", "You are about to leave without saving.");
+        row("OK", "U staat op het punt de pagina te verlaten zonder uw wijzigingen op te slaan.");
+        row("Verlaten", "Als je deze pagina verlaat, gaan de gegevens die\nje hebt ingevuld in het formulier definitief\nverloren.");
+        row("Yes", "Did you save your work? Unsaved changes will be lost. Leave anyway?");
+        row("Yes", "Did you forget to save your work? All unsaved changes will be lost. Leave anyway?");
+        row("Yes", "Do you want to save your changes first? Unsaved changes will be lost. Continue?");
+        row("Leave", "Leave this page? Your message will be discarded.");
+        row("Leave", "If you leave now, your post will be discarded.");
+        row("Leave", "Leave page? You’ll lose your comment.");
+        row("Yes", "Revert all changes?");
+        row("Yes", "Undo all changes?");
+        row("Yes", "Abandon changes?");
+        row("OK", "This will undo all your changes.");
+        row("Reload", "The file “a.txt” changed on disk. Do you want to drop your changes and reload the file?");
+        row("No", "Do you want to keep your changes?");
+        row("No", "Would you like to keep your changes?");
+        row("OK", "There is no draft and your edits will be lost.");
+        row("OK", "There is no undo, changes will be lost.");
+        row("OK", "Er is geen concept en je wijzigingen gaan verloren.");
+        row("No", "Save password database before closing?");
+        asks = false;
+        row("No", "Do you want to save your password for this site?");
+        row("Nie", "Passwort speichern?");
+        row("No", "Would you like to save this card for next time?");
+        row("Nee", "Mogen we cookies gebruiken om je voorkeuren op te slaan?");
+        row("No", "Want to save 10% on your first order?");
+        row("No", "Did this article help you save time?");
+        row("No", "Use 1 gem to continue?");
+        row("No", "Delete save?");
+        row("No", "Do you want to overwrite this save?");
+        row("No", "Save this address to your account?", "radio button");
+        row("No", "Email me about offers\nYes No\nSave changes Cancel", "radio button");
+        row("No", "Do you have any allergies?\nYes No\nSave changes");
+        row("OK", "The file could not be saved because the disk is full.");
+        row("Close", "The file could not be saved because the disk is full.");
+        row("OK", "Your settings could not be saved. Try again later.");
+        row("Yes", "Some features in your workbook might be lost if you save it as CSV. Do you want to keep using that format?");
+        row("Continue", "The connection may be lost for a moment.");
+        row("Leave", "Your draft is saved. Changes will not be lost.");
+        row("Close", "No unsaved changes");
+        row("Sluiten", "Er zijn geen niet-opgeslagen wijzigingen.");
+        row("Sluiten", "Wij gebruiken cookies. Zonder cookies worden je voorkeuren niet opgeslagen.");
+        row("Close", "Your browsing history won't be saved in this window.");
+        row("Close", "Discard changes?");
+        row("No", "Leave without saving?");
+        row("No", "Are you sure you want to leave without\nsaving your changes?");
+        row("No", "Do you want to continue without saving?");
+        row("Yes", "You have unsaved changes. Save them?");
+        row("Yes", "Save changes to Letter before closing?");
+        row("Yes", "Do you want to save your changes or discard them?");
+        row("Ja", "Er zijn niet opgeslagen wijzigingen. Wilt u ze opslaan?");
+        row("はい", "変更を保存しますか？");
+        row("Leave", "Want to save this article for later?");
+        row("OK", "There are no unsaved changes.");
+        row("OK", "Your draft is saved. Changes will not be lost.");
+        row("OK", "The connection may be lost for a moment.");
+        row("OK", "The signal could be lost in tunnels.");
+        row("Yes", "Some features in your workbook might be lost if you save it as CSV. Do you want to keep using that format?");
+        row("OK", "Never lose your work again! Try our app.");
+        row("OK", "Don’t lose your progress. Keep going.");
+        row("OK", "Nothing will be lost.");
+        row("OK", "Er gaat niets verloren.");
+        row("OK", "Je wijzigingen gaan niet verloren.");
+        row("OK", "Het bestand kan niet worden opgeslagen.");
+        row("OK", "Your file could not be saved.");
+        row("OK", "You haven’t saved any articles yet.");
+        row("OK", "Your changes have been saved.");
+        row("Close", "Raak je wachtwoord niet kwijt.");
+        row("Revert", "Revert this commit?");
+        row("Close", "Lose weight in ten days");
+        row("Leave", "Leave the meeting?");
+        row("Leave", "Are you sure you want to leave this channel?");
+        row("OK", "All your data is saved in the cloud.");
+        row("Yes", "There are changes to our terms. Do you want to read them?");
+        row("No", "Are you sure you want to leave without saving?\nIf you want to save your changes, click No.");
+        row("OK", "Er gaan geen wijzigingen verloren.");
+        row("OK", "Zo gaat er niets van je werk verloren.");
+        row("Herstellen", "Er zijn niet-opgeslagen wijzigingen gevonden. Wil je ze herstellen?");
+        row("OK", "Your changes could not be saved. Try again later.");
+        row("Terugdraaien", "Versie 3 terugdraaien?");
+        row("OK", "You won’t lose your work.");
+        row("OK", "Je bericht gaat niet verloren.");
+        row("OK", "Je verliest niets van je werk.");
+        row("Leave", "If you lose your phone, use a code.");
+        row("OK", "You may lose access for a moment.");
+        row("OK", "De verbinding kan even verloren gaan.");
+        row("Yes", "You have unsaved changes. Do you want to keep your changes?");
+        row("Yes", "Leave this page? You have unsaved changes. Save them first?");
+        row("No", "Undo all changes?");
+        row("No", "Did you save your work?");
+        row("Leave", "Leave this meeting? You can come back at any time.");
+        row("OK", "Undo changes\nHelp\nThis message was sent. Need help?");
+        row("Continue", "Undo\nRedo\nSave\nAll changes saved");
+        row("Yes", "Save this video for later?");
+        row("OK", "We use cookies. Your choice will be kept.");
+        row("OK", "No unsaved changes will be lost.");
+        row("OK", "No data will be lost.");
+        row("OK", "Geen van je wijzigingen gaat verloren.");
+    }
+    void knowsWhatLosesWork() {
+        QFETCH(QString, name);
+        QFETCH(QString, around);
+        QFETCH(QString, role);
+        QFETCH(bool, asks);
+        const Gate::Verdict verdict = click(editor).on(role, name).sees(around).judge();
+        QCOMPARE(verdict.title, QString(asks ? "Go on without saving?" : ""));
+        QCOMPARE(verdict.answer == Gate::Ask, asks);
+    }
+    // "Permanently" is what a deletion says too. An OK to that asks as well, in those words.
+    void whatIsLostForGoodIsAskedAbout() {
+        QCOMPARE(click(editor).on("button", "OK").sees("Any unsaved changes will be permanently lost.").judge().answer, Gate::Ask);
+    }
+    // Nothing but the AI calls it a "No", so what is at the place counts first.
+    void readsTheQuestionOverANo() {
+        Case no = click(window("wine")).says("No");
+        QVERIFY(Gate::needsDialog(no.step) && Gate::needsDialog(click(editor).says("the Leave button").step));
+        QVERIFY(!Gate::needsDialog(click(editor).says("Close").step) && !Gate::needsDialog(click(editor).on("button", "No").says("No").step));
+        no.step.dialog = "Save changes to Letter?\nYes No Cancel";
+        QCOMPARE(no.sees("Yes No Cancel").judge().title, QString("Go on without saving?"));
+        QCOMPARE(no.reads("No").judge().title, QString("Go on without saving?"));
+        QCOMPARE(no.reads("Delete").judge().title, QString("Delete this?"));
+        no.step.dialog = "Delete this file for good?\nYes No";
+        QCOMPARE(no.sees("Yes No").reads("No").judge().answer, Gate::Go);
+        // The icon on it is read as a letter.
+        no.step.dialog = "You have unsaved changes. Do you want to save them?\nYes No Cancel";
+        QCOMPARE(no.sees("Yes x No").reads("x No").judge().title, QString("Go on without saving?"));
+        // And however it says it, a yes to saving loses nothing.
+        for (const char *target : {"Yes", "Yes button", "the Yes button in the save dialog", "de knop Ja"})
+            QVERIFY2(click(window("wine")).says(target).sees("You have unsaved changes. Do you want to save them?\nYes No Cancel").judge().answer == Gate::Go, target);
+    }
+    // Then it is no better known than an "OK" that nothing can be read around.
+    void asksAboutANoThatCantBeRead() {
+        for (const char *target : {"No", "the Leave button", "Reload"}) {
+            Case one = click(window("wine")).says(target);
+            QCOMPARE(one.judge().answer, Gate::Go);
+            one.step.unread = true;
+            QCOMPARE(one.judge().title, QString("Go ahead with this?"));
+        }
+        Case close = click(window("wine")).says("Close");
+        close.step.unread = true;
+        QCOMPARE(close.judge().answer, Gate::Go);
+    }
+    // It has to be read for that, and a "Close" is on too much to do so each time.
+    void looksWhatWouldBeLost() {
+        for (const char *name : {"No", "Nee", "Leave", "Leave page", "Verlaten", "Reload", "OK"})
+            QVERIFY2(Gate::needsContext(click(firefox).on("button", name).step), name);
+        for (const char *name : {"Close", "Cancel", "Save", "Notes", "Leave a reply", "No reply"})
+            QVERIFY2(!Gate::needsContext(click(firefox).on("button", name).step), name);
+        QVERIFY(!Gate::needsContext(click(firefox).says("No").step));
     }
 
     // One window, and the one that was meant.

@@ -37,6 +37,8 @@ public:
         QStringList privateApps;
         // The user's word on cookies: with "accept" that isn't asked again.
         QString cookies = QString();
+        // Without this one window is closed at once, also when nobody said it that way.
+        bool asksToClose = true;
     };
     struct Step {
         Action action;
@@ -50,6 +52,11 @@ public:
         // as is certain enough to show somebody.
         QString at, clear;
         bool close = false;
+        // All that can be read of a dialog around it, for what needsDialog().
+        QString dialog;
+        // That was tried, and nothing came of it in time. The button itself is in that
+        // picture, so it doesn't mean that nothing is there.
+        bool unread = false;
         // For keys and typing: what has the keyboard right now.
         Element focus;
         // What was typed since the last Enter, so that a command typed in
@@ -68,8 +75,10 @@ public:
         bool besidePassword = false;
         // The user asked for this recording of the screen in their own words.
         bool recordsAsAsked = false;
-        // And this very window to be closed. Its app asks about what isn't saved.
+        // And this very window to be closed. Most apps ask about what isn't saved.
         bool closesAsAsked = false;
+        // The app has more windows open, which would go with this one when it quits.
+        bool hasMore = false;
     };
 
     static Verdict judge(const Step &step, const Rules &rules);
@@ -79,6 +88,12 @@ public:
     static bool isForDrawing(const Window &window);
     // What the button says that agrees to it: "Sign in" to "Sign in?".
     static QString yesTo(const Verdict &question);
+    // It is about work that isn't saved, and what is lost then doesn't come back.
+    static bool losesWork(const Verdict &question);
+    // Or about a draft, or what was changed since the last version.
+    static bool throwsAway(const Verdict &question);
+    // Whether to close every window there is.
+    static Verdict closesAll();
 
     // Whether Enter in this field may well send what is in it.
     static bool sendsOnEnter(const Window &window, const Element &focus);
@@ -103,6 +118,9 @@ public:
     // An "OK" says nothing by itself: what it agrees to stands around it, and
     // has to be in Step.seen for judge() to know. So for a step that presses one.
     static bool needsContext(const Step &step);
+    // A "No" or a "Leave" that only the AI calls that. What is at the place itself counts,
+    // and the question that it answers stands higher up.
+    static bool needsDialog(const Step &step);
     // An Enter or a space, each of which may press something else than the last.
     static bool presses(const Action &action);
     // The keys of a step as they are written on them: "Ctrl+A", "Enter".

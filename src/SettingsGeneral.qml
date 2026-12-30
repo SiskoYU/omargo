@@ -314,6 +314,20 @@ SettingsPage {
         }
     }
     SettingRow {
+        sign: "window"
+        title: qsTr("Ask before it closes a window")
+        about: settings.confirm === "always" ? qsTr("Omargo asks before every step now, so before this too.")
+             : settings.asksToClose ? qsTr("Not when you asked for it yourself, as in “close the browser”.")
+                                    : qsTr("Omargo closes it at once. Most apps ask about what isn't saved, but not all of them do. It still asks about a terminal, and before it closes all windows.")
+        visible: page.more
+        end: OnOff {
+            objectName: "asksToClose"
+            text: qsTr("Ask before it closes a window")
+            checked: settings.asksToClose
+            onToggled: settings.asksToClose = checked
+        }
+    }
+    SettingRow {
         sign: "cookie"
         title: qsTr("When a website asks about cookies")
         about: settings.cookies === "" ? qsTr("You haven't chosen yet. Omargo asks you the first time.") : ""
@@ -412,7 +426,7 @@ SettingsPage {
     }
     SettingRow {
         // Beside the one before it when that would be alone on its line.
-        whole: !page.wide || (voice.available + barIcon.available + browsers.available) % 2 === 1
+        whole: !page.wide || (voice.available + barIcon.available + browsers.available) % 2 === 0
         sign: "pen"
         title: qsTr("Your instructions")
         about: qsTr("What the AI gets with every request from now on, such as which browser you use or how you like your answers.")
