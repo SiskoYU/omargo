@@ -15,6 +15,7 @@
 #include <QUrl>
 
 #include "apps.h"
+#include "aside.h"
 #include "accessibility.h"
 #include "assistant.h"
 #include "autostart.h"
@@ -208,6 +209,8 @@ int run(int argc, char *argv[]) {
     for (auto object = shown.cbegin(); object != shown.cend(); ++object)
         engine.rootContext()->setContextProperty(object.key(), object.value());
     QObject::connect(&hyprland, &Hyprland::happened, PanelWindow::setUp(&engine), &PanelWindow::happened);
+    Aside aside(&hyprland);
+    QObject::connect(&hyprland, &Hyprland::happened, &aside, &Aside::happened);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

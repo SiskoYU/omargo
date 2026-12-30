@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "apps.h"
+#include "aside.h"
 #include "binds.h"
 #include "capture.h"
 #include "eyes.h"
@@ -1536,6 +1537,39 @@ private slots:
         QVERIFY(lua.contains("o.workspaces.workspace_id(here, 3)") && lua.contains("address:0x1") && lua.contains("follow = true"));
         QVERIFY(!Hyprland::moveWindow("0x1", "13").contains("o.workspaces"));
         QVERIFY(Hyprland::moveWindow("0x1", "B").contains("monitor = \"B\""));
+    }
+
+    void theSidebarIsKeptSmall() {
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        Aside aside(&hyprland);
+        const auto placed = [&](const QString &event, const QString &about) {
+            {
+                QMutexLocker locker(&desktop.lock);
+                desktop.asked.clear();
+            }
+            aside.happened(event, about);
+            QMutexLocker locker(&desktop.lock);
+            return desktop.asked.value(0);
+        };
+        // Without it no window is touched, and none of Omargo's others is the one.
+        QCOMPARE(placed("openwindow", "a1,1,browser,Page, and more"), QByteArray());
+        QCOMPARE(placed("openwindow", "a2,1,omargo,Settings"), QByteArray());
+        QCOMPARE(placed("openwindow", "a3,1,browser,omargo,Omargo task"), QByteArray());
+        QCOMPARE(placed("openwindow", "b1,1,omargo,Omargo task"), "/eval " + Aside::place("0xb1", "0xb1").toUtf8());
+        // One that comes beside it, and when it goes to another workspace itself.
+        QCOMPARE(placed("openwindow", "a4,1,browser,Page"), "/eval " + Aside::place("0xb1", "0xa4").toUtf8());
+        QCOMPARE(placed("movewindowv2", "b1,3,3"), "/eval " + Aside::place("0xb1", "0xb1").toUtf8());
+        QCOMPARE(placed("activewindowv2", "a4"), QByteArray());
+        // One that goes can leave it more room than it is to have.
+        QCOMPARE(placed("closewindow", "a4"), "/eval " + Aside::place("0xb1", "0xa4").toUtf8());
+        QVERIFY(!placed("openwindow", "a5,1,browser,Page").isEmpty());
+        QCOMPARE(placed("closewindow", "b1"), QByteArray());
+        QCOMPARE(placed("openwindow", "a6,1,browser,Page"), QByteArray());
+        const QString lua = Aside::place("0xb1", "0xa4");
+        QVERIFY(lua.contains("came, side = \"0xa4\", hl.get_window(\"address:\" .. \"0xb1\")") && lua.contains("wide, more = 380") && lua.contains("math.max(280"));
+        // The pointer stays where the user has it, or Omargo takes it for theirs.
+        QVERIFY(lua.startsWith("local warps = ") && lua.contains("no_warps = true") && lua.contains("no_warps = warps"));
     }
 
     void aTabIsAStepOfItsOwn() {

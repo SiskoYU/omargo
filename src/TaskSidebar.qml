@@ -59,6 +59,7 @@ Window {
     objectName: "sidebar"
     // What the compositor calls it. Assistant knows it by this.
     title: "Omargo task"
+    // Beside other windows Hyprland would make it half the screen: Aside keeps it at this.
     width: 380
     height: 660
     minimumWidth: 280

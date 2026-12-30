@@ -75,7 +75,7 @@ Omargo is a strip right under the bar of your desktop. Your windows make room fo
 - When nothing else on the screen shows that Omargo listens, a small microphone in the corner does.
 - Settings, General calls it the Command Bar and has two other ways: **Compact**, a small panel in the middle of the screen, or **Off**, which leaves it to the icon in the bar unless there is something to ask or to read.
 
-**The sidebar** is a window of its own with every step of the task, what you agreed to and what Omargo refused, and room to add something. It opens with its button in the strip. It is empty again once Omargo quits. The [log](#safety) on this PC stays until you clear it in Settings, where you can turn it off too.
+**The sidebar** is a window of its own with every step of the task, what you agreed to and what Omargo refused, and room to add something. It opens with its button in the strip, small and at the side of your other windows, which keep their order. Make it wider if you like: it stays that way until you close it. It is empty again once Omargo quits. The [log](#safety) on this PC stays until you clear it in Settings, where you can turn it off too.
 
 ## The AI behind it
 
