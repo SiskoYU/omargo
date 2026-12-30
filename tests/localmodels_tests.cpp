@@ -3311,11 +3311,14 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
         QVERIFY(foundIn(desk).isEmpty());
         QVERIFY2(search(desk)["message"].toString().contains("was updated"), qPrintable(search(desk)["message"].toString()));
-        // And of that one is said that it is another when it was found before.
+        // And of that one is said that it is another when it was found before. For a moment
+        // Omargo is still reading the list with the new one in it, and looks for the old one.
         server.says = [](const QJsonObject &body) { return isPicture(body) ? press(body, true) : choose(body); };
         QTRY_VERIFY(desk.ready());
-        desk.providers.findBest("ollama");
-        QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        for (int i = 0; i < 2 && foundIn(desk).isEmpty(); ++i) {
+            desk.providers.findBest("ollama");
+            QTRY_VERIFY_WITH_TIMEOUT(isOver(desk), 30000);
+        }
         QVERIFY(!tuning(desk)["found"].toMap()["old"].toBool() && tuning(desk)["points"].toBool());
         server.models[0].digest = "d10";
         desk.providers.refreshOne("ollama");
