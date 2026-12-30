@@ -7553,6 +7553,8 @@ private slots:
         program(desk.directory, "codex", "touch called\nwhile [ ! -e gone ]; do sleep 0.02; done\nexit 1\n");
         desk.settings.setConsented("codex", true);
         desk.settings.setProvider("codex");
+        // Whether that is there is being looked up, and once it is, it begins anew with it.
+        QTRY_VERIFY(desk.providers.findChildren<QProcess *>().isEmpty());
         desk.speaker.lookAgain();
         if (!desk.speaker.available())
             QSKIP("Omargo was built without a voice from elsewhere.");
