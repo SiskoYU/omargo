@@ -197,7 +197,7 @@ QJsonObject openAiModels() {
     auto model = [](const char *slug, const char *visibility) {
         return QJsonObject{{"slug", slug}, {"display_name", QString(slug).toUpper()}, {"visibility", visibility}};
     };
-    return {{"models", QJsonArray{model("gpt-6.2-sol", "list"), model("gpt-6.1-terra", "list"), model("gpt-secret", "hide")}}};
+    return {{"models", QJsonArray{model("gpt-6.2-sol", "list"), model("gpt-6.3-astra", "list"), model("gpt-6.1-terra", "list"), model("gpt-secret", "hide")}}};
 }
 
 const QString kPlanScopes = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
@@ -1480,6 +1480,40 @@ private slots:
         QVERIFY(another.engine());
     }
 
+    // Not always what the program itself would take, and that one when it has no other.
+    void aPlanStartsWithAGoodModel_data() {
+        QTest::addColumn<QString>("id");
+        QTest::addColumn<QStringList>("there");
+        QTest::addColumn<QString>("first");
+        QTest::newRow("claude") << "claudecode" << QStringList{"default", "opus", "sonnet[1m]", "sonnet", "haiku"} << "sonnet";
+        QTest::newRow("google") << "antigravity" << QStringList{"gemini-4-neon", "gemini-4-carbon", "gemini-helium"} << "gemini-helium";
+        QTest::newRow("google, by effort") << "antigravity" << QStringList{"gemini-4-neon-high", "gemini-helium-high", "gemini-helium-medium"} << "gemini-helium-medium";
+        QTest::newRow("grok") << "grok" << QStringList{"grok-4.7", "grok-4.7-build-fast", "grok-4.6"} << "grok-4.7-build-fast";
+        QTest::newRow("grok, a newer one") << "grok" << QStringList{"grok-4.8", "grok-4.7-build-fast", "grok-4.8-build-fast"} << "grok-4.8-build-fast";
+        QTest::newRow("none of them") << "claudecode" << QStringList{"default", "haiku"} << "default";
+    }
+    void aPlanStartsWithAGoodModel() {
+        QFETCH(QString, id);
+        QFETCH(QStringList, there);
+        QFETCH(QString, first);
+        Desk desk;
+        ProgramEngine::Account account{true, true, false, "Max", {}};
+        for (const QString &model : there)
+            account.models << ProgramEngine::Model{model, model, {}};
+        desk.places.programAccount = [&](const QString &, ProgramEngine::Look, QObject *context, const ProgramEngine::Told &told) {
+            QTimer::singleShot(0, context, [told, account] { told(account); });
+        };
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.choose(id);
+        QTRY_COMPARE(modelIds(providers, id), there);
+        QCOMPARE(providers.current().value("model").toString(), first);
+        // What somebody chose stays.
+        providers.setModel(id, there.last());
+        providers.refreshOne(id);
+        QTRY_COMPARE(state(providers, id), "ready");
+        QCOMPARE(providers.current().value("model").toString(), there.last());
+    }
+
     // ChatGPT
 
     void signsInWithChatGpt() {
@@ -1506,11 +1540,11 @@ private slots:
         QCOMPARE(openAi.agree(), 200);
         QTRY_COMPARE(finished.size(), 1);
         QVERIFY2(finished[0][1].toBool(), qPrintable(finished[0][2].toString()));
-        QTRY_COMPARE(modelIds(providers, "chatgpt"), QStringList({"gpt-6.2-sol", "gpt-6.1-terra"}));
+        QTRY_COMPARE(modelIds(providers, "chatgpt"), QStringList({"gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra"}));
         const QVariantMap now = providers.current();
         QCOMPARE(now.value("state").toString(), "ready");
         QCOMPARE(now.value("status").toString(), "Using ChatGPT plan");
-        QCOMPARE(now.value("model").toString(), "gpt-6.1-terra"); // The quick one, wherever it is in the list.
+        QCOMPARE(now.value("model").toString(), "gpt-6.3-astra"); // The smartest, wherever it is in the list.
         QCOMPARE(now.value("account").toString(), "sam@example.com");
         QVERIFY(providers.engine());
         QVERIFY(desk.built.last().key.isEmpty());
@@ -1670,7 +1704,7 @@ private slots:
         Providers providers(&desk.settings, &desk.secrets, desk.places);
         providers.signIn("chatgpt");
         openAi.agree();
-        QTRY_COMPARE(modelIds(providers, "chatgpt").size(), 2);
+        QTRY_COMPARE(modelIds(providers, "chatgpt").size(), 3);
         openAi.withdrawn << "access-0";
         providers.refreshOne("chatgpt");
         QTRY_COMPARE(openAi.server.count("/v1/models"), 3);

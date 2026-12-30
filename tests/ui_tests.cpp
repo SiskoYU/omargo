@@ -1536,11 +1536,35 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QCOMPARE(heading(), QString("One shortcut"));
         QCOMPARE(part("shortcut")->property("keys").toString(), ui.settings.shortcut());
+        // It can start at login from here on, and only for whoever says so.
+        QVERIFY(!ui.settings.startAtLogin() && !part("startsAtLogin")->property("checked").toBool());
+        QMetaObject::invokeMethod(part("startsAtLogin"), "click");
+        QVERIFY(ui.settings.startAtLogin());
+        // When that couldn't be done, the switch says so.
+        ui.settings.setStartAtLogin(false);
+        QVERIFY(!part("startsAtLogin")->property("checked").toBool());
+        // So can the icon come in the bar, and what went wrong is said there.
+        QVERIFY(part("iconRow")->isVisible() && !ui.fakes.barIcon.shown && !part("showsIcon")->property("checked").toBool());
+        QMetaObject::invokeMethod(part("showsIcon"), "click");
+        QVERIFY(ui.fakes.barIcon.shown && part("showsIcon")->property("checked").toBool());
+        // As long as the bar is at it, the switch stays as it was asked, also when it is clicked again.
+        ui.fakes.barIcon.shown = false;
+        ui.fakes.barIcon.busy = true;
+        emit ui.fakes.barIcon.changed();
+        QMetaObject::invokeMethod(part("showsIcon"), "click");
+        QVERIFY(!ui.fakes.barIcon.shown && part("showsIcon")->property("checked").toBool());
+        ui.fakes.barIcon.busy = false;
+        ui.fakes.barIcon.shown = false;
+        ui.fakes.barIcon.problem = "Omarchy's bar didn't answer.";
+        emit ui.fakes.barIcon.changed();
+        QVERIFY(!part("showsIcon")->property("checked").toBool() && says(ui.fakes.barIcon.problem));
         QTest::keyClick(window, Qt::Key_Left);
         QTest::keyClick(window, Qt::Key_Left);
         QCOMPARE(heading(), QString("Ask your desktop"));
         QTest::keyClick(window, Qt::Key_Right);
         QTest::keyClick(window, Qt::Key_Right);
+        // The switch is gone with its page, and the keyboard is on the way on again.
+        QCOMPARE(Ui::focus(window), QString("onward"));
         // The shortcuts of this very desktop.
         QTRY_VERIFY(says("128") && says("Full screen") && says("Clipboard manager"));
         QTest::keyClick(window, Qt::Key_Return);
@@ -5629,6 +5653,28 @@ private slots:
         theAiPageFitsAt(size, "-long", false);
     }
 
+    // Whoever has no AI yet reads which one to take, and anybody else when they ask for it.
+    void theAiPageAdvises() {
+        for (const char *ai : {"", "openrouter"}) {
+            Ui ui(ai);
+            QVERIFY(ui.openSettings());
+            QCOMPARE(ui.inSettings("advice")->isVisible(), !*ai);
+            if (!*ai)
+                QVERIFY(ui.inSettings("choice-subscription")->property("checked").toBool());
+            picture(ui.settingsWindow(), QString("advice-%1").arg(*ai ? "folded" : "open"));
+            QMetaObject::invokeMethod(ui.inSettings("advised"), "click");
+            QCOMPARE(ui.inSettings("advice")->isVisible(), !!*ai);
+        }
+        for (const QSize &size : {QSize(2560, 1440), QSize(1024, 575), QSize(700, 900), QSize(420, 360)}) {
+            Ui ui("");
+            QVERIFY(ui.openSettings());
+            ui.settingsWindow()->resize(size);
+            QTest::qWait(300);
+            picture(ui.settingsWindow(), QString("advice-%1x%2").arg(size.width()).arg(size.height()));
+            QCOMPARE(faults(ui.settingsWindow()).join('\n'), QString());
+        }
+    }
+
     // Looking around chooses nothing, and asks nobody anything.
     void lookingAtAnAiChoosesNothing() {
         Ui ui("openrouter");
@@ -5657,14 +5703,14 @@ private slots:
         QCOMPARE(ui.providers.calls, QStringList());
         QCOMPARE(ui.settings.provider(), QString("openrouter"));
 
-        // Without any it says so, and shows the ones that cost nothing.
+        // Without any it says so, and shows the ones for a plan that is there already.
         ui.settings.setProvider("");
         QCOMPARE(ui.inSettings("current")->property("text").toString(), QString("No AI chosen yet"));
         window->setProperty("section", 1);
         QTRY_VERIFY(ui.inSettings("speaks"));
         window->setProperty("section", 0);
         QTRY_VERIFY(ui.inSettings("card-chatgpt"));
-        QVERIFY(ui.inSettings("choice-local")->property("checked").toBool());
+        QVERIFY(ui.inSettings("choice-subscription")->property("checked").toBool());
     }
 
     // A few models are all in sight, and only a choice is a choice.

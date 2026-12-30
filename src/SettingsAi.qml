@@ -10,7 +10,7 @@ SettingsPage {
     readonly property var all: providers.list
     readonly property string current: providers.current.id || ""
     // The one that is shown.
-    property string opened: current || firstOf("local")
+    property string opened: current || firstOf("subscription")
 
     readonly property var groups: [
         { value: "local", sign: "monitor", text: qsTr("On this PC"), about: qsTr("Nothing leaves your PC, unless the server is elsewhere. It takes a good graphics card.") },
@@ -42,6 +42,43 @@ SettingsPage {
         }
     ]
 
+    // What to look at when choosing: a sign, for whom it is, and why.
+    component Advice: RowLayout {
+        id: advice
+        property string sign
+        property string title
+        property string about
+        Layout.fillWidth: true
+        Layout.alignment: Qt.AlignTop
+        spacing: Room.narrow ? 8 : 12
+
+        Icon {
+            Layout.alignment: Qt.AlignTop
+            Layout.topMargin: 2
+            name: advice.sign
+            size: Room.signSize
+            color: Look.accentText
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 2
+            Words {
+                Layout.fillWidth: true
+                text: advice.title
+                font.pixelSize: Room.controlSize
+                font.weight: Font.Medium
+            }
+            Words {
+                Layout.fillWidth: true
+                Layout.maximumWidth: Room.line
+                text: advice.about
+                color: Look.quiet
+                font.pixelSize: Room.helpSize
+                lineHeight: 1.15
+            }
+        }
+    }
+
     function kindOf(ai: string): string {
         const found = all.find(one => one.id === ai);
         return found ? found.kind : "local";
@@ -69,6 +106,55 @@ SettingsPage {
         all: page.all
         current: page.current
         ai: page.current
+    }
+
+    // Open for whoever has to choose, and there to look at again for anybody else.
+    // In an Item, as a Fold right on the page makes a page of two columns too wide.
+    Item {
+        Layout.fillWidth: true
+        Layout.columnSpan: page.columns
+        implicitHeight: advising.implicitHeight
+
+        ColumnLayout {
+            id: advising
+            width: parent.width
+            spacing: 0
+
+            Fold {
+                id: advised
+                objectName: "advised"
+                font.pixelSize: page.controlSize
+                text: qsTr("Which one suits you?")
+                Component.onCompleted: open = page.current === ""
+                onClicked: open = !open
+            }
+            GridLayout {
+                objectName: "advice"
+                Layout.fillWidth: true
+                Layout.bottomMargin: Math.round(page.gap / 2)
+                visible: advised.open
+                columns: page.across >= 840 ? 3 : 1
+                columnSpacing: Room.columnGap
+                rowSpacing: page.low ? 8 : 12
+                uniformCellWidths: true
+
+                Advice {
+                    sign: "person"
+                    title: qsTr("You pay for a plan already")
+                    about: qsTr("Start with that one, under Subscription. We find Claude Sonnet both quick and smart. GPT Sol, GPT Astra and Claude Opus are very good too.")
+                }
+                Advice {
+                    sign: "safe"
+                    title: qsTr("Privacy comes first")
+                    about: qsTr("Take a model on this PC: your screen stays here. It needs a good graphics card, and small models make more mistakes.")
+                }
+                Advice {
+                    sign: "play"
+                    title: qsTr("You want to compare")
+                    about: qsTr("Set up every plan you have and press Test model for each: that says how many seconds it took. How smart it is you find out with a few tasks of your own.")
+                }
+            }
+        }
     }
 
     Choice {

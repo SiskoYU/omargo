@@ -42,9 +42,9 @@ cmake --install build --prefix ~/.local
 
 That takes a few minutes, and puts it in your own home folder only. Tesseract reads what is on a button when the app doesn't say it. Outside Omarchy, `~/.local/bin` has to be in your PATH, and Voxtype comes from the AUR.
 
-Then start Omargo from the launcher. The first time it shows in five short pages what it does, and then asks which AI you want.
+Then start Omargo from the launcher. The first time it shows in five short pages what it does, and then asks which AI you want, with a few words on which one suits whom.
 
-The shortcut works while Omargo runs. To have it after a restart too, turn on **Start when you log in** in Settings, General.
+The shortcut works while Omargo runs. To have it after a restart too, turn on **Start when you log in**: in those pages, or later in Settings, General.
 
 ## Talking
 
@@ -64,7 +64,7 @@ It needs nothing more when the AI is Codex with a ChatGPT plan: Omargo then spea
 
 With any other AI the words don't go there. Then, or when you prefer a voice on this PC, it works with [Piper](https://github.com/OHF-Voice/piper1-gpl) and a voice in `~/.local/share/piper-voices`, or with `espeak-ng`, which is small and sounds like a robot. With both of them, the one takes over when the other doesn't work. When nothing can say it, you get to read the answer. What is better read than heard, such as a list or a link, comes on the screen as well.
 
-**The icon in Omarchy's bar** shows whether Omargo listens and what it does, also with the strip away. Turn it on in Settings, General. Click it to have Omargo listen or not, right-click it to type, middle-click it to stop.
+**The icon in Omarchy's bar** shows whether Omargo listens and what it does, also with the strip away. Turn it on in the introduction, or later in Settings, General. Click it to have Omargo listen or not, right-click it to type, middle-click it to stop.
 
 ## Where you see it
 
@@ -94,6 +94,8 @@ With a picture go the titles of your open windows, the names and contents of the
 Omargo is young. Of the AIs outside your PC only Codex, Claude Code, Antigravity and Grok were tried with a real account so far; the others are marked **Preview** in Settings. [Choosing an AI](docs/providers.md) says what was really tried with each of them and what wasn't, and what goes out while you type.
 
 For a local model with 6 GB of video memory, start with `ollama pull qwen3.5:4b`. Bigger models do better. **Test model** in Settings lets the model press a button in a made-up picture, so you know beforehand whether it can point at something. A model that misses can still use what an app names itself. Omargo also chooses how to ask a local model, and **Find the best settings** tries out what suits yours on your graphics card. On a PC with 6 GB that made plain requests about ten times as fast: see [Small models on your own PC](docs/local-models.md).
+
+Until you pick a model yourself, a plan starts with GPT Astra when you sign in to ChatGPT here, Sonnet for Claude, Gemini Helium for Google AI and the fast Grok. Codex starts with the one OpenAI puts first.
 
 With a ChatGPT plan you can turn on **fast mode**. Answers come sooner, and it uses up your plan 2 to 2.5 times as quickly.
 

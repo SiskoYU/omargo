@@ -105,7 +105,18 @@ const Program *programOf(const QString &id) {
 // Which of a service's models to start with: quick ones that see well first,
 // then the ones that think longer.
 QStringList tasteOf(const QString &id) {
-    if (id == "openai" || id == "chatgpt")
+    // A plan is paid for already, so there it is the smartest: the quick ones fail more often.
+    if (id == "chatgpt")
+        return {"^gpt-[\\d.]+-astra$", "^gpt-[\\d.]+-sol$", "^gpt-[\\d.]+-terra$", "^gpt-[\\d.]+-luna$"};
+    // The programs have names of their own for them. Without any of these it is the
+    // one that the program itself would take.
+    if (id == "claudecode")
+        return {"^sonnet$", "^claude-sonnet-"};
+    if (id == "antigravity")
+        return {"^gemini-helium$", "^gemini-helium-medium$", "^gemini-helium-"};
+    if (id == "grok")
+        return {"^grok-[\\d.]+-(build-)?fast$"};
+    if (id == "openai")
         return {"^gpt-[\\d.]+-terra$", "^gpt-[\\d.]+-sol$", "^gpt-[\\d.]+-luna$"};
     if (id == "anthropic")
         return {"^claude-sonnet-", "^claude-opus-", "^claude-haiku-"};
@@ -120,7 +131,9 @@ QStringList tasteOf(const QString &id) {
 
 // For before the service has said what it has.
 QString firstGuess(const QString &id) {
-    if (id == "openai" || id == "chatgpt")
+    if (id == "chatgpt")
+        return "gpt-6.3-astra";
+    if (id == "openai")
         return "gpt-6.1-terra";
     if (id == "anthropic")
         return "claude-sonnet-5-6";
@@ -927,8 +940,8 @@ void Providers::Private::finish(const QString &id, int round, const Found &found
             there = there || model.id == entry.automatic;
         if (!there)
             entry.automatic = found.models.isEmpty() ? QString() : found.models.first().id;
-        // ChatGPT's list stays in OpenAI's order, so the quick one isn't on top.
-        if (!there && id == "chatgpt") {
+        // The list of a plan stays in its maker's order, so the one to start with needn't be on top.
+        if (!there && isKind(id, "subscription")) {
             QList<AiModel> sorted = found.models;
             ModelLists::sortByTaste(sorted, tasteOf(id));
             entry.automatic = sorted.isEmpty() ? QString() : sorted.first().id;

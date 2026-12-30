@@ -4,8 +4,8 @@ import QtQuick.Templates as T
 
 // What Omargo does and how it works, in five short pages. It comes by itself the
 // first time that Omargo is started, before there is an AI to choose, and after
-// that only when somebody asks for it in Settings. Nothing in it does anything:
-// what looks like a window is a drawing.
+// that only when somebody asks for it in Settings. The only things in it that do
+// something are the switches with the shortcut: what looks like a window is a drawing.
 Window {
     id: win
 
@@ -50,6 +50,7 @@ Window {
     function come() {
         page = 0;
         known = binds.introduction();
+        barIcon.refresh();
         settings.introduced = true;
         show();
         raise();
@@ -72,7 +73,12 @@ Window {
         scroller.contentY = Math.max(0, Math.min(scroller.contentHeight - scroller.height, scroller.contentY + by));
     }
 
-    onPageChanged: scroller.contentY = 0
+    onPageChanged: {
+        scroller.contentY = 0;
+        // What had the keyboard on the page before goes away with it.
+        if (!back.activeFocus)
+            onward.forceActiveFocus(Qt.OtherFocusReason);
+    }
 
     Shortcut { sequences: ["Escape", "Ctrl+W"]; onActivated: win.finish() }
     Shortcut { sequence: "Down"; onActivated: win.roll(60) }
@@ -278,13 +284,6 @@ Window {
                 text: shortcut.problem + "\n" + qsTr("You can choose another one in Settings, General.")
                 color: Look.text
             }
-            Words {
-                Layout.fillWidth: true
-                visible: shortcut.problem === ""
-                horizontalAlignment: Text.AlignHCenter
-                text: qsTr("It works while Omargo runs. Settings, General can start it when you log in.")
-                color: Look.quiet
-            }
             Fact {
                 objectName: "tap"
                 readonly property bool listens: voice.available && settings.talking === "always"
@@ -312,6 +311,53 @@ Window {
                 sign: "stop"
                 what: win.writes ? qsTr("Say “stop”, or press Escape") : qsTr("Press Escape to stop")
                 about: qsTr("That ends what Omargo is doing.")
+            }
+            // The shortcut does nothing while Omargo isn't there, so this is asked here.
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 24
+
+                Fact {
+                    sign: "play"
+                    what: qsTr("Start when you log in")
+                    about: qsTr("The shortcut only works while Omargo runs.")
+                }
+                OnOff {
+                    objectName: "startsAtLogin"
+                    text: qsTr("Start when you log in")
+                    checked: settings.startAtLogin
+                    onToggled: {
+                        settings.startAtLogin = checked;
+                        checked = Qt.binding(() => settings.startAtLogin);
+                    }
+                }
+            }
+            RowLayout {
+                objectName: "iconRow"
+                Layout.fillWidth: true
+                visible: barIcon.available
+                spacing: 24
+
+                Fact {
+                    sign: "monitor"
+                    what: qsTr("Icon in the bar")
+                    about: barIcon.problem !== "" ? barIcon.problem : qsTr("Shows whether Omargo listens or works. Click it to have it listen or not.")
+                }
+                OnOff {
+                    objectName: "showsIcon"
+                    text: qsTr("Icon in the bar")
+                    // The bar takes a moment. Until then it says what was asked, and isn't
+                    // disabled, or the keyboard would be taken from it.
+                    property bool wanted: false
+                    checked: barIcon.busy ? wanted : barIcon.shown
+                    onToggled: {
+                        if (!barIcon.busy) {
+                            wanted = checked;
+                            barIcon.set(checked);
+                        }
+                        checked = Qt.binding(() => barIcon.busy ? wanted : barIcon.shown);
+                    }
+                }
             }
         }
     }
