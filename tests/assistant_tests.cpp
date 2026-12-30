@@ -2476,6 +2476,101 @@ private slots:
         QVERIFY(!desk.log.contains("typed hello") && desk.ai.answers.isEmpty());
     }
 
+    // Hyprland doesn't say whether a menu lies over the windows, or which of them is in
+    // front. That isn't the same as none, so nothing is done until it says.
+    void nothingIsDoneOnAGuess_data() {
+        QTest::addColumn<QByteArray>("question");
+        QTest::addColumn<QByteArray>("truth");
+        QTest::addColumn<QByteArray>("steps");
+        QTest::addColumn<QString>("becomes");
+        QTest::addColumn<bool>("forAMoment");
+        const QByteArray menu = R"({"A":{"levels":{"3":[{"namespace":"omarchy-menu"}]}}})", none;
+        for (const bool forAMoment : {true, false}) {
+            const auto row = [forAMoment](const char *name, const QByteArray &question, const QByteArray &truth, const QByteArray &steps, const QString &becomes) {
+                QTest::addRow("%s, %s", name, forAMoment ? "for a moment" : "for long") << question << truth << steps << becomes << forAMoment;
+            };
+            row("a menu that has the keys", "j/layers", menu, R"([{"do":"key","keys":"Enter"}])", "Choose this in the menu?");
+            row("a menu over the button", "j/layers", menu, R"([{"do":"click","element":1}])", "came up over the windows");
+            row("a menu over the form", "j/layers", menu, R"([{"do":"fill","text":"1=Ada"}])", "a menu opened over the window");
+            row("a window on another monitor", "j/clients", none, R"([{"do":"type","text":"hello"}])", "one on another monitor");
+            row("which monitors there are", "j/monitors", none, R"([{"do":"type","text":"hello"}])", "one on another monitor");
+            row("a word that was there", "j/clients", none, R"([{"do":"wait","text":"Name"},{"do":"key","keys":"Ctrl+W"}])", "there already");
+        }
+    }
+    void nothingIsDoneOnAGuess() {
+        QFETCH(QByteArray, question);
+        QFETCH(QByteArray, truth);
+        QFETCH(QByteArray, steps);
+        QFETCH(QString, becomes);
+        QFETCH(bool, forAMoment);
+        Desk desk;
+        desk.eyes.elements = {Desk::field("Name")};
+        desk.eyes.enters = [](const Element &element) { return element; };
+        if (becomes.contains("another monitor"))
+            desk.eyes.screen = [&](const Eyes::Request &) {
+                Observation seen = twoWindows(desk.desktop);
+                seen.window = {};
+                return seen;
+            };
+        ASKED(desk, "do this for me");
+        const QByteArray usual = desk.desktop.answers.value(question);
+        desk.desktop.answer(question, "");
+        // From its own thread, since Omargo may stand still for it.
+        const auto answers = [&] { desk.desktop.answer(question, truth.isEmpty() ? usual : truth); };
+        if (forAMoment)
+            QTimer::singleShot(400, &desk.desktop, answers);
+        desk.ai.act(steps);
+        if (!forAMoment) {
+            QTRY_COMPARE_WITH_TIMEOUT(desk.assistant.state(), QString("paused"), 12000);
+            QCOMPARE(desk.assistant.waitsFor(), QString("Your desktop doesn't answer right now."));
+            QVERIFY(desk.ai.answers.isEmpty());
+        } else if (becomes.endsWith('?')) {
+            QTRY_COMPARE_WITH_TIMEOUT(desk.assistant.state(), QString("confirming"), 12000);
+            QCOMPARE(desk.assistant.confirmation().value("title").toString(), becomes);
+        } else {
+            QTRY_COMPARE_WITH_TIMEOUT(desk.ai.answers.size(), 1, 12000);
+            QVERIFY2(!desk.ai.answers[0].ok && desk.ai.answers[0].text.contains(becomes), qPrintable(desk.ai.answers[0].text));
+        }
+        const QString log = desk.log.join(' ');
+        QVERIFY2(!log.contains("down") && !log.contains("key") && !log.contains("typed") && desk.eyes.asked.isEmpty(), qPrintable(log + desk.eyes.asked.join(' ')));
+        answers();
+    }
+
+    // The user takes the mouse just when Hyprland doesn't say where that is.
+    void aPointerNobodyKnowsIsNotStill_data() {
+        QTest::addColumn<bool>("forAMoment");
+        QTest::newRow("for a moment") << true;
+        QTest::newRow("for long") << false;
+    }
+    void aPointerNobodyKnowsIsNotStill() {
+        QFETCH(bool, forAMoment);
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Next")};
+        ASKED(desk, "go to the next page");
+        desk.ai.act(R"([{"do":"click","element":1},{"do":"wait","amount":200},{"do":"key","keys":"Tab"}])");
+        QTRY_VERIFY(desk.log.contains("left up"));
+        desk.desktop.silent = true;
+        desk.desktop.x += 500;
+        if (forAMoment)
+            QTimer::singleShot(500, &desk.desktop, [&] { desk.desktop.silent = false; });
+        QTRY_COMPARE(desk.assistant.state(), QString("paused"));
+        QCOMPARE(desk.assistant.waitsFor(), forAMoment ? QString() : QString("Your desktop doesn't answer right now."));
+        QTest::qWait(200);
+        QVERIFY(!desk.log.contains("key Tab"));
+    }
+
+    // Letting some time go by is about no window.
+    void waitingNeedsNoWindows() {
+        Desk desk;
+        ASKED(desk, "wait a moment");
+        const QByteArray usual = desk.desktop.answers.value("j/clients");
+        desk.desktop.answer("j/clients", "");
+        QTimer::singleShot(1800, &desk.desktop, [&] { desk.desktop.answer("j/clients", usual); });
+        desk.ai.act(R"([{"do":"wait","amount":100}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok, qPrintable(desk.ai.answers[0].text));
+    }
+
     void aWindowGoesWhereTheUserSays() {
         Desk desk;
         desk.assistant.ask("verplaats dit venster naar werkblad 3");
@@ -2590,6 +2685,41 @@ private slots:
         QCOMPARE(desk.assistant.state(), QString("hidden"));
         QTRY_COMPARE(desk.apps.launched, QStringList{"screenshot"});
         QVERIFY(desk.log.isEmpty());
+    }
+
+    // Which windows there are isn't known, so an app that is open would be opened again. What
+    // is about no window just goes on.
+    void aSilentDesktopIsNoEmptyOne_data() {
+        QTest::addColumn<QString>("request");
+        QTest::addColumn<bool>("goes");
+        QTest::newRow("an app that may be open") << "go to obsidian" << false;
+        QTest::newRow("the window in front") << "full screen" << false;
+        QTest::newRow("for the AI") << "what is on this page?" << false;
+        QTest::newRow("the sound") << "volume up" << true;
+    }
+    void aSilentDesktopIsNoEmptyOne() {
+        QFETCH(QString, request);
+        QFETCH(bool, goes);
+        Desk desk;
+        desk.install("Obsidian");
+        const QByteArray usual = desk.desktop.answers.value("j/clients");
+        desk.desktop.answer("j/clients", "");
+        if (goes)
+            QTimer::singleShot(400, &desk.desktop, [&] { desk.desktop.answer("j/clients", usual); });
+        desk.assistant.ask(request);
+        if (goes) {
+            QTRY_COMPARE(desk.assistant.state(), QString("done"));
+            QVERIFY(desk.log.contains("key XF86AudioRaiseVolume"));
+            return;
+        }
+        QTRY_COMPARE(desk.assistant.state(), QString("problem"));
+        QCOMPARE(desk.assistant.problem().value("message").toString(), QString("Your desktop doesn't answer right now."));
+        QVERIFY(desk.apps.launched.isEmpty() && desk.ai.sent.isEmpty() && desk.log.isEmpty());
+        const QList<QByteArray> asked = desk.desktop.received();
+        QVERIFY(std::none_of(asked.begin(), asked.end(), [](const QByteArray &line) { return line.contains("window.fullscreen"); }));
+        desk.desktop.answer("j/clients", usual);
+        desk.assistant.retry();
+        QTRY_VERIFY(desk.assistant.state() == "done" || desk.ai.sent.size() == 1);
     }
 
     void newWordsReplaceAnInstantCommand_data() {
@@ -3077,6 +3207,90 @@ private slots:
         QVERIFY(desk.assistant.confirmation().value("detail").toString().contains("Look there first"));
     }
 
+    // The same when Hyprland doesn't say which windows there are: it can have been any.
+    void aLineNobodyCanTellAboutIsNotKnown_data() {
+        QTest::addColumn<QString>("when");
+        QTest::newRow("going on after a pause") << "resume";
+        QTest::newRow("a key at the question") << "key";
+        QTest::newRow("a click at the question") << "mouse";
+        QTest::newRow("a click nobody can place") << "pointer";
+        QTest::newRow("another request") << "ask";
+    }
+    void aLineNobodyCanTellAboutIsNotKnown() {
+        QFETCH(QString, when);
+        Desk desk;
+        desk.terminal();
+        ASKED(desk, "list it");
+        const QByteArray usual = desk.desktop.answers.value("j/clients");
+        const auto silence = [&] {
+            if (when == "pointer")
+                desk.desktop.silent = true;
+            else
+                desk.desktop.answer("j/clients", "");
+            // From its own thread, since Omargo may stand still for it.
+            QTimer::singleShot(2500, &desk.desktop, [&, usual] {
+                desk.desktop.silent = false;
+                desk.desktop.answer("j/clients", usual);
+            });
+        };
+        if (when == "resume" || when == "ask") {
+            desk.ai.act(R"([{"do":"type","text":"ls -l"},{"do":"wait","amount":3000}])");
+            QTRY_VERIFY(desk.log.contains("typed ls -l"));
+            desk.user("mouse");
+            QTRY_COMPARE(desk.assistant.state(), QString("paused"));
+            if (when == "ask") {
+                desk.assistant.stop();
+                silence();
+                desk.assistant.ask("go on");
+                QTRY_COMPARE(desk.assistant.state(), QString("problem"));
+                desk.desktop.answer("j/clients", usual);
+                desk.assistant.ask("go on");
+                QTRY_COMPARE(desk.ai.sent.size(), 2);
+            } else {
+                silence();
+                desk.assistant.resume();
+                QTRY_COMPARE_WITH_TIMEOUT(desk.ai.answers.size(), 1, 8000);
+            }
+            desk.ai.act(R"([{"do":"key","keys":"Return"}])", "2");
+            QTRY_VERIFY2(desk.assistant.state() == "confirming", qPrintable(desk.ai.answers.isEmpty() ? desk.assistant.waitsFor() : desk.ai.answers.last().text));
+            const QString about = desk.assistant.confirmation().value("detail").toString();
+            QVERIFY2(about.contains(when == "ask" ? "ls -l" : "Look there first"), qPrintable(about));
+            QVERIFY(!desk.log.contains("key Return"));
+            return;
+        }
+        desk.ai.act(R"([{"do":"type","text":"ls -l"},{"do":"key","keys":"Return"}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QVERIFY(!desk.assistant.confirmation().value("detail").toString().contains("Look there first"));
+        // A click in the other window says nothing about this one.
+        desk.desktop.x = when == "mouse" ? 1500 : 300;
+        desk.desktop.y = 900;
+        QTRY_VERIFY(desk.assistant.wantsKeyboard());
+        if (when == "key") {
+            desk.user("mouse");
+            QTRY_VERIFY(!desk.assistant.wantsKeyboard());
+        }
+        silence();
+        desk.user(when == "key" ? "key" : "mouse");
+        QTest::qWait(2800);
+        QCOMPARE(desk.assistant.state(), QString("confirming"));
+        desk.assistant.confirm(true);
+        QTRY_VERIFY2(desk.assistant.state() == "confirming" && desk.assistant.confirmation().value("detail").toString().contains("Look there first"),
+                     qPrintable(desk.log.join('|') + desk.assistant.confirmation().value("detail").toString()));
+        QVERIFY(!desk.log.contains("key Return"));
+    }
+
+    // Nor is a click that nobody can place one on Omargo itself, in the corner at 0, 0.
+    void aClickNobodyCanPlaceIsTheUsers() {
+        Desk desk;
+        desk.assistant.setPanelBox(QRect(0, 0, 600, 56));
+        ASKED(desk, "wait for it");
+        desk.ai.act(R"([{"do":"wait","amount":8000}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("acting"));
+        desk.desktop.silent = true;
+        desk.user("mouse");
+        QTRY_COMPARE_WITH_TIMEOUT(desk.assistant.state(), QString("paused"), 3000);
+    }
+
     void theUsersKeysPauseIt_data() {
         QTest::addColumn<QByteArray>("key");
         QTest::addColumn<bool>("typing");
@@ -3298,6 +3512,30 @@ private slots:
             QTest::qWait(200);
             QCOMPARE(desk.assistant.marks().size(), 1);
         } else {
+            QTRY_VERIFY(desk.assistant.marks().isEmpty());
+        }
+    }
+
+    void marksStayWhileNobodyCanTell() {
+        for (const char *question : {"j/clients", "j/monitors"}) {
+            Desk desk;
+            QTRY_VERIFY(!desk.desktop.listeners.isEmpty());
+            ASKED(desk, "where is save?");
+            emit desk.ai.toolCall("1", "mark", QJsonDocument::fromJson(R"({"marks":[{"shape":"circle","element":1,"label":"Here"}]})").object());
+            emit desk.ai.turnFinished("Top right.");
+            QTest::qWait(150);
+            const QByteArray usual = desk.desktop.answers.value(question);
+            desk.desktop.answer(question, "");
+            const auto asked = [&] { return desk.desktop.received().count(question); };
+            const qsizetype before = asked();
+            desk.desktop.tell("windowtitlev2>>2,x");
+            QTRY_VERIFY(asked() > before);
+            QTest::qWait(50);
+            QCOMPARE(desk.assistant.marks().size(), 1);
+            // It is asked again, also when nothing else happens.
+            desk.desktop.answer(question, usual);
+            QByteArray windows = desk.desktop.answers.value("j/clients");
+            desk.desktop.answer("j/clients", windows.replace(R"("address":"0x2","stableId":"b","pid":12,"mapped":true)", R"("address":"0x2","stableId":"b","pid":12,"mapped":false)"));
             QTRY_VERIFY(desk.assistant.marks().isEmpty());
         }
     }

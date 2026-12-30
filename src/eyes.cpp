@@ -472,7 +472,9 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
     seen->monitors = m_hyprland->monitors();
     bool known = false;
     seen->windows = m_hyprland->windows(seen->monitors, &known);
-    seen->overlay = m_hyprland->overlay();
+    // Without an answer the picture still shows a menu that is there. The step that comes
+    // after it asks again, and does nothing while it isn't known.
+    seen->overlay = m_hyprland->overlay().value_or(QString());
     seen->arrow = request.arrow;
     seen->taken = QDateTime::currentDateTimeUtc();
     m_privateApps = request.privateApps;

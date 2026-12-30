@@ -53,6 +53,7 @@ public:
     FakeHyprland() {
         Hyprland::answersWithin = 10000;
         answers["j/devices"] = R"({"mice":[{"name":"mouse"}],"keyboards":[{"name":"keyboard"}]})";
+        answers["j/layers"] = "{}";
         answers["j/monitors"] = R"([{"id":0,"name":"A","width":2000,"height":1000,"x":0,"y":500,"scale":1,"transform":0,"focused":true,
             "activeWorkspace":{"name":"1"},"specialWorkspace":{"name":""}},
             {"id":1,"name":"B","width":2000,"height":1000,"x":2000,"y":0,"scale":2,"transform":3,"focused":false,
@@ -250,13 +251,15 @@ public:
 inline Observation twoWindows(const FakeHyprland &desktop) {
     Observation seen;
     const Hyprland hyprland(desktop.directory.path());
-    // On a busy machine an answer can come too late.
-    for (int tries = 0; tries < 10 && (seen.monitors.isEmpty() || seen.windows.isEmpty()); ++tries) {
+    // A test can have it silent for a while.
+    for (int tries = 0; tries < 300 && (seen.monitors.isEmpty() || seen.windows.isEmpty()); ++tries) {
+        if (tries > 0)
+            QThread::msleep(10);
         seen.monitors = hyprland.monitors();
         seen.windows = hyprland.windows(seen.monitors);
     }
     seen.window = seen.windows.first();
-    seen.overlay = hyprland.overlay();
+    seen.overlay = hyprland.overlay().value_or(QString());
     seen.region = seen.monitors.first().geometry;
     seen.image = QImage(1000, 500, QImage::Format_RGB32);
     Element button;

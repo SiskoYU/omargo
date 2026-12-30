@@ -320,12 +320,45 @@ private slots:
     void aMenuOverTheWindowsIsSeen() {
         FakeHyprland desktop;
         const Hyprland hyprland(desktop.directory.path());
-        QVERIFY(hyprland.overlay().isEmpty());
+        QCOMPARE(hyprland.overlay(), QString());
         desktop.answer("j/layers", R"({"A":{"levels":{"0":[{"namespace":"omarchy-background"}],"2":[{"namespace":"omarchy-bar"}],
             "3":[{"namespace":"omarchy-notifications"},{"namespace":"wispr-flow-status-input"}]}}})");
-        QVERIFY(hyprland.overlay().isEmpty());
+        QCOMPARE(hyprland.overlay(), QString());
         desktop.answer("j/layers", R"({"A":{"levels":{"2":[{"namespace":"omarchy-bar"}],"3":[]}},"B":{"levels":{"3":[{"namespace":"omarchy-menu"}]}}})");
         QCOMPARE(hyprland.overlay(), QString("omarchy-menu"));
+    }
+
+    // No answer isn't the same as no menu, or no windows. One that comes a moment later is
+    // waited for.
+    void noAnswerIsNotNothing_data() {
+        QTest::addColumn<QByteArray>("question");
+        for (const char *question : {"j/layers", "j/monitors", "j/clients"})
+            QTest::newRow(question) << QByteArray(question);
+    }
+    void noAnswerIsNotNothing() {
+        QFETCH(QByteArray, question);
+        FakeHyprland desktop;
+        const Hyprland hyprland(desktop.directory.path());
+        desktop.keys = "keys";
+        const bool menus = question == "j/layers";
+        const auto known = [&] { return menus ? hyprland.overlay().has_value() && hyprland.keysOverlay().has_value() : hyprland.knownWindows().has_value(); };
+        const QByteArray usual = desktop.answers.value(question);
+        QVERIFY(known());
+        QCOMPARE(hyprland.knownWindows()->size(), hyprland.windows().size());
+        desktop.answer(question, "");
+        QVERIFY(!known());
+        QVERIFY(!menus || !hyprland.keysOverlay());
+        QTimer::singleShot(300, &desktop, [&] { desktop.answer(question, usual); });
+        QVERIFY(known());
+        // None at all is an answer as well.
+        desktop.answer("j/clients", "[]");
+        QVERIFY(hyprland.knownWindows() && hyprland.knownWindows()->isEmpty());
+        // Without Hyprland there is nothing to wait for.
+        const Hyprland none(desktop.directory.path() + "/none");
+        QElapsedTimer took;
+        took.start();
+        QVERIFY(!none.overlay() && !none.knownWindows());
+        QVERIFY(took.elapsed() < 300);
     }
 
     // One that is there doesn't have to have the keyboard: a panel can be open on one

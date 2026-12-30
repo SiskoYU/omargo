@@ -118,10 +118,12 @@ static QHash<QString, int> blocksIn(const QString &path) {
     return blocks;
 }
 
-QList<Monitor> Hyprland::monitors() const {
+QList<Monitor> Hyprland::monitors() const { return monitorsIn(read("j/monitors")); }
+
+QList<Monitor> Hyprland::monitorsIn(const QJsonDocument &answer) const {
     QList<Monitor> found;
     const QHash<QString, int> blocks = blocksIn(m_blocks);
-    for (const QJsonValue &value : read("j/monitors").array()) {
+    for (const QJsonValue &value : answer.array()) {
         const QJsonObject from = value.toObject();
         if (from.value("disabled").toBool())
             continue;
@@ -145,13 +147,38 @@ QList<Monitor> Hyprland::monitors() const {
     return found;
 }
 
+QJsonDocument Hyprland::readAgain(const QByteArray &command) const {
+    const QDeadlineTimer most(patience);
+    for (;;) {
+        const QJsonDocument answer = read(command);
+        if (!answer.isNull() || most.hasExpired() || !available())
+            return answer;
+        QThread::msleep(20);
+    }
+}
+
 QList<Window> Hyprland::windows() const { return windows(monitors()); }
 
+std::optional<QList<Window>> Hyprland::knownWindows() const {
+    // Without the monitors nobody can tell which windows can be seen.
+    const QList<Monitor> monitors = monitorsIn(readAgain("j/monitors"));
+    if (monitors.isEmpty())
+        return std::nullopt;
+    const QJsonDocument answer = readAgain("j/clients");
+    if (!answer.isArray())
+        return std::nullopt;
+    return windowsIn(answer, monitors);
+}
+
 QList<Window> Hyprland::windows(const QList<Monitor> &monitors, bool *known) const {
-    QList<Window> found;
     const QJsonDocument answer = read("j/clients");
     if (known)
         *known = answer.isArray();
+    return windowsIn(answer, monitors);
+}
+
+QList<Window> Hyprland::windowsIn(const QJsonDocument &answer, const QList<Monitor> &monitors) {
+    QList<Window> found;
     for (const QJsonValue &value : answer.array()) {
         const QJsonObject from = value.toObject();
         if (!from.value("mapped").toBool() || from.value("hidden").toBool())
@@ -208,8 +235,11 @@ QString Hyprland::front() const {
 
 double Hyprland::zoom() const { return read("j/getoption cursor:zoom_factor").object().value("float").toDouble(1); }
 
-QString Hyprland::overlay() const {
-    const QJsonObject monitors = read("j/layers").object();
+std::optional<QString> Hyprland::overlay() const {
+    const QJsonDocument answer = readAgain("j/layers");
+    if (!answer.isObject())
+        return std::nullopt;
+    const QJsonObject monitors = answer.object();
     for (const QJsonValue &monitor : monitors) {
         const QJsonObject levels = monitor.toObject().value("levels").toObject();
         for (const char *level : {"3", "2"})
@@ -217,7 +247,7 @@ QString Hyprland::overlay() const {
                 if (const QString name = layer.toObject().value("namespace").toString(); wantsKeys(name))
                     return name;
     }
-    return {};
+    return QString();
 }
 
 Hyprland::Devices Hyprland::devices() const {
@@ -287,9 +317,9 @@ bool Hyprland::focusInPlace(const QString &address) const {
 }
 
 std::optional<QString> Hyprland::keysOverlay() const {
-    const QString there = overlay();
-    if (there.isEmpty())
-        return QString();
+    const std::optional<QString> there = overlay();
+    if (!there || there->isEmpty())
+        return there;
     // How much each wants the keys (0 not at all, 1 always, 2 when it is chosen) only Lua
     // tells. A line for each that has them. One on another monitor that takes them when it
     // is chosen has lost them to the window in front there, if that came after it; which

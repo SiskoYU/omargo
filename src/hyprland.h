@@ -41,6 +41,9 @@ public:
     QList<Window> windows() const;
     // Not knowing which there are isn't the same as there being none.
     QList<Window> windows(const QList<Monitor> &monitors, bool *known = nullptr) const;
+    // For who does something because a window is there or isn't: unset when Hyprland doesn't
+    // say, also when it is asked again for a short while.
+    std::optional<QList<Window>> knownWindows() const;
     // Unset when there is no answer, which isn't the same as a pointer at 0, 0.
     std::optional<QPoint> cursor() const;
     // Whether nothing may happen on the screen because it is locked. Hyprland is asked
@@ -55,8 +58,9 @@ public:
     // How far the user has zoomed in; 1 is not at all.
     double zoom() const;
     // The menu or launcher over the windows, by the name it gives itself:
-    // "omarchy-menu". These are the known ones.
-    QString overlay() const;
+    // "omarchy-menu". These are the known ones. Empty when there is none, and unset when
+    // Hyprland doesn't say, also when it is asked again for a short while.
+    std::optional<QString> overlay() const;
     // The one of those that gets the keys now, if one does. Most hold on to them for as
     // long as they are there, whatever monitor the user is on. One that only takes them
     // when it is chosen, such as a panel of Omarchy's bar, can be there on one monitor
@@ -108,6 +112,10 @@ signals:
 
 private:
     void readEvents();
+    // Asks again for a short while when there is no answer.
+    QJsonDocument readAgain(const QByteArray &command) const;
+    QList<Monitor> monitorsIn(const QJsonDocument &answer) const;
+    static QList<Window> windowsIn(const QJsonDocument &answer, const QList<Monitor> &monitors);
 
     QString m_directory, m_blocks;
     // Whether a window got the keyboard after the last menu or panel opened.

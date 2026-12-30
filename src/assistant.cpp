@@ -354,6 +354,7 @@ struct Assistant::Private : QObject {
     QTimer heardFor, countdown, slow, away, holding, still;
     QPoint stillAt;
     int stillTries = 0;
+    QElapsedTimer nowhereSince; // Nobody can tell where the pointer is.
     QRegion panel; // The strip has its line and what hangs under that: beside that are windows.
     bool pressDown = false;
     // What it means that the shortcut is let go of, when it was only a tap.
@@ -578,19 +579,22 @@ struct Assistant::Private : QObject {
         connect(parts.takeover, &Takeover::mouse, this, [this] {
             byHand.start();
             const auto at = this->parts.hyprland->cursor();
-            if (panel.contains(at.value_or(QPoint())))
+            // A click that nobody can place is taken for one of theirs.
+            if (at && panel.contains(*at))
                 return;
             theyWentOn();
             if (isLookingOver())
                 leaveItAtThat(QStringLiteral("you went on with something"));
             if (following)
                 pause();
-            if (at && (!following || base == "paused" || base == "confirming")) {
-                const Window there = windowAt(*at, this->parts.hyprland->windows());
-                if (base == "confirming")
-                    theyWereIn({there});
+            if (following && base != "paused" && base != "confirming")
+                return;
+            const auto windows = at ? this->parts.hyprland->knownWindows() : std::nullopt;
+            const Window there = windows ? windowAt(*at, *windows) : Window();
+            if (base == "confirming")
+                theyWereIn(windows ? std::optional(QList<Window>{there}) : std::nullopt);
+            if (at)
                 giveBack(there.address);
-            }
         });
         connect(parts.hyprland, &Hyprland::happened, this, [this](const QString &name, const QString &data) {
             if (isNews(name))
@@ -605,11 +609,10 @@ struct Assistant::Private : QObject {
         });
         if (parts.debug)
             connect(parts.debug, &DebugLog::markedChanged, this, &Private::noteMoment);
-        marksCheck.setInterval(60);
         connect(&marksCheck, &QTimer::timeout, this, &Private::checkMarks);
         connect(parts.hyprland, &Hyprland::happened, this, [this](const QString &name) {
             if (name != "custom" && !this->q->m_marks.isEmpty() && !marksCheck.isActive())
-                marksCheck.start();
+                marksCheck.start(60);
         });
         connect(&placing, &QTimer::timeout, this, &Private::isPlaced);
         room.setInterval(20);
@@ -1936,8 +1939,14 @@ struct Assistant::Private : QObject {
         }
         QString remarkOnIt;
         const QString mistaken = unlearn(text, &remarkOnIt);
-        QList<Window> windows = asTheUserSawThem(parts.hyprland->windows());
+        const auto there = parts.hyprland->knownWindows();
+        QList<Window> windows = asTheUserSawThem(there.value_or(QList<Window>()));
         Instant::Command command = known(text, windows);
+        // An app that is open already would be opened once more.
+        if (!there && (!command.isValid() || std::any_of(command.actions.begin(), command.actions.end(), [](const Action &action) { return action.type == Action::Open; }))) {
+            problem(noAnswer(), QStringLiteral("retry"));
+            return;
+        }
         // "Close this window" is about the one with the steps when that is in front,
         // and refused. Anything else is for the app behind it.
         const bool aboutIt = std::any_of(command.actions.begin(), command.actions.end(), [&](const Action &action) { return action.window == windows.value(0).address; });
@@ -1946,7 +1955,7 @@ struct Assistant::Private : QObject {
             return;
         }
         if (command.own.isEmpty() && !aboutIt && (std::exchange(leftSidebar, false) || leaveSidebar())) {
-            windows = parts.hyprland->windows();
+            windows = parts.hyprland->knownWindows().value_or(windows);
             command = known(text, windows);
         }
         if (needsMoreThanUndo(command, windows)) {
@@ -2001,13 +2010,13 @@ struct Assistant::Private : QObject {
         insisted = {-1, -1};
         parts.hands->getReady();
         follow();
-        // What an earlier request left on a terminal's line is still there.
-        QHash<QString, QString> left;
-        for (const Window &window : parts.hyprland->windows())
-            if (Gate::isTerminal(window) && typed.contains(window.address))
-                left.insert(window.address, typed.value(window.address));
-        typed = left;
         emptied.clear();
+        // What an earlier request left on a terminal's line is still there.
+        const auto windows = parts.hyprland->knownWindows();
+        const QHash<QString, QString> before = std::exchange(typed, {});
+        for (const Window &window : windows ? *windows : seen.windows)
+            if (Gate::isTerminal(window) && before.contains(window.address))
+                typed.insert(window.address, before.value(window.address));
         agreed.clear();
         opener = {};
         cookies.clear();
@@ -2603,7 +2612,7 @@ struct Assistant::Private : QObject {
         if (!parts.hyprland->locked(&known))
             return false;
         if (!known && canWait)
-            standStill(tr("Your desktop doesn't answer right now."));
+            standStill(noAnswer());
         else
             problem(known ? tr("The screen is locked.") : tr("Omargo can't tell whether the screen is locked. Try again in a moment."), known ? "" : "retry");
         return true;
@@ -2632,7 +2641,7 @@ struct Assistant::Private : QObject {
                     then();
                 return;
             }
-            pause(false, tr("Your desktop doesn't answer right now."));
+            pause(false, noAnswer());
             waitForHyprland(then);
         }));
     }
@@ -3247,7 +3256,7 @@ struct Assistant::Private : QObject {
                 marked << Marked{middle, windowAt(middle, seen.windows)};
         markedOver = seen.overlay;
         // The picture they were made for can be a while old.
-        marksCheck.start();
+        marksCheck.start(60);
         QStringList labels;
         for (const Mark &mark : marks)
             labels << QStringLiteral("%1 %2 at %3,%4").arg(mark.shape, mark.label, QString::number(mark.box.x()), QString::number(mark.box.y()));
@@ -3268,12 +3277,19 @@ struct Assistant::Private : QObject {
         if (q->m_marks.isEmpty())
             return;
         bool known = false;
-        const QList<Window> windows = parts.hyprland->windows(parts.hyprland->monitors(), &known);
+        const QList<Monitor> monitors = parts.hyprland->monitors();
+        const QList<Window> windows = parts.hyprland->windows(monitors, &known);
+        const auto menu = monitors.isEmpty() || !known ? std::nullopt : markedOver.isEmpty() ? QString() : parts.hyprland->overlay();
+        // They stay while nobody can tell, and that is asked again.
+        if (!menu) {
+            marksCheck.start(500);
+            return;
+        }
         const bool stale = std::any_of(marked.begin(), marked.end(), [&windows](const Marked &one) {
             const Window now = windowAt(one.at, windows);
             return !now.isSame(one.window) || now.geometry != one.window.geometry || !isSamePage(one.window.title, now.title, {});
         });
-        if (known && (stale || (!markedOver.isEmpty() && parts.hyprland->overlay() != markedOver)))
+        if (stale || *menu != markedOver)
             q->clearMarks();
     }
 
@@ -3780,16 +3796,21 @@ struct Assistant::Private : QObject {
             }));
             return;
         }
-        const QList<Window> windows = parts.hyprland->windows();
-        const QString front = windows.value(0).address;
-        if (const Gate::Verdict verdict = pointingAt(windows.value(0)); verdict.answer == Gate::Refuse) {
-            record("refused", verdict.title, windows.value(0).appClass, command.say);
-            noteStep(QStringLiteral("refused this in %1: ").arg(appOf(windows.value(0))) + "%1", {command.say});
+        const auto windows = parts.hyprland->knownWindows();
+        if (!windows) {
+            problem(noAnswer(), QStringLiteral("retry"));
+            return;
+        }
+        const Window window = windows->value(0);
+        const QString front = window.address;
+        if (const Gate::Verdict verdict = pointingAt(window); verdict.answer == Gate::Refuse) {
+            record("refused", verdict.title, window.appClass, command.say);
+            noteStep(QStringLiteral("refused this in %1: ").arg(appOf(window)) + "%1", {command.say});
             problem(verdict.title + ' ' + verdict.detail, {}, verdict.title);
             return;
         }
         if (parts.hyprland->dispatch("hl.dsp.window.fullscreen({ mode = \"fullscreen\", window = " + Hyprland::quoted("address:" + front) + " })", &error)) {
-            noteDeed(command.say, windows.value(0));
+            noteDeed(command.say, window);
             did(command.say);
         } else {
             problem(error, {});
@@ -3841,6 +3862,7 @@ struct Assistant::Private : QObject {
         setKeyboard(false);
         stillAt = parts.hyprland->cursor().value_or(stillAt);
         stillTries = 0;
+        nowhereSince.invalidate();
         still.start(letGo.isValid() ? qMax<qint64>(25, letsGoIn - letGo.elapsed()) : 25);
     }
 
@@ -3848,12 +3870,23 @@ struct Assistant::Private : QObject {
     void waitForStillness() {
         if (!running || !call.open)
             return;
-        const QPoint now = parts.hyprland->cursor().value_or(stillAt);
-        if ((now - stillAt).manhattanLength() <= 3) {
+        const std::optional<QPoint> now = parts.hyprland->cursor();
+        // Nobody can tell whether they are, which isn't the same as that they aren't.
+        if (!now) {
+            if (!nowhereSince.isValid())
+                nowhereSince.start();
+            if (nowhereSince.elapsed() > 800)
+                standStill(noAnswer());
+            else
+                still.start(40);
+            return;
+        }
+        nowhereSince.invalidate();
+        if ((*now - stillAt).manhattanLength() <= 3) {
             nextStep();
             return;
         }
-        stillAt = now;
+        stillAt = *now;
         if (++stillTries > 200)
             pause();
         else
@@ -3877,10 +3910,16 @@ struct Assistant::Private : QObject {
         }
         if (shutOut(true))
             return;
-        const QPoint last = parts.hands->lastPosition();
-        if (parts.hands->pointerKnown() && (parts.hyprland->cursor().value_or(last) - last).manhattanLength() > 40) {
-            pause();
-            return;
+        if (parts.hands->pointerKnown()) {
+            const std::optional<QPoint> now = parts.hyprland->cursor();
+            if (!now) {
+                still.start(40);
+                return;
+            }
+            if ((*now - parts.hands->lastPosition()).manhattanLength() > 40) {
+                pause();
+                return;
+            }
         }
         takePointer();
         setState("acting");
@@ -3903,7 +3942,11 @@ struct Assistant::Private : QObject {
         setStep(inHand(action));
         sayUpcoming();
 
-        const QList<Window> windows = parts.hyprland->windows();
+        // Letting some time go by is about no window.
+        const auto there = action.type == Action::Wait && action.words.isEmpty() ? parts.hyprland->windows() : windowsForStep();
+        if (!there)
+            return;
+        const QList<Window> windows = *there;
         const Window front = !windows.isEmpty() && windows.first().onScreen ? windows.first() : Window();
         if (action.type == Action::Enter || action.type == Action::Choose || action.type == Action::Verify) {
             fillIn(action, front);
@@ -3920,7 +3963,7 @@ struct Assistant::Private : QObject {
         const bool wasMenu = !overlay.isEmpty();
         const std::optional<QString> menu = pressing ? parts.hyprland->keysOverlay() : QString();
         if (!menu) {
-            standStill(tr("Your desktop doesn't answer right now."));
+            standStill(noAnswer());
             return;
         }
         setOverlay(*menu);
@@ -4025,8 +4068,10 @@ struct Assistant::Private : QObject {
             --q->m_stepCount;
             parts.hands->forgetPointer();
             QTimer::singleShot(60, this, within([this, meant] {
-                const QList<Window> windows = parts.hyprland->windows();
-                if (!windows.isEmpty() && windows.first().isSame(meant))
+                const auto windows = windowsForStep();
+                if (!windows)
+                    return;
+                if (windows->value(0).isSame(meant))
                     nextStep();
                 else
                     finishSteps(QStringLiteral("another window is in front than when the user was asked."), false);
@@ -4145,7 +4190,10 @@ struct Assistant::Private : QObject {
     // A menu of the desktop over the windows gets every click, while the list is
     // of the window under it and a place may be from before it was there.
     bool isInTheWay(const Action &action) {
-        setOverlay(parts.hyprland->overlay());
+        const auto menu = menuForStep();
+        if (!menu)
+            return true;
+        setOverlay(*menu);
         const bool byPlace = action.element == 0;
         if (overlay == seen.overlay ? byPlace || overlay.isEmpty() : overlay.isEmpty() && !byPlace)
             return false;
@@ -4170,7 +4218,10 @@ struct Assistant::Private : QObject {
             finishSteps(QStringLiteral("another window is in front now."), false);
             return;
         }
-        if (!parts.hyprland->overlay().isEmpty()) {
+        const auto menu = menuForStep();
+        if (!menu)
+            return;
+        if (!menu->isEmpty()) {
             finishSteps(QStringLiteral("a menu opened over the window."), false);
             return;
         }
@@ -4718,13 +4769,16 @@ struct Assistant::Private : QObject {
     // and only when the question would read the same: see judge().
     void reopen(const Action &action) {
         const Opener from = std::exchange(opener, {});
-        const QList<Window> windows = parts.hyprland->windows();
+        const auto there = windowsForStep();
+        if (!there)
+            return;
+        const QList<Window> windows = *there;
         const Window front = windows.value(0);
         // Then it wasn't that click that opened it.
         const bool wasThere = std::any_of(from.seen.elements.begin(), from.seen.elements.end(),
                                           [this](const Element &element) { return element.role == askedOn.role && element.name == askedOn.name; });
         if (askedOn.name.isEmpty() || wasThere || call.reopened || !from.window.isValid() || !front.isSame(from.window) || front.geometry != from.window.geometry
-            || !windowAt(from.place, windows).isSame(front) || !parts.hyprland->overlay().isEmpty()) {
+            || !windowAt(from.place, windows).isSame(front) || parts.hyprland->overlay() != QString()) {
             finishSteps(menuClosed(), false);
             return;
         }
@@ -4770,17 +4824,19 @@ struct Assistant::Private : QObject {
             else
                 finishSteps(menuClosed(), false);
         };
-        setOverlay(parts.hyprland->overlay());
-        if (overlay != seen.overlay) {
+        const auto menu = parts.hyprland->overlay();
+        if (menu)
+            setOverlay(*menu);
+        if (!menu || overlay != seen.overlay) {
             notYet();
             return;
         }
         const QPoint point = action.position.toPoint();
         parts.eyes->inspect(seen, point, {}, {}, covering(point), within([this, action, notYet](const Eyes::Inspection &found) {
-            if (found.same)
-                approach(action, parts.hyprland->windows());
-            else
+            if (!found.same)
                 notYet();
+            else if (const auto windows = windowsForStep())
+                approach(action, *windows);
         }));
     }
 
@@ -4793,7 +4849,10 @@ struct Assistant::Private : QObject {
             else
                 finishSteps(menuClosed(), false);
         };
-        const QList<Window> windows = parts.hyprland->windows();
+        const auto there = windowsForStep();
+        if (!there)
+            return;
+        const QList<Window> windows = *there;
         if (!windows.value(0).isSame(front)) {
             finishSteps(menuClosed(), false);
             return;
@@ -4832,7 +4891,10 @@ struct Assistant::Private : QObject {
     // What a web page has further up or down, or had in view a few steps ago.
     void bringToView(const Action &action) {
         const Element element = *seen.known(action.element);
-        const Window front = parts.hyprland->windows().value(0);
+        const auto windows = windowsForStep();
+        if (!windows)
+            return;
+        const Window front = windows->value(0);
         if (!front.isSame(seen.window)) {
             finishSteps(QStringLiteral("another window is in front now."), false);
             return;
@@ -4851,9 +4913,10 @@ struct Assistant::Private : QObject {
             for (Element &listed : seen.beyond)
                 if (now.isValid() && listed.id == action.element)
                     listed.box = now.box;
-            if (now.isValid())
-                approach(action, parts.hyprland->windows(), now);
-            else
+            if (now.isValid()) {
+                if (const auto windows = windowsForStep())
+                    approach(action, *windows, now);
+            } else
                 finishSteps(QStringLiteral("it couldn't be brought into view, or something lies over it there. Scroll to it, and look again."), false);
         }));
     }
@@ -5223,10 +5286,13 @@ struct Assistant::Private : QObject {
         }
         std::optional<QPoint> where = place;
         // Scrolling goes to whatever is under the pointer.
-        const QPoint pointer = parts.hyprland->cursor().value_or(QPoint());
         if (action.type == Action::Scroll && !where && step.window.isValid()) {
-            const QList<Window> windows = parts.hyprland->windows();
-            if (!windowAt(pointer, windows).isSame(step.window) || panel.contains(pointer))
+            const auto there = windowsForStep();
+            if (!there)
+                return;
+            const QList<Window> windows = *there;
+            const auto pointer = parts.hyprland->cursor();
+            if (!pointer || !windowAt(*pointer, windows).isSame(step.window) || panel.contains(*pointer))
                 where = step.window.geometry.center();
             if (where && !windowAt(*where, windows).isSame(step.window)) {
                 finishSteps(QStringLiteral("another window lies over it."), false);
@@ -5513,13 +5579,25 @@ struct Assistant::Private : QObject {
 
     // Somebody or something was at the line of this terminal.
     void lineChanged(const Window &window) {
-        if (!Gate::isTerminal(window))
-            return;
-        emptied.remove(window.address);
+        if (Gate::isTerminal(window))
+            lineChanged(window.address);
+    }
+    void lineChanged(const QString &address) {
+        emptied.remove(address);
         Action change;
         change.type = Action::Key;
         change.keys = QStringList{"Up"};
-        typed[window.address] = Gate::typedAfter(typedAt(window), change);
+        typed[address] = Gate::typedAfter(typed.value(overlay.isEmpty() ? address : overlay), change);
+    }
+    // Nobody can tell which windows there are, so it can have been any of them.
+    void anyLineChanged() {
+        const QStringList before = typed.keys();
+        for (const Window &window : std::as_const(seen.windows))
+            lineChanged(window);
+        // Also one that wasn't there yet at the last look.
+        for (const QString &address : before)
+            if (address.startsWith("0x") && !byAddress(address, seen.windows).isValid())
+                lineChanged(address);
     }
     QString typedAt(const Window &window) const { return typed.value(overlay.isEmpty() ? window.address : overlay); }
 
@@ -5654,7 +5732,11 @@ struct Assistant::Private : QObject {
     void waitFor(const Gate::Step &step) {
         const Action &action = step.action;
         const bool presses = call.next + 1 < call.steps.size() && call.steps[call.next + 1].awaited;
-        const Window front = parts.hyprland->windows().value(0);
+        // Without them, what was there already would seem to have come up just now.
+        const auto windows = windowsForStep();
+        if (!windows)
+            return;
+        const Window front = windows->value(0);
         const bool sawIt = front.isSame(seen.window) && mayLookAt(front);
         Lookout::Order order;
         order.gone = action.gone;
@@ -6136,10 +6218,14 @@ struct Assistant::Private : QObject {
 
     // While a question is open they can go on elsewhere, so what the yes is for may be
     // different by then: the line in a terminal, or the field that has the keyboard.
-    void theyWereIn(const QList<Window> &windows) {
+    // Unset: nobody can tell where.
+    void theyWereIn(const std::optional<QList<Window>> &windows) {
         emptied.clear();
-        for (const Window &window : windows)
-            lineChanged(window);
+        if (!windows)
+            anyLineChanged();
+        else
+            for (const Window &window : *windows)
+                lineChanged(window);
         doubt = std::max(doubt, Check);
     }
 
@@ -6158,7 +6244,7 @@ struct Assistant::Private : QObject {
         if (q->m_wantsKeyboard || pressDown || (sinceToldHere.isValid() && sinceToldHere.elapsed() < stillThatKey))
             return;
         if (base == "confirming")
-            theyWereIn(parts.hyprland->windows());
+            theyWereIn(parts.hyprland->knownWindows());
         // With the user holding Ctrl, what is being typed now would be shortcuts.
         if (parts.hands->busy())
             pause();
@@ -6179,6 +6265,21 @@ struct Assistant::Private : QObject {
         }
         pause(false, why);
     }
+    // What a step has to know first. Unset when nobody can tell, and then the task has
+    // been made to wait already.
+    std::optional<QList<Window>> windowsForStep() {
+        auto windows = parts.hyprland->knownWindows();
+        if (!windows)
+            standStill(noAnswer());
+        return windows;
+    }
+    std::optional<QString> menuForStep() {
+        auto menu = parts.hyprland->overlay();
+        if (!menu)
+            standStill(noAnswer());
+        return menu;
+    }
+    static QString noAnswer() { return tr("Your desktop doesn't answer right now."); }
     static QString nothingStopsIt() { return tr("Omargo can't tell when you press Escape or use the mouse, so it touches nothing."); }
 
     void pause(bool byWord = false, const QString &why = {}) {
@@ -6739,10 +6840,13 @@ void Assistant::resume() {
     // Whatever the user did to the line of a terminal, it isn't known now.
     d->emptied.clear();
     // From Omargo's own window there is no telling which one they were in before.
-    const QList<Window> windows = d->parts.hyprland->windows();
-    const bool anyOfThem = !windows.isEmpty() && isSidebar(windows.first());
-    for (const Window &window : anyOfThem ? windows : windows.first(qMin<qsizetype>(windows.size(), 1)))
-        d->lineChanged(window);
+    if (const auto windows = d->parts.hyprland->knownWindows()) {
+        const bool anyOfThem = !windows->isEmpty() && isSidebar(windows->first());
+        for (const Window &window : anyOfThem ? *windows : windows->first(qMin<qsizetype>(windows->size(), 1)))
+            d->lineChanged(window);
+    } else {
+        d->anyLineChanged();
+    }
     d->leaveSidebar();
     const QString why = QString(!m_waitsFor.isEmpty() ? "Omargo had to wait halfway: " + m_waitsFor + " The last step may have been done or not. The user has now said to go on." : m_toldToWait ? "The user said to wait for a moment, and now you can go on." : "The user took over the mouse or keyboard for a moment and has now said to go on.")
         + " Look at the screen as it is now and do what is left.";
