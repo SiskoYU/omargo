@@ -455,7 +455,9 @@ struct PlanDesk : DeskWith<PlanProviders> {
     PlanDesk() {
         settings.setConsented("codex", true);
         providers.choose("codex");
-        [&] { QTRY_COMPARE(providers.current().value("model").toString(), QString("gpt-6.2-sol")); }();
+        [&] { QTRY_VERIFY(!providers.current().value("models").toList().isEmpty()); }();
+        // Chosen by the user, so that these don't depend on which one Omargo would start with.
+        providers.setModel("codex", "gpt-6.2-sol");
     }
     QString model() const { return providers.current().value("model").toString(); }
 };

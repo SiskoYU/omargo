@@ -1008,6 +1008,25 @@ private slots:
         QTRY_VERIFY(!engine);
     }
 
+    void codexStartsWithTheSmartest() {
+        for (const bool there : {true, false}) {
+            Desk desk;
+            desk.places.codexAccount = [](QObject *context, std::function<void(bool, bool, const QString &)> done) {
+                QTimer::singleShot(0, context, [done] { done(true, true, "Plus"); });
+            };
+            desk.places.codexModels = [there](QObject *context, std::function<void(const QList<CodexEngine::Model> &)> done) {
+                QTimer::singleShot(0, context, [there, done] {
+                    done({{"gpt-6.1-terra", "Terra", true, true, {}}, {there ? "gpt-6.3-astra" : "gpt-6.3-other", "Another", true, false, {}},
+                          {"gpt-6.2-sol", "Sol", true, false, {}}});
+                });
+            };
+            Providers providers(&desk.settings, &desk.secrets, desk.places);
+            providers.choose("codex");
+            QTRY_COMPARE(modelIds(providers, "codex").size(), 3);
+            QCOMPARE(providers.current().value("model").toString(), there ? "gpt-6.3-astra" : "gpt-6.2-sol");
+        }
+    }
+
     // One that is stopped ends without a word, and from then on the chosen one hears.
     void whoHearsNowIsTold() {
         Desk desk;

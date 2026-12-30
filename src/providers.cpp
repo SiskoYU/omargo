@@ -106,7 +106,7 @@ const Program *programOf(const QString &id) {
 // then the ones that think longer.
 QStringList tasteOf(const QString &id) {
     // A plan is paid for already, so there it is the smartest: the quick ones fail more often.
-    if (id == "chatgpt")
+    if (id == "chatgpt" || id == "codex")
         return {"^gpt-[\\d.]+-astra$", "^gpt-[\\d.]+-sol$", "^gpt-[\\d.]+-terra$", "^gpt-[\\d.]+-luna$"};
     // The programs have names of their own for them. Without any of these it is the
     // one that the program itself would take.
@@ -301,7 +301,7 @@ struct Providers::Private {
     static QString nameOf(const QString &id);
     static QString aboutOf(const QString &id);
     QString privacyOf(const QString &id, const QString &address) const;
-    static bool isPreview(const QString &id) { return !QStringList{"ollama", "llamacpp", "lmstudio", "custom", "codex", "claudecode", "antigravity", "grok"}.contains(id); }
+    static bool isPreview(const QString &id) { return !QStringList{"ollama", "llamacpp", "lmstudio", "custom", "chatgpt", "codex", "claudecode", "antigravity", "grok"}.contains(id); }
 
     QString addressOf(const Entry &entry) const;
     QString serviceOf(const Entry &entry) const;
@@ -453,9 +453,9 @@ QString Providers::Private::aboutOf(const QString &id) {
     if (id == "custom")
         return tr("A server that speaks OpenAI's Chat Completions, with pictures and tools. It can be on this PC or somewhere else.");
     if (id == "chatgpt")
-        return tr("Uses the ChatGPT plan you already have. No key needed.");
+        return tr("Uses the ChatGPT plan you already have. Nothing to install: you sign in with your browser.");
     if (id == "codex")
-        return tr("Uses the Codex program on this PC, with the account it is signed in to.");
+        return tr("Uses the same ChatGPT plan, through the Codex program on this PC. With it the AI can hear your voice itself, and answer with a voice of ChatGPT.");
     if (id == "claudecode")
         return tr("Uses the Claude plan you already have, through the Claude Code program on this PC.");
     if (id == "antigravity")

@@ -286,7 +286,7 @@ private slots:
             // Without anything of the user's there is nothing to say.
             QCOMPARE(one.toMap().value("proof").toString(), "");
         }
-        QCOMPARE(previews, QStringList({"omarchy", "chatgpt", "openai", "anthropic", "gemini", "mistral", "openrouter"}));
+        QCOMPARE(previews, QStringList({"omarchy", "openai", "anthropic", "gemini", "mistral", "openrouter"}));
     }
 
     // It counts for this model, this version of it and how it was asked, and for nothing else.

@@ -216,7 +216,7 @@ public:
                             {"leavesPc", kind != "local"}, {"state", state}, {"status", status}, {"address", ""},
                             {"addressable", kind == "local"}, {"hasKey", false}, {"model", ""}, {"models", QVariantList()},
                             {"link", "https://example.org/" + id}, {"proof", state == "ready" ? "found" : ""}, {"testedOn", ""},
-                            {"preview", QStringList{"chatgpt", "openai", "anthropic", "gemini", "mistral", "openrouter", "omarchy"}.contains(id)}};
+                            {"preview", QStringList{"openai", "anthropic", "gemini", "mistral", "openrouter", "omarchy"}.contains(id)}};
             one.insert(more);
             list << one;
         };

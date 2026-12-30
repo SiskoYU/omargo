@@ -6106,12 +6106,14 @@ private slots:
         const auto price = [&](const char *ai) { return ui.inCard(ai, "untested")->property("words").toString(); };
         QVERIFY(!ui.inCard("ollama", "preview")->isVisible() && !price("ollama").contains("count towards"));
         ui.look("chatgpt");
-        QVERIFY(ui.inCard("chatgpt", "preview")->isVisible() && price("chatgpt").endsWith("It can count towards your plan."));
+        QVERIFY(!ui.inCard("chatgpt", "preview")->isVisible() && price("chatgpt").endsWith("It can count towards your plan."));
+        ui.look("openrouter");
+        QVERIFY(ui.inCard("openrouter", "preview")->isVisible());
         QCOMPARE(shown("Nobody could try this with a real account yet, so something may not work."), 1);
         // The user did, then.
-        ui.providers.testSays("chatgpt", true, "It works.");
+        ui.providers.testSays("openrouter", true, "It works.");
         QCOMPARE(shown("Nobody could try this with a real account yet, so something may not work."), 0);
-        QVERIFY(ui.inCard("chatgpt", "preview")->isVisible());
+        QVERIFY(ui.inCard("openrouter", "preview")->isVisible());
         ui.look("codex");
         QVERIFY(!ui.inCard("codex", "preview")->isVisible());
         ui.look("anthropic");

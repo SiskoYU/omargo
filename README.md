@@ -91,11 +91,11 @@ Omargo is a strip right under the bar of your desktop. Your windows make room fo
 
 With a picture go the titles of your open windows, the names and contents of the fields in the one in front, your own instructions, and the names of your shortcuts. An AI that isn't on your PC or a server of yours also gets the names of your apps. Never a password, and nothing of your private apps.
 
-Omargo is young. Of the AIs outside your PC only Codex, Claude Code, Antigravity and Grok were tried with a real account so far; the others are marked **Preview** in Settings. [Choosing an AI](docs/providers.md) says what was really tried with each of them and what wasn't, and what goes out while you type.
+Omargo is young. Of the AIs outside your PC only ChatGPT, Codex, Claude Code, Antigravity and Grok were tried with a real account so far; the others are marked **Preview** in Settings. [Choosing an AI](docs/providers.md) says what was really tried with each of them and what wasn't, and what goes out while you type.
 
 For a local model with 6 GB of video memory, start with `ollama pull qwen3.5:4b`. Bigger models do better. **Test model** in Settings lets the model press a button in a made-up picture, so you know beforehand whether it can point at something. A model that misses can still use what an app names itself. Omargo also chooses how to ask a local model, and **Find the best settings** tries out what suits yours on your graphics card. On a PC with 6 GB that made plain requests about ten times as fast: see [Small models on your own PC](docs/local-models.md).
 
-Until you pick a model yourself, a plan starts with GPT Astra when you sign in to ChatGPT here, Sonnet for Claude, Gemini Helium for Google AI and the fast Grok. Codex starts with the one OpenAI puts first.
+Until you pick a model yourself, a ChatGPT plan starts with GPT Astra, Claude with Sonnet, Google AI with Gemini Helium and Grok with its fast model. A ChatGPT plan works in two ways. Signing in with your browser needs nothing else on your PC. Through Codex, which you install, the AI can also hear your voice itself and answer with a voice of ChatGPT.
 
 With a ChatGPT plan you can turn on **fast mode**. Answers come sooner, and it uses up your plan 2 to 2.5 times as quickly.
 
