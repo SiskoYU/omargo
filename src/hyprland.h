@@ -26,8 +26,11 @@ public:
 
     bool available() const;
 
-    // Each asks once and waits for the answer, for at most half a second. These
-    // work from any thread.
+    // How long that is waited for, in milliseconds. Tests take longer: when the computer
+    // is busy, the one that answers there may not get its turn in time.
+    inline static int answersWithin = 500;
+    // Each asks once and waits for the answer, for at most that long. These work from
+    // any thread.
     QByteArray request(const QByteArray &command) const;
     // The same for one that answers in JSON. Null when there is no answer.
     QJsonDocument read(const QByteArray &command) const;

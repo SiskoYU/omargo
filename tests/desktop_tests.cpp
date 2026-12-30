@@ -6,6 +6,12 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <csignal>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
 #include "apps.h"
 #include "binds.h"
 #include "capture.h"
@@ -1745,6 +1751,7 @@ private slots:
 
     void aSlowAnswerHasHalfASecondInAll() {
         // Each piece comes in time. The whole of it takes three seconds.
+        Hyprland::answersWithin = 500;
         QTemporaryDir directory;
         std::atomic<bool> there{false}, enough{false};
         const std::unique_ptr<QThread> compositor(QThread::create([&] {
@@ -1769,6 +1776,91 @@ private slots:
         enough = true;
         compositor->wait();
         QVERIFY2(took < 1500, qPrintable(QString::number(took)));
+    }
+
+    // As when the program that reads the screen ends while Hyprland is asked something.
+    void aHelperThatEndsTakesNoAnswerAway_data() {
+        QTest::addColumn<int>("answersAfter");
+        QTest::addColumn<QByteArray>("answer");
+        QTest::newRow("in time") << 200 << QByteArray("here it is");
+        QTest::newRow("too late") << 3000 << QByteArray();
+    }
+    void aHelperThatEndsTakesNoAnswerAway() {
+        QFETCH(int, answersAfter);
+        QFETCH(QByteArray, answer);
+        Hyprland::answersWithin = answer.isEmpty() ? 500 : 10000;
+        // As Qt has for the end of a program. SA_RESTART makes no difference to poll().
+        struct sigaction nothing{}, before{};
+        nothing.sa_flags = SA_RESTART;
+        nothing.sa_handler = [](int) {};
+        QCOMPARE(::sigaction(SIGUSR1, &nothing, &before), 0);
+        QTemporaryDir directory;
+        std::atomic<bool> there{false}, enough{false};
+        const pthread_t asking = ::pthread_self();
+        const std::unique_ptr<QThread> compositor(QThread::create([&] {
+            QLocalServer server;
+            server.listen(directory.path() + "/.socket.sock");
+            there = true;
+            if (!server.waitForNewConnection(5000))
+                return;
+            QLocalSocket *socket = server.nextPendingConnection();
+            for (int waited = 0; waited < answersAfter && !enough; waited += 20) {
+                ::pthread_kill(asking, SIGUSR1);
+                QThread::msleep(20);
+            }
+            socket->write("here it is");
+            socket->waitForBytesWritten();
+        }));
+        compositor->start();
+        QTRY_VERIFY(there);
+        QElapsedTimer clock;
+        clock.start();
+        const QByteArray got = Hyprland(directory.path()).request("j/monitors");
+        const qint64 took = clock.elapsed();
+        enough = true;
+        compositor->wait();
+        ::sigaction(SIGUSR1, &before, nullptr);
+        QCOMPARE(got, answer);
+        QVERIFY2(took < 1500, qPrintable(QString::number(took)));
+    }
+
+    // One that hangs lets nobody in, and a signal doesn't start the waiting all over.
+    void aQueueAtTheDoorIsNotWaitedForTwice() {
+        QTemporaryDir directory;
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        qstrncpy(address.sun_path, QFile::encodeName(directory.path() + "/.socket.sock").constData(), sizeof address.sun_path);
+        const auto *place = reinterpret_cast<const sockaddr *>(&address);
+        const int door = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        QCOMPARE(::bind(door, place, sizeof address), 0);
+        QCOMPARE(::listen(door, 0), 0);
+        QList<int> queue;
+        do
+            queue << ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        while (queue.size() < 10 && ::connect(queue.last(), place, sizeof address) == 0);
+        QCOMPARE_LT(queue.size(), 10);
+
+        Hyprland::answersWithin = 2000;
+        struct sigaction nothing{}, before{};
+        nothing.sa_handler = [](int) {};
+        QCOMPARE(::sigaction(SIGUSR1, &nothing, &before), 0);
+        const pthread_t asking = ::pthread_self();
+        const std::unique_ptr<QThread> helper(QThread::create([&] {
+            QThread::msleep(1700);
+            ::pthread_kill(asking, SIGUSR1);
+        }));
+        helper->start();
+        QElapsedTimer clock;
+        clock.start();
+        const QByteArray got = Hyprland(directory.path()).request("j/monitors");
+        const qint64 took = clock.elapsed();
+        helper->wait();
+        ::sigaction(SIGUSR1, &before, nullptr);
+        for (const int one : std::as_const(queue))
+            ::close(one);
+        ::close(door);
+        QCOMPARE(got, QByteArray());
+        QVERIFY2(took > 1500 && took < 3000, qPrintable(QString::number(took)));
     }
 
     void allKeysBoundByPlaceAreKnown() {

@@ -51,6 +51,7 @@ public:
     QByteArray afterwards;
 
     FakeHyprland() {
+        Hyprland::answersWithin = 10000;
         answers["j/devices"] = R"({"mice":[{"name":"mouse"}],"keyboards":[{"name":"keyboard"}]})";
         answers["j/monitors"] = R"([{"id":0,"name":"A","width":2000,"height":1000,"x":0,"y":500,"scale":1,"transform":0,"focused":true,
             "activeWorkspace":{"name":"1"},"specialWorkspace":{"name":""}},

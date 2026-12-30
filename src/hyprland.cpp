@@ -12,6 +12,7 @@
 
 #include <algorithm>
 
+#include <cerrno>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -20,7 +21,6 @@
 
 namespace {
 
-constexpr int answerTimeout = 500;
 // How long it is asked again when it doesn't say whether the screen is locked.
 constexpr int patience = 800;
 
@@ -69,17 +69,28 @@ QByteArray Hyprland::request(const QByteArray &command) const {
     const int socket = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (socket < 0)
         return {};
-    const QDeadlineTimer deadline(answerTimeout);
+    const QDeadlineTimer deadline(answersWithin);
     // Connecting waits too when a stuck compositor has a queue at the door.
-    const timeval limit{0, answerTimeout * 1000};
-    ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof limit);
+    const auto limit = [&deadline, socket] {
+        const qint64 left = qMax(qint64(1), deadline.remainingTime()); // With 0 it would wait for good.
+        const timeval most{time_t(left / 1000), suseconds_t(left % 1000 * 1000)};
+        ::setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &most, sizeof most);
+    };
+    // A helper of Omargo that ends, such as the one that reads the screen, sends a signal,
+    // and that interrupts whatever waits here. It doesn't mean there is no answer.
+    const auto uninterrupted = [&deadline](const auto &call) {
+        auto result = call();
+        while (result < 0 && errno == EINTR && !deadline.hasExpired())
+            result = call();
+        return result;
+    };
     QByteArray answer;
-    if (::connect(socket, reinterpret_cast<sockaddr *>(&address), sizeof address) == 0
-        && ::send(socket, command.constData(), size_t(command.size()), MSG_NOSIGNAL) == command.size()) {
+    if (uninterrupted([&] { limit(); return ::connect(socket, reinterpret_cast<sockaddr *>(&address), sizeof address); }) == 0
+        && uninterrupted([&] { limit(); return ::send(socket, command.constData(), size_t(command.size()), MSG_NOSIGNAL); }) == command.size()) {
         char buffer[16384];
         pollfd waiting{socket, POLLIN, 0};
-        while (::poll(&waiting, 1, int(deadline.remainingTime())) > 0) {
-            const ssize_t count = ::read(socket, buffer, sizeof buffer);
+        while (uninterrupted([&] { return ::poll(&waiting, 1, int(deadline.remainingTime())); }) > 0) {
+            const ssize_t count = uninterrupted([&] { return ::read(socket, buffer, sizeof buffer); });
             if (count <= 0)
                 break;
             answer.append(buffer, count);
