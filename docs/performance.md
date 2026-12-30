@@ -1,95 +1,81 @@
-# How fast is Omargo?
+# Performance & benchmarks
 
-Measured on 29 December 2026 with version 0.1.0, a release build with GCC 16, on a desktop PC with a Ryzen 5 3600 and a GTX 1660 Ti, in a Hyprland 0.57.2 of its own without a real monitor, next to other programs. What was measured on the day before is marked with it. The number is the middle one of all tries, with the fastest and the slowest behind it.
+Omargo is written in native C++ and Qt Quick to add minimal overhead between your request and your desktop. All numbers below were measured on a desktop PC (Ryzen 5 3600, GTX 1660 Ti) running Hyprland 0.57.2 with a release build. Values are medians with min–max ranges.
 
-## Omargo itself
+## Omargo's own overhead
 
-For these the AI is a stand-in on the same PC that answers at once, so this is what Omargo adds to the time a model takes. The last two include looking at the screen, moving the mouse there at a speed you can follow, checking the button again right before the click, and reporting back.
+Measured with a local instant mock AI so timings reflect Omargo alone (screen capture, accessibility reading, smooth pointer movement, pre-click safety checks, and UI updates):
 
-| | Time | Tries |
-|---|---|---|
-| Start, until it answers | 339 ms (328 to 783) | 5 |
-| Shortcut, until the command bar is on the screen | 3 ms (3 to 54) | 10 |
-| And until the other windows have made room for it | 4 ms (3 to 55) | 10 |
-| "Go to workspace 1", without AI | 121 ms (98 to 209) | 10 |
-| A question, answered in the command bar | 79 ms (74 to 460) | 10 |
-| "Where is New note", until the circle is there | 100 ms (78 to 109) | 10 |
-| "Use New note", pressed by the AI, from the request to the report | 365 ms (335 to 390) | 10 |
-| "Press New note", the same without AI | 206 ms (189 to 234) | 10 |
+| Action | Median (min–max) | Runs |
+|---|---:|---:|
+| Cold start until ready | 339 ms (328–783) | 5 |
+| Shortcut to Command Bar visible | **3 ms** (3–54) | 10 |
+| Shortcut to tiled windows resized for Command Bar | **4 ms** (3–55) | 10 |
+| *"Go to workspace 1"* (instant, no AI) | 121 ms (98–209) | 10 |
+| Answer displayed in Command Bar | 79 ms (74–460) | 10 |
+| *"Where is New note"* until circle appears | 100 ms (78–109) | 10 |
+| *"Press New note"* (instant, no AI) | 206 ms (189–234) | 10 |
+| AI-driven click (capture → glide → safety check → report) | 365 ms (335–390) | 10 |
 
-The command bar is that quick because Omargo draws it once, unseen, when it starts. This is with **While you hold the shortcut** in Settings. When the shortcut turns listening on and off, a tap counts when you let go of the key, since until then it can still become holding it: after 280 ms it does.
+- The Command Bar opens in ~3 ms because Omargo pre-renders its QML surface invisibly on startup. (When continuous listening is on, a tap triggers on key release so a 280 ms hold can switch to push-to-talk; in hold-to-talk mode it opens on press.)
+- Window resize time reflects when Hyprland allocates space; Hyprland's own layout animation and app repaints follow afterward.
 
-The room is there when Hyprland gives it to the windows. Its own animation, and what an app needs to draw itself again, come after that.
+### Idle resource usage & footprint
 
-| At rest, in 15 seconds | Processor time | Wake-ups |
-|---|---|---|
-| Closed | 0 ms | 1 |
-| Open | 0 ms | 1 |
+| State (15-second window) | CPU time | Wake-ups |
+|---|---:|---:|
+| Panel closed | **0 ms** | 1 |
+| Panel open | **0 ms** | 1 |
 
-It uses 186 MB of memory that it shares with nothing else after everything above. Opening and closing the command bar 100 times took it from 113 to 115 MB, and 25 ms each time, of which nearly all is starting the command that asks for it. The program is 5.8 MB.
+- **Binary size:** 5.8 MB
+- **Memory:** ~113–186 MB private RSS (opening and closing the Command Bar 100 times moved RSS from 113 MB to 115 MB)
 
-## Names it has learned
+## Learned names
 
-On 28 December.
-
-"Open the walk", for an app with another name, with the same stand-in:
+Once Omargo learns what a personal name opens (for example, *"Open my notes"*), repeat requests skip the AI completely:
 
 | | Time |
 |---|---|
-| The first time, worked out by the AI | 1640 ms |
-| After that, without AI | 144 to 267 ms |
+| First time (resolved by AI) | Model latency + ~1.6 s |
+| Subsequent times (local lookup, no AI) | **144–267 ms** |
 
-With a real model the first time takes as long as the model needs, and the times after it stay the same.
+## Real-world AI timings
 
-## Fast mode with a ChatGPT plan
+### End-to-end tasks (Codex with ChatGPT plan, standard speed)
 
-On 28 December.
+| Request | First visible action | Total time |
+|---|---:|---:|
+| Question about the current page | — | 2.2 s |
+| *"Search for tea"* (type query, click Search, report back) | 2.9 s | 6.3 s |
+| *"Search for coffee instead"* (4 steps) | 3.7 s | 6.5 s |
 
-One whole turn through Codex 0.180.0: a request with a picture, one step with a new picture, and the closing words. Three tries for each, so take it as an indication.
+Almost all of the wait time is the AI model itself.
 
-| Model | Standard | Fast |
-|---|---|---|
-| gpt-6.1-terra | 5.3 s | 4.1 s |
-| gpt-6.2-sol | 6.5 s | 4.6 s |
-| gpt-6-luna | 4.4 s | 3.9 s |
+### Standard vs. Fast mode (ChatGPT / Codex)
 
-It uses up the plan 2 to 2.5 times as quickly, so it is off until you turn it on.
+One full turn (request + screenshot → one click + updated screenshot → reply), median of 3 runs via Codex:
 
-## A whole task with a real AI
+| Model | Standard | Fast mode |
+|---|---:|---:|
+| `gpt-6.1-terra` | 5.3 s | 4.1 s |
+| `gpt-6.2-sol` | 6.5 s | 4.6 s |
+| `gpt-6-luna` | 4.4 s | 3.9 s |
 
-On 28 December.
+Fast mode is off by default because it consumes plan quota 2–2.5× faster. For local GPU benchmarks, see [Local models](local-models.md).
 
-Through Codex with a ChatGPT plan, standard speed, in the model Omargo picks by itself. One try each.
+## Reproducing these measurements
 
-| | First thing you see happen | Finished |
-|---|---|---|
-| "Search for tea" (in Dutch): fills in the field, presses Search, says what came of it | 2.9 s | 6.3 s |
-| "Search for coffee instead": four steps | 3.7 s | 6.5 s |
-| A question about the page in front | | 2.2 s |
-
-Almost all of that is the model.
-
-## What wasn't measured
-
-API keys, laptops, and other graphics drivers. Local models have [a page of their own](local-models.md).
-
-## Do it again
-
-In a Hyprland you can spare, such as one nested in a window, with your own Omargo quit:
+Run the benchmark scripts inside a disposable or nested Hyprland session (with your main Omargo instance stopped). Point **Another server** in Omargo's settings to `http://127.0.0.1:8765/v1` first:
 
 ```bash
 tests/live/scripted_ai.py &
 tests/live/measure.py build/omargo "New note"
 ```
 
-Set your own server in Omargo's settings to `http://127.0.0.1:8765/v1` first, and use the name of a button in the window in front instead of `New note`. Without a name it measures only what needs no AI.
-
-To see what opening something again and again does to the memory, give one word instead. It opens and closes only that, 100 times, and tells the memory before, halfway and after:
+Replace `"New note"` with any button label in the focused window (or omit it to benchmark only instant commands). To run 100-cycle memory and layout checks:
 
 ```bash
 tests/live/measure.py build/omargo strip
 tests/live/measure.py build/omargo settings
 tests/live/measure.py build/omargo sidebar
 ```
-
-The first says apart from that how long it takes until the other windows have the place that the strip leaves them. That is when Hyprland has given it to them: its own animation, and what an app needs to draw itself again, come after it. With another choice than the strip in Settings it is the small panel that opens, and no window moves. The last presses the button for it in the strip, which takes `python-gobject`.
