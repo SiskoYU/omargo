@@ -1,11 +1,12 @@
 import QtQuick
 import QtQuick.Shapes
 
-// Omargo's own mark, the one of omargo.svg, in one colour of the theme.
+// Omargo's own mark, live-themed: a concentric orbital O with a three-bar voice pulse.
 Item {
     id: mark
 
-    property color color: Look.accentText
+    property color color: Look.text
+    property color accent: Look.accentText
     property real size: 28
 
     implicitWidth: size
@@ -13,25 +14,23 @@ Item {
 
     Shape {
         preferredRendererType: Shape.CurveRenderer
-        // The drawing without the empty space around it.
-        x: -9 * mark.size / 48
-        y: -9 * mark.size / 48
 
         ShapePath {
-            scale: Qt.size(mark.size / 48, mark.size / 48)
+            scale: Qt.size(mark.size / 32, mark.size / 32)
             strokeColor: mark.color
-            strokeWidth: 5 * mark.size / 48
+            strokeWidth: 2.2 * mark.size / 32
             fillColor: "transparent"
-            capStyle: ShapePath.RoundCap
-            PathSvg { path: "M48.9 31.2 A18 18 0 1 0 28.4 49.6" }
+            capStyle: ShapePath.FlatCap
+            joinStyle: ShapePath.MiterJoin
+            PathSvg { path: "M16 24.2 L16 29 A13 13 0 1 1 25.35 25.03 M24.02 14.30 A8.2 8.2 0 1 1 19.85 8.76 M3 16 H7.8" }
         }
         ShapePath {
-            scale: Qt.size(mark.size / 48, mark.size / 48)
-            strokeColor: mark.color
-            strokeWidth: 3 * mark.size / 48
-            fillColor: mark.color
-            joinStyle: ShapePath.RoundJoin
-            PathSvg { path: "M29.5 28.2 L54 37.6 L43.4 42.4 L38.6 53 Z" }
+            scale: Qt.size(mark.size / 32, mark.size / 32)
+            strokeColor: mark.accent
+            strokeWidth: 1.8 * mark.size / 32
+            fillColor: "transparent"
+            capStyle: ShapePath.RoundCap
+            PathSvg { path: "M12.8 14.6 V17.4 M16 12.4 V19.6 M19.2 14.6 V17.4" }
         }
     }
 }

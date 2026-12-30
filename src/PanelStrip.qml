@@ -423,11 +423,8 @@ Item {
             spacing: 10
             Layout.fillWidth: false
             Layout.minimumWidth: implicitWidth
-            Image {
-                source: "qrc:/omargo.svg"
-                sourceSize: Qt.size(2 * strip.markSize, 2 * strip.markSize)
-                Layout.preferredWidth: strip.markSize
-                Layout.preferredHeight: strip.markSize
+            Mark {
+                size: strip.markSize
                 Accessible.ignored: true
             }
             ColumnLayout {

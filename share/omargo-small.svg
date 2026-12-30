@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <title>Omargo</title>
+  <desc>The logo for sizes where two rings run into each other: one open ring with the voice pulse in it, drawn on the pixels of a 16 by 16 icon.</desc>
+  <defs>
+    <linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="1.5" y1="1" x2="14.5" y2="14">
+      <stop stop-color="#7aa2f7"/>
+      <stop offset="1" stop-color="#7dcfff"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(0 1)" fill="none" stroke="#0e0f17" stroke-width="2">
+    <path d="M8 14A6.5 6.5 0 1 1 12.68 12.02"/>
+    <path d="M5 6V9 M8 4V11 M11 6V9" stroke-linecap="round"/>
+  </g>
+  <path d="M8 14A6.5 6.5 0 1 1 12.68 12.02" fill="none" stroke="url(#ring)" stroke-width="2"/>
+  <path d="M5 6V9 M8 4V11 M11 6V9" fill="none" stroke="#bb9af7" stroke-width="2" stroke-linecap="round"/>
+</svg>

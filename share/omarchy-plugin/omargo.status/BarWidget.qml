@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -7,11 +8,11 @@ import qs.Ui
 
 // Omargo in the bar. It stays connected to the Omargo that runs, which sends a
 // line for every change, so nothing here has to ask how things are.
-//   a pointer          it doesn't listen
+//   bars in a ring     it doesn't listen: Omargo's own logo
 //   five bars          it listens; they move along with a voice, unless it only
 //                      reacts to its name
 //   bars in a wave     it is thinking or talking
-//   a filled pointer   it is at work with the mouse and the keyboard
+//   the ring in color  it is at work with the keyboard and the mouse
 // With a dot under it at the side, it listens while it shows something else than bars.
 // Click: listen or not. Right-click: type something. Middle-click: stop.
 BarWidget {
@@ -47,8 +48,10 @@ BarWidget {
   readonly property bool wantsYou: mood === "confirming" || mood === "problem" || mood === "paused"
   readonly property bool deaf: listening && obstacle !== ""
   readonly property bool aloof: listening && nameFirst && !deaf
-  // Which of the four is drawn, and what it is about.
+  // Which of these is drawn, and what it is about. The ring keeps the logo from
+  // looking like the bars of a microphone that is open.
   readonly property bool bars: running && !wantsYou && mood !== "acting" && (listening || talking || mood === "thinking" || mood === "listening")
+  readonly property bool ring: !bars && !wantsYou
   readonly property string about: !running ? "absent"
     : mood === "paused" ? (listening ? "pausedHearing" : "paused")
     : mood === "confirming" || mood === "problem" ? mood
@@ -131,13 +134,12 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    // The pointer from Omargo's own icon; the bars are drawn below.
-    text: root.bars ? " " : root.mood === "acting" ? "\u{F01C0}" : root.wantsYou ? (root.mood === "paused" ? "\u{F03E4}" : root.mood === "problem" ? "\u{F0028}" : "\u{F02D7}") : "\u{F01BF}"
+    // The ring and the bars are drawn below.
+    text: !root.wantsYou ? " " : root.mood === "paused" ? "\u{F03E4}" : root.mood === "problem" ? "\u{F0028}" : "\u{F02D7}"
     slotSize: Style.bar.statusSlot
     keepSpace: true
-    active: root.wantsYou || root.mood === "acting"
-    activeColor: root.mood === "acting" || root.mood === "paused" ? Commons.Color.accent : (root.bar ? root.bar.urgent : Commons.Color.urgent)
-    dimmed: !root.running
+    active: root.wantsYou
+    activeColor: root.mood === "paused" ? Commons.Color.accent : (root.bar ? root.bar.urgent : Commons.Color.urgent)
     tooltipText: strings.t(root.about) + "\n" + strings.t(root.buttons) + (root.debugging ? "\n" + strings.t("debugging") : "")
     onPressed: function(which) {
       if (which === Qt.RightButton) root.tell("toggle")
@@ -147,6 +149,7 @@ BarWidget {
   }
 
   Rectangle {
+    z: 1
     visible: root.debugging
     anchors.right: parent.right
     anchors.top: parent.verticalCenter
@@ -160,6 +163,7 @@ BarWidget {
 
   // The microphone is open, which has to be seen also while there are no bars to tell it.
   Rectangle {
+    z: 1
     visible: root.running && root.listening && !root.bars
     anchors.right: parent.right
     anchors.bottom: parent.verticalCenter
@@ -172,13 +176,62 @@ BarWidget {
     color: Commons.Color.accent
   }
 
-  // Working with the mouse, the pointer breathes.
-  SequentialAnimation {
-    running: root.mood === "acting" && Style.duration(1) > 0
-    loops: Animation.Infinite
-    onStopped: button.opacity = Qt.binding(() => root.running ? 1 : 0.45)
-    NumberAnimation { target: button; property: "opacity"; to: 0.45; duration: 600; easing.type: Easing.InOutSine }
-    NumberAnimation { target: button; property: "opacity"; to: 1; duration: 600; easing.type: Easing.InOutSine }
+  // Omargo's logo, as simple as it is in share/omargo-small.svg.
+  Item {
+    id: logo
+    anchors.centerIn: parent
+    // As wide as the five bars are together, so nothing jumps.
+    width: wave.width
+    height: width
+    visible: root.ring
+    opacity: root.running ? breath : 0.45
+    scale: button.pressScale
+
+    readonly property color ink: root.mood === "acting" ? Commons.Color.accent : root.bar ? root.bar.barForeground : Commons.Color.foreground
+    readonly property real line: Math.max(1.5, width / 9)
+
+    // At work, it breathes.
+    property real breath: 1
+    SequentialAnimation {
+      running: root.mood === "acting" && Style.duration(1) > 0
+      loops: Animation.Infinite
+      onStopped: logo.breath = 1
+      NumberAnimation { target: logo; property: "breath"; to: 0.45; duration: 600; easing.type: Easing.InOutSine }
+      NumberAnimation { target: logo; property: "breath"; to: 1; duration: 600; easing.type: Easing.InOutSine }
+    }
+
+    Shape {
+      anchors.fill: parent
+      preferredRendererType: Shape.CurveRenderer
+      ShapePath {
+        strokeColor: logo.ink
+        strokeWidth: logo.line
+        fillColor: "transparent"
+        capStyle: ShapePath.FlatCap
+        PathAngleArc {
+          centerX: logo.width / 2; centerY: centerX
+          radiusX: (logo.width - logo.line) / 2; radiusY: radiusX
+          // Further open for the dot of the microphone, which has the same color.
+          startAngle: 90; sweepAngle: root.listening ? 270 : 314
+        }
+      }
+    }
+    Row {
+      anchors.centerIn: parent
+      height: parent.height
+      spacing: wave.spacing
+      Repeater {
+        model: [0.25, 0.5, 0.25]
+        Rectangle {
+          required property real modelData
+          anchors.verticalCenter: parent.verticalCenter
+          width: Math.max(2, Math.round(Style.bar.iconSize / 7))
+          height: Math.max(width, Math.round(logo.height * modelData / 2) * 2)
+          radius: width / 2
+          color: logo.ink
+        }
+      }
+    }
   }
 
   Row {
