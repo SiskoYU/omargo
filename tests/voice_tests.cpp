@@ -254,6 +254,47 @@ private slots:
         QVERIFY2(read(studio.path("transcriber.arguments")).startsWith(told.toUtf8()), read(studio.path("transcriber.arguments")).constData());
     }
 
+    // The same sound, in another language, by itself and with the words that are awaited.
+    void hearsTheSameOnceMore() {
+        Studio studio;
+        studio.script("echo \"$@\" >> all.arguments\ncat \"${@: -1}\" > given.wav\ncase \"$*\" in *prompt*) echo Discard. ;; *) echo Disco. ;; esac\n");
+        auto voice = std::make_unique<Voice>(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(voice.get(), &Voice::heard);
+        auto asker = std::make_unique<QObject>();
+        QStringList came;
+        const auto then = [&](const QString &plain, const QString &guess) { came << plain + '/' + guess; };
+        const QByteArray sound = "RIFF and what was said";
+        voice->hearAgain(sound, "en", {"Discard", "Save"}, asker.get(), then);
+        QTRY_COMPARE(came, QStringList{"Disco./Discard."});
+        const QByteArray all = read(studio.path("all.arguments"));
+        QVERIFY(all.contains("--quiet --source local --language en transcribe /proc/self/fd/") && all.contains("--quiet --source local --language en --initial-prompt Discard, Save. transcribe /proc/self/fd/"));
+        QCOMPARE(read(studio.path("given.wav")), sound);
+        voice->hearAgain(sound, {}, {"Discard"}, asker.get(), then);
+        QTRY_COMPARE(came.size(), 2);
+        QVERIFY(read(studio.path("all.arguments")).contains("\n--quiet --source local transcribe"));
+        // What was written before it broke off can be anything, and films end in thanks.
+        studio.script("case \"$*\" in *prompt*) echo Discard.; exit 1 ;; *) echo Thank you. ;; esac\n");
+        voice->hearAgain(sound, "en", {"Discard"}, asker.get(), then);
+        QTRY_COMPARE(came.size(), 3);
+        QCOMPARE(came.last(), QString("/"));
+        // Nobody to tell any more, and without Voxtype there is nothing to tell.
+        voice->hearAgain(sound, "en", {"Discard"}, asker.get(), then);
+        asker = std::make_unique<QObject>();
+        QTRY_VERIFY(voice->findChildren<QProcess *>().isEmpty());
+        QFile::remove(studio.transcriber);
+        voice->hearAgain(sound, "en", {"Discard"}, asker.get(), then);
+        QTRY_COMPARE(came.size(), 4);
+        QCOMPARE(came.last(), QString("/"));
+        // It ends with the voice itself.
+        studio.script("exec sleep 30\n");
+        voice->hearAgain(sound, "en", {"Discard"}, asker.get(), then);
+        voice.reset();
+        QCOMPARE(came.size(), 4);
+        QCOMPARE(heard.size(), 0);
+        QVERIFY(QDir(studio.path("runtime")).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot));
+        QVERIFY(Voice::isShort(QByteArray(44 + 2 * 2 * rate, 0)) && !Voice::isShort(QByteArray(44 + 3 * 2 * rate, 0)));
+    }
+
     // "Switch to Sol" was written down as "which is cool".
     void tellsVoxtypeTheNames() {
         Studio studio;

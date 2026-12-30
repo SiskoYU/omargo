@@ -6162,13 +6162,21 @@ private slots:
         QCOMPARE(desk.assistant.state(), QString("confirming"));
         QTest::qWait(3700);
         if (word.isEmpty()) {
-            for (const char *other : {"The window", "Shall we have lunch in a minute", "Okay."}) {
+            for (const char *other : {"Shall we have lunch in a minute", "Okay."}) {
                 desk.says(other);
                 QCOMPARE(desk.assistant.state(), QString("confirming"));
                 QCOMPARE(desk.assistant.confirmation().value("note").toString(), note);
             }
             // Whatever they say to somebody else, the time goes on.
             QVERIFY(desk.assistant.confirmation().value("seconds").toInt() < 44);
+            // As short as an answer it may have been one, so they see what arrived. Three
+            // times, and then it is talk after all.
+            for (int time = 1; time <= 4; ++time) {
+                desk.says("The window");
+                QCOMPARE(desk.assistant.state(), QString("confirming"));
+                QCOMPARE(desk.assistant.confirmation().value("note").toString(), "I heard “The window”. " + note);
+                QCOMPARE(desk.assistant.confirmation().value("missed").toInt(), std::min(time, 3));
+            }
             // Neither a yes nor a no, and it may be meant for this. Then they get all the
             // time again, and see that it didn't count.
             for (const char *other : {"Yes, but that is the wrong one", "Omargo, close the other one", "Ja, stuur maar", "Ja maar"}) {
@@ -6958,6 +6966,105 @@ private slots:
         QCOMPARE(desk.ai.answers[0].text.contains("something else instead"), comes == "save");
         QCOMPARE(!desk.ai.steered.isEmpty() && desk.ai.steered.last().contains("ave it"), comes == "no, and this" || said.last() == "Save it.");
         QVERIFY(desk.assistant.busy());
+    }
+    // In the language of the talk a small speech model makes another word of "Discard".
+    void theButtonIsHeardInItsOwnLanguage_data() {
+        QTest::addColumn<QByteArrayList>("heard");
+        QTest::addColumn<QByteArrayList>("then");
+        QTest::addColumn<QString>("comes");
+        QTest::addColumn<QString>("note");
+        const QByteArrayList like{"Disco.", "Discuss.", "Discard."};
+        const QString asks = "Did you say “Discard”? Say yes or no, or click.";
+        QTest::newRow("in English it is") << QByteArrayList{"Ja, dit is gauw.", "Discard.", "Discard."} << QByteArrayList() << "gone" << "";
+        QTest::newRow("it only sounds like it") << like << QByteArrayList() << "asks" << asks;
+        QTest::newRow("and then yes") << like << QByteArrayList{"Yes.", "Yes.", "Yes."} << "gone" << asks;
+        QTest::newRow("and then the same again") << like << like << "gone" << asks;
+        QTest::newRow("and then no") << like << QByteArrayList{"No.", "No.", "No."} << "no" << asks;
+        QTest::newRow("keeping it is never asked twice") << QByteArrayList{"Stay.", "Stay.", "Save."} << QByteArrayList() << "save" << "";
+        QTest::newRow("cancel") << QByteArrayList{"Kan sel.", "Cancel.", "Cancel."} << QByteArrayList() << "no" << "";
+        // A yes is one in the language that they talk, or it isn't.
+        QTest::newRow("a yes out of nothing") << QByteArrayList{"Jas.", "Yes.", "Yes."} << QByteArrayList() << "asks" << "I heard “Jas”. Say “Discard” or “Save”, or click.";
+        QTest::newRow("nothing like it") << QByteArrayList{"Disco.", "Discuss.", "Descartes."} << QByteArrayList() << "asks" << "I heard “Disco”. Say “Discard” or “Save”, or click.";
+        QTest::newRow("a yes with more behind it") << QByteArrayList{"Ja, die is gehoor.", "He is gone.", "Peace, guys."} << QByteArrayList() << "asks"
+                                                   << "I heard “Ja, die is gehoor”. Say “Discard” or “Save”, or click.";
+        QTest::newRow("hm") << QByteArrayList{"Hmm.", "Hmm.", "Hmm."} << QByteArrayList() << "nothing" << "";
+        QTest::newRow("talk") << QByteArrayList{"Shall we have lunch in a minute?", "Shall we have lunch in a minute?", ""} << QByteArrayList() << "nothing" << "";
+        QTest::newRow("it can't be done") << QByteArrayList{"Disco.", "", ""} << QByteArrayList() << "asks" << "I heard “Disco”. Say “Discard” or “Save”, or click.";
+    }
+    void theButtonIsHeardInItsOwnLanguage() {
+        QFETCH(QByteArrayList, heard);
+        QFETCH(QByteArrayList, then);
+        QFETCH(QString, comes);
+        QFETCH(QString, note);
+        Desk desk(45, false, 300000, 20000, 100);
+        desk.listens();
+        for (const char *name : {"Discard", "Cancel", "Save"}) {
+            Element button = Desk::button(name);
+            button.id = desk.eyes.elements.size() + 1;
+            button.box.translate(100 * (button.id - 1), 0);
+            desk.eyes.elements << button;
+        }
+        desk.says("tidy this up for me");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(R"([{"do":"click","element":1}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QTest::qWait(500);
+        const auto says = [&](const QByteArrayList &words) {
+            program(desk.directory, "transcribe", "sleep 0.05\ncase \"$*\" in *'--language en --initial-prompt Discard, Save, Cancel. '*) echo '" + words[2] + "' ;; *'--language en '*) echo '" + words[1]
+                                                      + "' ;; *) echo '" + words[0] + "' ;; esac\n");
+            // Longer ago than the question, or than what it said of the time before.
+            desk.microphone.play(FakeMicrophone::hiss(0.2) + FakeMicrophone::voice(1) + FakeMicrophone::hiss(0.32));
+            QTRY_VERIFY(desk.voice.findChildren<QProcess *>().isEmpty());
+            desk.microphone.play(FakeMicrophone::hiss(1.6));
+        };
+        QTest::qWait(3200);
+        says(heard);
+        if (!then.isEmpty()) {
+            QTRY_COMPARE(desk.assistant.confirmation().value("note").toString(), note);
+            QVERIFY(!desk.pressed());
+            QTest::qWait(3700);
+            says(then);
+        }
+        if (comes == "gone") {
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+            QVERIFY(desk.ai.answers[0].ok && desk.pressed());
+            return;
+        }
+        if (comes == "asks") {
+            QTRY_COMPARE(desk.assistant.confirmation().value("note").toString(), note);
+            QCOMPARE(desk.assistant.confirmation().value("missed").toInt(), 1);
+        } else if (comes == "nothing") {
+            QTRY_VERIFY(desk.voice.findChildren<QProcess *>().isEmpty());
+            QTest::qWait(300);
+            QCOMPARE(desk.assistant.confirmation().value("missed").toInt(), 0);
+        } else {
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+            QVERIFY(!desk.ai.answers[0].ok);
+            QCOMPARE(desk.ai.answers[0].text.contains("something else instead"), comes == "save");
+        }
+        QCOMPARE(desk.assistant.state() == "confirming", comes == "asks" || comes == "nothing");
+        QVERIFY(!desk.pressed());
+    }
+    // With the question gone, what was heard for it is for nobody.
+    void aLateSecondHearingAnswersNothing() {
+        Desk desk;
+        desk.listens();
+        desk.eyes.elements = {Desk::button("Discard")};
+        desk.says("tidy this up for me");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        desk.ai.act(R"([{"do":"click","element":1}])");
+        QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
+        QTest::qWait(3700);
+        program(desk.directory, "transcribe", "case \"$*\" in *'--language en'*) sleep 1; echo Discard. ;; *) echo Disco. ;; esac\n");
+        desk.microphone.play(FakeMicrophone::hiss(0.2) + FakeMicrophone::voice(1) + FakeMicrophone::hiss(0.32));
+        QTRY_VERIFY(desk.voice.findChildren<QProcess *>().isEmpty());
+        desk.microphone.play(FakeMicrophone::hiss(1.6));
+        QTRY_COMPARE(desk.voice.findChildren<QProcess *>().size(), 2);
+        desk.assistant.confirm(false);
+        QTRY_VERIFY(desk.voice.findChildren<QProcess *>().isEmpty());
+        QTest::qWait(100);
+        QCOMPARE(desk.ai.answers.size(), 1);
+        QVERIFY(!desk.pressed() && desk.ai.steered.isEmpty());
     }
     // Whoever answers by ear hears that it is asked again, without the words that would
     // be the answer: those would be taken for its own voice. A yes that began before that

@@ -5,6 +5,7 @@
 #include <QList>
 #include <QLocale>
 #include <QMap>
+#include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
@@ -168,6 +169,15 @@ struct Voice::Private {
     Clip *cut();
     void close(bool andListening = false);
     int atWork() const; // How many transcribers.
+    // One that is ready to begin, with what it has to write down.
+    struct Work {
+        QProcess *process = nullptr;
+        QFile sound;
+        void start(const QString &program, const QStringList &arguments) {
+            process->start(program, arguments + QStringList{"transcribe", QString("/proc/self/fd/%1").arg(sound.handle())});
+        }
+    };
+    std::unique_ptr<Work> workOn(const QByteArray &sound, bool withoutCard = false);
     void transcribe(Clip *clip);
     void transcribed(Clip *clip);
     void deliver();
@@ -613,35 +623,14 @@ void Voice::Private::transcribe(Clip *clip) {
         deliver();
         return;
     }
-    // A file without a name, in memory: nobody can come across it, and it is
-    // gone as soon as voxtype has read it, whatever happens to either of us.
-    const QByteArray folder = qgetenv("XDG_RUNTIME_DIR"), contents = wav(clip->samples);
-    const int descriptor = folder.isEmpty() ? -1 : ::open(folder.constData(), O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
-    QFile file;
-    if (descriptor < 0 || !file.open(descriptor, QIODevice::WriteOnly | QIODevice::Unbuffered, QFile::AutoCloseHandle)
-        || file.write(contents) != contents.size()) {
+    const std::unique_ptr<Work> work = workOn(wav(clip->samples), clip->withoutCard);
+    if (!work) {
         clip->trouble = tr("There was no room in memory for the recording. Close something and try again.");
         clip->done = true;
         deliver();
         return;
     }
-
-    QProcess *process = clip->process = new QProcess(q);
-    process->setChildProcessModifier([parent = getpid(), descriptor] {
-        // Nothing goes on when Omargo crashes. The parent is looked at as well,
-        // for when it was gone before this was asked for.
-        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
-        if (::getppid() != parent)
-            ::_exit(1);
-        ::fcntl(descriptor, F_SETFD, 0);
-    });
-    if (clip->withoutCard) {
-        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-        for (const char *cards : {"VK_DRIVER_FILES", "VK_ICD_FILENAMES"})
-            environment.insert(cards, "/dev/null");
-        environment.insert("CUDA_VISIBLE_DEVICES", "");
-        process->setProcessEnvironment(environment);
-    }
+    QProcess *process = clip->process = work->process;
     connect(process, &QProcess::finished, q, [this, clip] { transcribed(clip); });
     connect(process, &QProcess::errorOccurred, q, [this, clip](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
@@ -667,7 +656,78 @@ void Voice::Private::transcribe(Clip *clip) {
         before << known.join(", ") + '.';
     if (!before.isEmpty())
         arguments << "--initial-prompt" << before.join(' ');
-    process->start(transcriberProgram, arguments << "transcribe" << QString("/proc/self/fd/%1").arg(descriptor));
+    work->start(transcriberProgram, arguments);
+}
+
+std::unique_ptr<Voice::Private::Work> Voice::Private::workOn(const QByteArray &sound, bool withoutCard) {
+    // A file without a name, in memory: nobody can come across it, and it is
+    // gone as soon as voxtype has read it, whatever happens to either of us.
+    const QByteArray folder = qgetenv("XDG_RUNTIME_DIR");
+    const int descriptor = folder.isEmpty() ? -1 : ::open(folder.constData(), O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+    auto work = std::make_unique<Work>();
+    if (descriptor < 0 || !work->sound.open(descriptor, QIODevice::WriteOnly | QIODevice::Unbuffered, QFile::AutoCloseHandle)
+        || work->sound.write(sound) != sound.size())
+        return nullptr;
+    QProcess *process = work->process = new QProcess(q);
+    process->setChildProcessModifier([parent = getpid(), descriptor] {
+        // Nothing goes on when Omargo crashes. The parent is looked at as well,
+        // for when it was gone before this was asked for.
+        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (::getppid() != parent)
+            ::_exit(1);
+        ::fcntl(descriptor, F_SETFD, 0);
+    });
+    if (withoutCard) {
+        QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+        for (const char *cards : {"VK_DRIVER_FILES", "VK_ICD_FILENAMES"})
+            environment.insert(cards, "/dev/null");
+        environment.insert("CUDA_VISIBLE_DEVICES", "");
+        process->setProcessEnvironment(environment);
+    }
+    return work;
+}
+
+bool Voice::isShort(const QByteArray &sound) { return sound.size() - wav({}).size() < fewWords * qsizetype(sizeof(qint16)); }
+
+void Voice::hearAgain(const QByteArray &sound, const QString &language, const QStringList &words, QObject *asker,
+                      const std::function<void(const QString &plain, const QString &guess)> &then) {
+    struct Both {
+        QString plain, guess;
+        int left = 2;
+    };
+    const auto both = std::make_shared<Both>();
+    const auto ended = [both, then, asker = QPointer<QObject>(asker)] {
+        if (--both->left == 0 && asker)
+            then(both->plain, both->guess);
+    };
+    for (const bool guesses : {false, true}) {
+        const std::unique_ptr<Private::Work> work = d->canWrite() ? d->workOn(sound) : nullptr;
+        if (!work) {
+            QTimer::singleShot(0, this, ended);
+            continue;
+        }
+        QProcess *process = work->process;
+        connect(process, &QProcess::finished, this, [both, ended, guesses, process](int code, QProcess::ExitStatus status) {
+            const QString text = code == 0 && status == QProcess::NormalExit ? spoken(process->readAllStandardOutput()) : QString();
+            (guesses ? both->guess : both->plain) = isMadeUp(text) ? QString() : text;
+            process->deleteLater();
+            ended();
+        });
+        connect(process, &QProcess::errorOccurred, this, [ended, process](QProcess::ProcessError error) {
+            if (error != QProcess::FailedToStart)
+                return;
+            process->deleteLater();
+            ended();
+        });
+        // Somebody waits for an answer to what they said.
+        QTimer::singleShot(10000, process, &QProcess::kill);
+        QStringList arguments{"--quiet", "--source", "local"};
+        if (!language.isEmpty())
+            arguments << "--language" << language;
+        if (guesses)
+            arguments << "--initial-prompt" << words.join(", ") + '.';
+        work->start(d->transcriberProgram, arguments);
+    }
 }
 
 void Voice::Private::transcribed(Clip *clip) {

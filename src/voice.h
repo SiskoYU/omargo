@@ -63,6 +63,15 @@ public:
     // models write those down as ordinary words. A few, for with many of them it
     // makes words out of noise.
     void setNames(const std::function<QStringList()> &names);
+    // Has something short written down once more, for when a few words are awaited and it
+    // was none of them: in this language, or without one as Voxtype would, by itself and
+    // with those words in mind. The second makes them out more often, and also out of what
+    // only resembles them, so that is no more than a guess. Both are empty when it can't be
+    // done. Nothing comes of it once the asker is gone.
+    void hearAgain(const QByteArray &sound, const QString &language, const QStringList &words, QObject *asker,
+                   const std::function<void(const QString &plain, const QString &guess)> &then);
+    // A few words, too short to tell what language they are in.
+    static bool isShort(const QByteArray &sound);
     // To choose from: {id, name, note}, the note being what its speakers call it.
     Q_INVOKABLE static QVariantList languages();
     // The AI takes the sound, so it also goes without Voxtype.

@@ -1463,7 +1463,7 @@ struct Assistant::Private : QObject {
     // A question is open. A yes only counts when it can be nobody but the user:
     // a page that wants something deleted could also say "yes" aloud. Paying, giving
     // somebody access and what is about passwords take a click or a key.
-    bool answered(const Voice::Said &what, Instant::Word word, bool held) {
+    bool answered(const Voice::Said &what, Instant::Word word, bool held, bool heardTwice = false) {
         const bool inTime = what.began >= askedAt + readsIn;
         const Instant::Saving unsaved = throwsAway ? Instant::saving(what.text) : Instant::Saving::Unsaid;
         // To "Really?" that is a yes.
@@ -1527,18 +1527,81 @@ struct Assistant::Private : QObject {
             // Something else to do instead: "no, the other one", or "wait" and then
             // what it should be.
             return false;
+        } else if (!heardTwice && (held || what.alone) && inTime && listensAgain(what, held)) {
+            // That tells whether it was an answer after all.
         } else if (held || Instant::isAddressed(what.text) || (what.alone && Instant::beginsWithYes(what.text))) {
             // Neither of the two, so nothing is decided. Whatever else can be heard
             // is no answer.
-            didntCount(!asked.canBeSaid() ? takesAHand() : asksWhich() ? whichOne() : tr("I need a yes or a no first. For something else, say no and what it should be."),
+            didntCount(!asked.canBeSaid() ? takesAHand() : asksWhich() ? whatIHeard(what.text) + whichOne() : tr("I need a yes or a no first. For something else, say no and what it should be."),
                        asked.canBeSaid() ? QStringLiteral("it wasn't a yes or a no") : QStringLiteral("it wasn't a yes or a no, and this question takes a click or a key"));
         } else {
             // A few words with nothing else playing, that is. An "okay" or a "hmm" tells nothing.
-            if (what.alone && word == Instant::Word::None && what.text.simplified().count(' ') >= 2)
+            const qsizetype spaces = what.text.simplified().count(' ');
+            if (what.alone && word == Instant::Word::None && spaces >= 2)
                 chatter = what.began;
-            noteNoAnswer(QStringLiteral("it wasn't a yes or a no, and may have been for somebody else"));
+            // As short as an answer it may well have been one, and then they wait for
+            // something to happen. Not for ever: people do talk to each other.
+            static const QRegularExpression nothing("^\\W*(h+m+|m+|a+h+|o+h+|e+h+|u+h+m*|o\\W?k(ay|[eé])?|ok[eé])\\W*$", QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+            const QString why = QStringLiteral("it wasn't a yes or a no, and may have been for somebody else");
+            if (what.alone && inTime && word == Instant::Word::None && spaces < 4 && !nothing.match(what.text).hasMatch() && q->m_confirmation.value("missed").toInt() < 3)
+                didntCount(whatIHeard(what.text) + howToAnswer(asked), why);
+            else
+                noteNoAnswer(why);
         }
         return true;
+    }
+    // Whoever talks Dutch to it says "Discard" when a button is called that, and a small
+    // speech model that goes by the language of the talk makes "dit is gauw" of it. So that
+    // is written down once more, in the language of the button. Returns whether it will be.
+    bool listensAgain(const Voice::Said &what, bool held) {
+        if (!asksWhich() || !asked.canBeSaid() || what.sound.isEmpty() || !Voice::isShort(what.sound))
+            return false;
+        static const QRegularExpression english("\\b(discard|save|saving)\\b", QRegularExpression::CaseInsensitiveOption);
+        QStringList words{askedLeave, saveThere(), tr("Cancel")};
+        words.removeDuplicates();
+        parts.voice->hearAgain(what.sound, askedLeave.contains(english) ? QStringLiteral("en") : QString(), words, this,
+                               [this, what, held, question = askedAt](const QString &plain, const QString &guess) {
+                                   if (running && base == "confirming" && askedAt == question && !parts.hyprland->locked())
+                                       heardAgain(what, held, plain, guess);
+                               });
+        return true;
+    }
+    void heardAgain(Voice::Said what, bool held, const QString &plain, const QString &guess) {
+        // Only what a button says. A yes or a no is heard the first time, in the language
+        // that they talk.
+        const auto leaves = [this](const QString &text) {
+            return Instant::saving(text) == Instant::Saving::Leave || (Instant::word(text) == Instant::Word::None && Instant::agrees(text, {}, {askedLeave}));
+        };
+        const auto keeps = [](const QString &text) { return Instant::saving(text) == Instant::Saving::Save || Instant::isCancel(text); };
+        if (leaves(plain) || keeps(plain)) {
+            what.text = plain;
+        } else if (keeps(guess)) {
+            // Nothing is lost by that.
+            what.text = guess;
+        } else if (leaves(guess)) {
+            // "Deze kaart" sounds like it too, so with only that nothing is thrown away. Once
+            // they could read what it made of it, the same again is a yes.
+            if (saidYesAt > 0 && what.began >= saidYesAt + readsIn) {
+                q->confirm(true);
+                return;
+            }
+            chatter = 0;
+            didntCount(tr("Did you say “%1”? Say yes or no, or click.").arg(askedLeave), QStringLiteral("it only sounded like the button, so that is asked"));
+            if (saidYesAt == 0)
+                sayAloud(tr("Really? What isn't saved is gone then."));
+            saidYesAt = Voice::now();
+            return;
+        }
+        if (declines(what.text))
+            return;
+        if (!answered(what, Instant::word(what.text), held, true))
+            take({what.text, what.staysHere ? QByteArray() : what.sound, true, !held, what.alone});
+    }
+    // A few words, for them to see that it was another word that arrived.
+    static QString whatIHeard(const QString &text) {
+        static const QRegularExpression end("[\\s.!…]+$");
+        const QString said = text.simplified().remove(end);
+        return said.isEmpty() || said.count(' ') >= 4 ? QString() : tr("I heard “%1”.").arg(Labels::shown(said, 40)) + ' ';
     }
     static QString takesAHand() { return tr("I heard you, but this one takes a click or a key."); }
     // Not the words themselves: those may have been for anybody.
