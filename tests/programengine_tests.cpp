@@ -12,6 +12,7 @@
 
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace {
@@ -744,15 +745,26 @@ private slots:
         leave("same number", QByteArray::number(getpid()) + " 1" + here.mid(here.lastIndexOf(' ')));
         leave("nobody", "");
         leave("program gone", "99999999", "99999998");
+        // One that ended without anybody noticing is still in the list of the PC.
+        const pid_t unnoticed = fork();
+        if (!unnoticed) {
+            pause();
+            _exit(0);
+        }
+        leave("program ended", "99999999", ProgramRun::whoIs(unnoticed));
+        QVERIFY(alive(unnoticed));
+        ::kill(unnoticed, SIGKILL);
+        const auto noticed = qScopeGuard([unnoticed] { waitpid(unnoticed, nullptr, 0); });
+        QTRY_VERIFY(!alive(unnoticed));
         // It would write everything down again.
         leave("program still ending", "99999999", parent);
         ProgramRun run("nothing", nullptr);
         QVERIFY(run.prepare({}));
-        for (const char *gone : {"dead", "before", "same number", "nobody", "program gone"})
+        for (const char *gone : {"dead", "before", "same number", "nobody", "program gone", "program ended"})
             QVERIFY2(!isLeft(gone), gone);
         QVERIFY(isLeft("alive") && isLeft("program still ending"));
         QVERIFY(QFileInfo::exists(ofTheUser + "/inside/deeper"));
-        QTRY_COMPARE(noted("cleaned").size(), 5);
+        QTRY_COMPARE(noted("cleaned").size(), 6);
     }
 
     // All the way: this program again, as an Omargo that quits with a conversation open.

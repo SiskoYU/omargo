@@ -71,8 +71,10 @@ QStringList ProgramRun::folders() {
 QByteArray ProgramRun::whoIs(qint64 pid) {
     const QByteArray stat = contents(QString("/proc/%1/stat").arg(pid));
     // The name before it can have anything in it, also a bracket.
-    const QByteArray started = stat.mid(stat.lastIndexOf(')') + 2).split(' ').value(19);
-    if (started.isEmpty())
+    const QList<QByteArray> facts = stat.mid(stat.lastIndexOf(')') + 2).split(' ');
+    const QByteArray started = facts.value(19);
+    // One that has ended stays in the list until somebody notices, and in some containers nobody does.
+    if (started.isEmpty() || facts[0] == "Z" || facts[0] == "X")
         return {};
     return QByteArray::number(pid) + ' ' + started + ' ' + contents("/proc/sys/kernel/random/boot_id").trimmed();
 }
