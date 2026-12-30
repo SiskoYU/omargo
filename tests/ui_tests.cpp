@@ -342,6 +342,10 @@ void playScene(Ui &ui, const Scene &scene, int width) {
     ui.panel()->setWidth(width);
     scene.set(ui);
     ui.panel()->setWidth(width);
+    // New words get their place with the next picture, and a busy PC is late with it.
+    QSignalSpy drawn(ui.panel(), &QQuickWindow::frameSwapped);
+    ui.panel()->update();
+    QTRY_VERIFY(!drawn.isEmpty());
     QTest::qWait(40);
 }
 
