@@ -30,7 +30,18 @@ Omargo is one small native program in C++ and Qt Quick. It talks to Hyprland, Wa
 
 ## Install
 
-There is no release to download yet, so build it from the sources, on Omarchy or Arch:
+On Omarchy or Arch, take the package from [the latest release](https://github.com/SiskoYU/omargo/releases/latest):
+
+```bash
+curl -LO https://github.com/SiskoYU/omargo/releases/download/v0.1.0/omargo-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U omargo-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+Then start Omargo from the launcher. The first time it shows in five short pages what it does, and then asks which AI you want, with a few words on which one suits whom.
+
+The shortcut works while Omargo runs. To have it after a restart too, turn on **Start when you log in**: in those pages, or later in Settings, General.
+
+Or build it from the sources:
 
 ```bash
 sudo pacman -S --needed git base-devel cmake wayland-protocols qt6-base qt6-declarative qt6-svg qt6-wayland layer-shell-qt libxkbcommon libsecret libpipewire rnnoise libdatachannel opus xdg-utils gtk3 at-spi2-core tesseract tesseract-data-eng
@@ -40,11 +51,7 @@ bin/build
 cmake --install build --prefix ~/.local
 ```
 
-That takes a few minutes, and puts it in your own home folder only. Tesseract reads what is on a button when the app doesn't say it. Outside Omarchy, `~/.local/bin` has to be in your PATH, and Voxtype comes from the AUR.
-
-Then start Omargo from the launcher. The first time it shows in five short pages what it does, and then asks which AI you want, with a few words on which one suits whom.
-
-The shortcut works while Omargo runs. To have it after a restart too, turn on **Start when you log in**: in those pages, or later in Settings, General.
+That takes a few minutes, and puts it in your own home folder only. Tesseract reads what is on a button when the app doesn't say it. Outside Omarchy, `~/.local/bin` has to be in your PATH, and Voxtype comes from the AUR. To take that copy away again, for instance because you install the package after all: `xargs rm < build/install_manifest.txt`.
 
 ## Talking
 
