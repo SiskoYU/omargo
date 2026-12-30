@@ -7,6 +7,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <utility>
 
 #include <xkbcommon/xkbcommon.h>
 
@@ -168,7 +169,7 @@ QString appName(const Window &window) {
     static const QSet<QString> general{"desktop", "app", "application", "client", "main", "gui"};
     if (!window.appName.isEmpty())
         return Labels::shown(window.appName, 40);
-    QString name = window.appClass;
+    QString name = window.itsApp();
     if (const auto site = webApp.match(name); site.hasMatch()) {
         name = site.captured(1);
         if (const QString own = siteName(name, window.title); !own.isEmpty())
@@ -1439,6 +1440,13 @@ bool Gate::isPrivate(const Window &window, const QStringList &privateApps) {
         return false;
     if (isKeyPrompt(window))
         return true;
+    // What a private app asks in a window by another name is as private.
+    if (!window.ownerClass.isEmpty()) {
+        Window owner = window;
+        owner.appClass = std::exchange(owner.ownerClass, {});
+        if (isPrivate(owner, privateApps))
+            return true;
+    }
     for (const QString &entry : privateApps) {
         const QString app = even(entry);
         if (app.isEmpty())

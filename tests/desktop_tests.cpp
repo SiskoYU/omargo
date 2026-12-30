@@ -1807,6 +1807,32 @@ private slots:
         QVERIFY(Input::parseCombination("a+b").isEmpty());
     }
 
+    // Pinta asks "Save changes?" in a window that calls itself dotnet.
+    void aWindowOfWhatRunsAnAppBelongsToThatApp() {
+        FakeHyprland desktop;
+        const auto add = [&](const QByteArray &address, const QByteArray &pid, const QByteArray &name, const QByteArray &order) {
+            desktop.addWindow(R"({"address":")" + address + R"(","stableId":")" + address + R"(","pid":)" + pid + R"(,"mapped":true,"hidden":false,"at":[10,10],"size":[400,400],
+                "workspace":{"name":"5"},"monitor":1,"class":")" + name + R"(","title":"","fullscreen":0,"focusHistoryID":)" + order + "}");
+        };
+        add("0x4", "14", "org.example.Paint", "3");
+        add("0x5", "14", "dotnet", "4");
+        // Nobody else has this one, and what isn't known counts for nothing.
+        add("0x6", "15", "python3.13", "5");
+        add("0x7", "0", "java", "6");
+        add("0x8", "0", "org.example.Other", "7");
+        // Two names of its own are two apps to the user: a web page in a window of its own.
+        add("0x9", "14", "chrome-mail.example.org__-Default", "8");
+        QHash<QString, QString> apps;
+        const QList<Window> windows = Hyprland(desktop.directory.path()).windows();
+        for (const Window &window : windows)
+            apps[window.address] = window.appClass + " of " + window.itsApp();
+        QCOMPARE(apps["0x4"], QString("org.example.Paint of org.example.Paint"));
+        QCOMPARE(apps["0x5"], QString("dotnet of org.example.Paint"));
+        QCOMPARE(apps["0x6"], QString("python3.13 of python3.13"));
+        QCOMPARE(apps["0x7"], QString("java of java"));
+        QCOMPARE(apps["0x9"], QString("chrome-mail.example.org__-Default of chrome-mail.example.org__-Default"));
+    }
+
     void aWindowHasTheScaleOfItsMonitor() {
         FakeHyprland desktop;
         desktop.addWindow(R"({"address":"0x4","stableId":"d","pid":14,"mapped":true,"hidden":false,"at":[2010,10],"size":[400,400],

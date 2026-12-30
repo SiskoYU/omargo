@@ -327,6 +327,8 @@ struct Assistant::Private : QObject {
     // When they said yes to that and nothing more, which isn't clear beside "Save changes?".
     qint64 saidYesAt = 0;
     bool yesIsClear = false;
+    // So there it isn't asked as something to say yes or no to either.
+    bool asksWhich() const { return !askedLeave.isEmpty() && !yesIsClear; }
     // It is about throwing something away, also when a yes can only be a yes to that. And the
     // app asks there whether to save it.
     bool throwsAway = false, appAsksToSave = false;
@@ -1488,7 +1490,7 @@ struct Assistant::Private : QObject {
             // It can be a yes to "Save changes?" as well, and then the work would be gone. The
             // second one counts when they can have seen that it was asked again.
             const bool again = saidYesAt > 0 && what.began >= saidYesAt + readsIn;
-            if (counts && !askedLeave.isEmpty() && !yesIsClear && !again && unsaved != Instant::Saving::Leave && (sure || Instant::agrees(what.text, asked.title))) {
+            if (counts && asksWhich() && !again && unsaved != Instant::Saving::Leave && (sure || Instant::agrees(what.text, asked.title))) {
                 didntCount(tr("Yes to not saving? Say “%1”, or yes once more.").arg(askedLeave), QStringLiteral("it was a yes, and the app asks the opposite"));
                 // Without the words of an answer, or that would be taken for its own voice.
                 if (saidYesAt == 0) {
@@ -1528,7 +1530,7 @@ struct Assistant::Private : QObject {
         } else if (held || Instant::isAddressed(what.text) || (what.alone && Instant::beginsWithYes(what.text))) {
             // Neither of the two, so nothing is decided. Whatever else can be heard
             // is no answer.
-            didntCount(!asked.canBeSaid() ? takesAHand() : askedLeave.isEmpty() ? tr("I need a yes or a no first. For something else, say no and what it should be.") : whichOne(),
+            didntCount(!asked.canBeSaid() ? takesAHand() : asksWhich() ? whichOne() : tr("I need a yes or a no first. For something else, say no and what it should be."),
                        asked.canBeSaid() ? QStringLiteral("it wasn't a yes or a no") : QStringLiteral("it wasn't a yes or a no, and this question takes a click or a key"));
         } else {
             // A few words with nothing else playing, that is. An "okay" or a "hmm" tells nothing.
@@ -1582,7 +1584,7 @@ struct Assistant::Private : QObject {
     QString howToAnswer(const Gate::Verdict &verdict) const {
         if (!verdict.canBeSaid() || !parts.voice->writes())
             return tr("Click or press a key for this one.");
-        return askedLeave.isEmpty() ? tr("Say yes or no, or click.") : whichOne();
+        return asksWhich() ? whichOne() : tr("Say yes or no, or click.");
     }
     void noteOnQuestion(const QString &note) {
         QVariantMap question = q->m_confirmation;
@@ -5017,7 +5019,7 @@ struct Assistant::Private : QObject {
         if (verdict.answer == Gate::Go)
             return verdict;
         for (const App &app : parts.apps->all())
-            if (app.windowClass.compare(step.window.appClass, Qt::CaseInsensitive) == 0)
+            if (app.windowClass.compare(step.window.itsApp(), Qt::CaseInsensitive) == 0)
                 step.window.appName = app.name;
         step.signsIn = verdict.kind == "signin" && asksToSignIn(step.window);
         step.recordsAsAsked = asksToRecord(step.action.own);
@@ -5097,7 +5099,7 @@ struct Assistant::Private : QObject {
         const QString what = verdict.title + '\n' + verdict.detail;
         if (verdict.answer == Gate::Refuse) {
             // Not the detail: that may quote what was going to be typed.
-            record("refused", verdict.title, step.window.appClass, Tools::inWords(step.action, seen));
+            record("refused", verdict.title, step.window.itsApp(), Tools::inWords(step.action, seen));
             noteStep(QStringLiteral("refused step %1 in %2 (%3): ").arg(call.next + 1).arg(appOf(step.window), verdict.kind) + "%1 — %2" + aboutStep(step.action), {reason(verdict.title), inLog(step.action)});
             if (call.instant || call.compact)
                 problem(verdict.detail.isEmpty() ? verdict.title : verdict.title + ' ' + verdict.detail, {}, verdict.title);
@@ -5118,7 +5120,7 @@ struct Assistant::Private : QObject {
                 return;
             }
             askedRow = step.overlay.isEmpty() ? QString() : rowOf(step);
-            askedIn = step.window.appClass;
+            askedIn = step.window.itsApp();
             askedOn = step.action.usesPointer() && !maybeInMenu ? step.element : Element();
             if (maybeInMenu)
                 askedOn.role = "menu item";
@@ -5193,7 +5195,9 @@ struct Assistant::Private : QObject {
         const QString yes = unsaved ? askedLeave : Gate::yesTo(question);
         if (!yes.isEmpty())
             askedNames << yes;
-        QVariantMap all{{"title", question.title}, {"detail", question.detail}, {"kind", question.kind}, {"yes", yes}, {"seconds", parts.answerWithin}};
+        // Without the words of an answer: said aloud, those would be taken for its own voice.
+        const QString title = asksWhich() ? tr("What about the unsaved changes?") : question.title;
+        QVariantMap all{{"title", title}, {"detail", question.detail}, {"kind", question.kind}, {"yes", yes}, {"seconds", parts.answerWithin}};
         // Beside "Don't save" a "No" could be either.
         if (unsaved)
             all["no"] = tr("Cancel");
@@ -5209,7 +5213,7 @@ struct Assistant::Private : QObject {
         if (!q->m_wantsKeyboard && !strip)
             showOn(monitorAsked);
         // Who hears a question answers it aloud, unless they hear that this isn't one for that.
-        sayAloud(q->m_listening && !question.canBeSaid() ? question.title + ' ' + tr("This one takes a click or a key.") : question.title);
+        sayAloud(q->m_listening && !question.canBeSaid() ? title + ' ' + tr("This one takes a click or a key.") : title);
         setState("confirming");
         // Whatever the user is typing elsewhere goes here now, where Enter
         // means no.
@@ -5453,7 +5457,7 @@ struct Assistant::Private : QObject {
         const Action &action = step.action;
         // The model wrote one step, and the user sees one line for each field.
         if (!action.filling || (action.type != Action::Key && action.type != Action::Type_ && action.type != Action::Choose && action.type != Action::Verify))
-            record("step", Tools::inWords(action, seen), step.window.appClass);
+            record("step", Tools::inWords(action, seen), step.window.itsApp());
         if (!action.filling || action.type == Action::Verify)
             call.done << Tools::report(action) + ": " + (action.type == Action::Open && !call.came.isEmpty() ? call.came : QStringLiteral("done")) + but;
         noteStep(QStringLiteral("did step %1 of %2 in %3, in %4 ms: ").arg(call.next + 1).arg(call.steps.size()).arg(appOf(step.window)).arg(sinceStep.isValid() ? sinceStep.elapsed() : 0) + "%1" + aboutStep(action), {inLog(action)});

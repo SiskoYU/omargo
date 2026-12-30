@@ -3138,7 +3138,6 @@ private slots:
             QVERIFY(note()->opacity() < 0.9);
             QTRY_COMPARE(note()->opacity(), 1.0);
             QVERIFY(!note()->property("truncated").toBool());
-            ui.panel()->grabWindow().save(QString("/tmp/claude-1000/s/124151902455/scratchpad/ask-proto/q-%1.png").arg(strip));
         }
         // It is still the same question, so a key does what it did.
         QTRY_VERIFY((strip ? onStrip(ui, "no") : ui.find("no"))->hasActiveFocus());

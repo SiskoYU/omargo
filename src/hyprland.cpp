@@ -31,6 +31,12 @@ bool wantsKeys(const QString &name) {
     return known.match(name).hasMatch();
 }
 
+// What runs an app, and no app by itself.
+bool onlyRunsApps(const QString &name) {
+    static const QRegularExpression known("^(dotnet|mono|java|node|electron|python[0-9.]*|perl|ruby|gjs|gjs-console)$", QRegularExpression::CaseInsensitiveOption);
+    return known.match(name).hasMatch();
+}
+
 QString defaultDirectory() {
     const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR"), instance = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
     return runtime.isEmpty() || instance.isEmpty() ? QString() : runtime + "/hypr/" + instance;
@@ -210,6 +216,16 @@ QList<Window> Hyprland::windowsIn(const QJsonDocument &answer, const QList<Monit
         found << window;
     }
     std::sort(found.begin(), found.end(), [](const Window &a, const Window &b) { return a.focusOrder < b.focusOrder; });
+    // One process is one app, so another window of it tells which.
+    for (Window &window : found) {
+        if (window.pid <= 0 || !onlyRunsApps(window.appClass))
+            continue;
+        const auto owner = std::find_if(found.cbegin(), found.cend(), [&](const Window &other) {
+            return other.pid == window.pid && !other.appClass.isEmpty() && !onlyRunsApps(other.appClass);
+        });
+        if (owner != found.cend())
+            window.ownerClass = owner->appClass;
+    }
     // A fullscreen window covers the rest of its workspace, but for what was
     // opened or pinned over it.
     for (const Window &top : std::as_const(found))

@@ -37,6 +37,9 @@ struct Window {
     qint64 pid = 0;
 
     QString appClass;
+    // Of the app it belongs to, for a window that only carries the name of what runs that
+    // app: Pinta asks "Save changes?" in one that calls itself dotnet.
+    QString ownerClass = {};
     QString title;
     // What the launcher calls the app, once somebody looked that up.
     QString appName = {};
@@ -60,6 +63,7 @@ struct Window {
     int focusOrder = 0;
 
     bool isValid() const { return !address.isEmpty(); }
+    const QString &itsApp() const { return ownerClass.isEmpty() ? appClass : ownerClass; }
     bool isSame(const Window &other) const {
         return address == other.address && stableId == other.stableId && pid == other.pid;
     }

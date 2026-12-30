@@ -1115,6 +1115,10 @@ private slots:
             there.appName = name;
             return click(there).on("button", "Send").judge().detail.section(" in ", -1);
         };
+        // Not what runs it.
+        Window asks = window("dotnet");
+        asks.ownerClass = "com.github.PintaProject.Pinta";
+        QCOMPARE(Gate::nameOf(asks), QString("Pinta"));
         // The launcher knows best.
         QCOMPARE(called("chrome-mail.example.org__-Default", "Inbox", "Example Mail"), QString("Example Mail"));
         // Then what the site says itself, when that is in its address.
@@ -1324,6 +1328,13 @@ private slots:
             QVERIFY2(!Gate::isPrivate(window(name), settings.privateApps()), name);
         QVERIFY(!Gate::isPrivate(window("firefox"), {""}));
         QVERIFY(!Gate::isPrivate(window(""), {""}));
+        // What it asks in a window that carries the name of what runs it.
+        Window asks = window("python3");
+        QVERIFY(!Gate::isPrivate(asks, settings.privateApps()));
+        asks.ownerClass = "org.keepassxc.KeePassXC";
+        QVERIFY(Gate::isPrivate(asks, settings.privateApps()));
+        asks.ownerClass = "org.example.Paint";
+        QVERIFY(!Gate::isPrivate(asks, settings.privateApps()) && Gate::isPrivate(asks, {"python3"}));
     }
 
     // The button says what happens when it is clicked, and not something else.

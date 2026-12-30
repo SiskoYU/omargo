@@ -6922,7 +6922,8 @@ private slots:
         desk.ai.act(R"([{"do":"click","element":1}])");
         QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
         const QVariantMap question = desk.assistant.confirmation();
-        QCOMPARE(question.value("title").toString(), QString("Go on without saving?"));
+        // No question to say yes or no to, when neither is an answer.
+        QCOMPARE(question.value("title").toString(), QString("What about the unsaved changes?"));
         QCOMPARE(question.value("note").toString(), QString("Say “Don’t Save” or “Save”, or click."));
         QCOMPARE(question.value("yes").toString() + '/' + question.value("no").toString(), QString("Don’t Save/Cancel"));
         QTest::qWait(3700);
@@ -6970,7 +6971,7 @@ private slots:
         QTRY_COMPARE(desk.ai.sent.size(), 1);
         desk.ai.act(R"([{"do":"click","element":1}])");
         QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
-        QCOMPARE(desk.speaker.words(), QString("Go on without saving?"));
+        QCOMPARE(desk.speaker.words(), QString("What about the unsaved changes?"));
         QCOMPARE(desk.assistant.confirmation().value("note").toString(), QString("Say “Don’t Save” or “Cancel”, or click."));
         QTest::qWait(3700);
         const qint64 before = Voice::now();
@@ -6995,10 +6996,11 @@ private slots:
         QTest::addColumn<QString>("note");
         QTest::addColumn<bool>("atOnce");
         const QByteArray click = R"([{"do":"click","element":1}])";
-        const QString lost = "Go on without saving?", say = "Say “Don't save” or “Cancel”, or click.", plain = "Say yes or no, or click.";
-        QTest::newRow("a key") << "Notes" << QByteArray(R"([{"do":"key","keys":"alt+d","target":"Don’t save"}])") << lost << "Don't save/Cancel" << say << false;
-        QTest::newRow("ok") << "OK" << click << lost << "Don't save/Cancel" << say << true;
-        QTest::newRow("leave") << "Leave" << click << lost << "Don't save/Cancel" << say << true;
+        const QString which = "What about the unsaved changes?", lost = "Go on without saving?", say = "Say “Don't save” or “Cancel”, or click.",
+                      plain = "Say yes or no, or click.";
+        QTest::newRow("a key") << "Notes" << QByteArray(R"([{"do":"key","keys":"alt+d","target":"Don’t save"}])") << which << "Don't save/Cancel" << say << false;
+        QTest::newRow("ok") << "OK" << click << lost << "Don't save/Cancel" << plain << true;
+        QTest::newRow("leave") << "Leave" << click << lost << "Don't save/Cancel" << plain << true;
         QTest::newRow("a draft") << "Discard draft" << click << "Throw this away?" << "Throw it away/" << plain << true;
     }
     void whatItSaysFitsTheButtons() {
@@ -7057,7 +7059,7 @@ private slots:
         QTRY_COMPARE(desk.ai.sent.size(), 1);
         desk.ai.act(R"([{"do":"click","element":1}])");
         QTRY_COMPARE(desk.assistant.state(), QString("confirming"));
-        QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString("Throw this away?"));
+        QCOMPARE(desk.assistant.confirmation().value("title").toString(), QString(both ? "What about the unsaved changes?" : "Throw this away?"));
         QCOMPARE(desk.assistant.confirmation().value("yes").toString(), QString(both ? "Discard Changes" : "Throw it away"));
         QTest::qWait(3700);
         desk.says("Yes.");
@@ -7098,7 +7100,7 @@ private slots:
     void theQuestionOverANoIsReadAsWell_data() {
         QTest::addColumn<QByteArray>("dialog");
         QTest::addColumn<QString>("title");
-        QTest::newRow("saving") << QByteArray("Save changes to Letter before closing?\\nYes No Cancel\\n") << "Go on without saving?";
+        QTest::newRow("saving") << QByteArray("Save changes to Letter before closing?\\nYes No Cancel\\n") << "What about the unsaved changes?";
         QTest::newRow("something else") << QByteArray("Do you want to hear from us?\\nYes No\\n") << "";
         // The button itself is there, so that means it couldn't be read in time.
         QTest::newRow("nothing") << QByteArray(" ") << "Go ahead with this?";
