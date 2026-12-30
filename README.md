@@ -33,8 +33,8 @@ Omargo is one small native program in C++ and Qt Quick. It talks to Hyprland, Wa
 On Omarchy or Arch, take the package from [the latest release](https://github.com/SiskoYU/omargo/releases/latest):
 
 ```bash
-curl -LO https://github.com/SiskoYU/omargo/releases/download/v0.1.0/omargo-0.1.0-1-x86_64.pkg.tar.zst
-sudo pacman -U omargo-0.1.0-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/SiskoYU/omargo/releases/download/v0.1.1/omargo-0.1.1-1-x86_64.pkg.tar.zst
+sudo pacman -U omargo-0.1.1-1-x86_64.pkg.tar.zst
 ```
 
 Then start Omargo from the launcher. The first time it shows in five short pages what it does, and then asks which AI you want, with a few words on which one suits whom.
