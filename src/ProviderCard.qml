@@ -56,13 +56,18 @@ Item {
         consenting = false;
         outcome = null;
         newest = null;
+        if (open && elsewhere)
+            lookAgain();
     }
     // What was typed may come back tidied up.
     onAddressChanged: {
         sentAddress = null;
         addressBox.text = address;
     }
-    onInfoChanged: showAddress()
+    onInfoChanged: {
+        looking = false;
+        showAddress();
+    }
     // What was found out is about the model it was.
     onModelChanged: if (outcome && outcome.model !== undefined) outcome = null
     onOutcomeChanged: if (outcome) show(outcomeLine)
@@ -76,6 +81,25 @@ Item {
         // What is being typed in stays there when it was right.
         if (!lacking && (addressBox.activeFocus || keyBox.activeFocus))
             fold.open = true;
+    }
+
+    // The user signs in to a program such as Codex in a terminal, and nothing tells Omargo
+    // about that. So it looks again as soon as they are back here.
+    readonly property bool elsewhere: !!info.maker && (info.state === "signin" || info.state === "missing")
+    property bool looking: false
+
+    function lookAgain() {
+        looking = true;
+        providers.refreshOne(ai);
+    }
+
+    Connections {
+        target: card.Window.window
+        function onActiveChanged() {
+            // Looking anew throws away what the look before it is about to find.
+            if (card.Window.active && card.open && card.elsewhere && !card.looking)
+                card.lookAgain();
+        }
     }
 
     // In sight, once everything has its place.
@@ -290,8 +314,8 @@ Item {
                 }
                 RoomButton {
                     objectName: "lookAgain"
-                    text: qsTr("Look again")
-                    onClicked: providers.refreshOne(card.ai)
+                    text: card.looking ? qsTr("Looking…") : qsTr("Look again")
+                    onClicked: card.lookAgain()
                 }
             }
         }
@@ -348,11 +372,19 @@ Item {
             }
         }
 
+        RoomButton {
+            objectName: "signedIn"
+            Layout.bottomMargin: 14
+            visible: !card.mustAgree && card.info.state === "signin" && !!card.info.maker
+            text: card.looking ? qsTr("Looking…") : qsTr("Look again")
+            onClicked: card.lookAgain()
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Layout.bottomMargin: 14
-            // Codex signs in by itself, with the command above.
-            visible: !card.mustAgree && card.info.state === "signin" && card.ai !== "codex"
+            // A program such as Codex signs in by itself, with the command above.
+            visible: !card.mustAgree && card.info.state === "signin" && !card.info.maker
             spacing: 12
             RoomButton {
                 objectName: "signIn"

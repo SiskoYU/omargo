@@ -54,10 +54,10 @@ ColumnLayout {
         size: Room.controlSize
         words: qsTr("The titles of your open windows, and the names of the buttons and fields in the one in front, with what is in those fields. Of a web page also what is just out of view. Never a password.")
     }
-    // What Codex gets of these, and when, is said below.
+    // What a program such as Codex gets of these, and when, is said below.
     SignedLine {
         objectName: "own"
-        visible: consent.info.id !== "codex"
+        visible: !consent.info.maker
         size: Room.controlSize
         words: consent.info.kind === "local" ? qsTr("Your own instructions, and the names of your desktop's shortcuts.")
                                              : qsTr("Your own instructions, and the names of your desktop's shortcuts and of your apps.")
@@ -65,16 +65,29 @@ ColumnLayout {
     SignedLine {
         sign: "shield"
         size: Room.controlSize
-        words: consent.info.id === "codex" ? qsTr("Nothing from the apps on your private list, and nothing of what you type before you send it.")
-                                           : qsTr("Nothing from the apps on your private list, and nothing of yours between requests: while you type, Omargo only opens the connection.")
+        words: consent.info.maker ? qsTr("Nothing from the apps on your private list, and nothing of what you type before you send it.")
+                                  : qsTr("Nothing from the apps on your private list, and nothing of yours between requests: while you type, Omargo only opens the connection.")
     }
-    // It opens the conversation then, and what Codex does with that is up to Codex.
+    // It opens the conversation then, and what such a program does with that is up to that program.
     SignedLine {
         objectName: "early"
-        visible: consent.info.id === "codex"
+        visible: !!consent.info.maker
         sign: "away"
         size: Room.controlSize
-        words: qsTr("Codex is started as soon as you begin to type or speak. It gets Omargo's instructions then, with your own instructions, your shortcuts and the names of your apps in them, and may pass those on to OpenAI before you send anything.")
+        words: qsTr("%1 is started as soon as you begin to type or speak. It gets Omargo's instructions then, with your own instructions, your shortcuts and the names of your apps in them, and may pass those on to %2 before you send anything.").arg(consent.info.name).arg(consent.info.maker)
+    }
+    SignedLine {
+        objectName: "keeps"
+        visible: !!consent.info.keeps
+        size: Room.controlSize
+        words: qsTr("%1 writes a conversation down on this PC, with its pictures. Omargo throws that away once the conversation is over.").arg(consent.info.name)
+    }
+    // Codex is made for use by other apps. Of the others the makers say more about it.
+    SignedLine {
+        objectName: "terms"
+        visible: !!consent.info.maker && consent.info.id !== "codex"
+        size: Room.controlSize
+        words: qsTr("Omargo is no part of %1. It uses the program as you have it, signed in as you are, so it counts towards your plan and %2's terms for it apply to you.").arg(consent.info.name).arg(consent.info.maker)
     }
 
     Flow {

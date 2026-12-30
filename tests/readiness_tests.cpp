@@ -623,7 +623,7 @@ private slots:
         desk.providers.tune("llamacpp", "direct", true);
         desk.providers.tune("llamacpp", "context", 8192);
         QVERIFY(desk.tuning().value("usual").toBool() && !desk.tuning().contains("direct") && !desk.tuning().contains("context"));
-        for (const char *id : {"chatgpt", "codex", "openai", "anthropic", "gemini", "mistral", "openrouter"}) {
+        for (const char *id : {"chatgpt", "codex", "claudecode", "antigravity", "grok", "openai", "anthropic", "gemini", "mistral", "openrouter"}) {
             desk.providers.setAutomatic(id, false);
             desk.providers.compare(id);
             desk.providers.findBest(id);

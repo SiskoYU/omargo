@@ -21,9 +21,11 @@
 #include <memory>
 #include <optional>
 
+#include "acpengine.h"
 #include "anthropicengine.h"
 #include "bestsettings.h"
 #include "chatengine.h"
+#include "claudeengine.h"
 #include "codexengine.h"
 #include "modellists.h"
 #include "modelloader.h"
@@ -57,6 +59,9 @@ const Kind kKinds[] = {
     {"custom", "local", "", true},
     {"chatgpt", "subscription", "https://chatgpt.com/settings/usage", false},
     {"codex", "subscription", "https://developers.openai.com/codex", false},
+    {"claudecode", "subscription", "https://code.claude.com/docs/en/setup", false},
+    {"antigravity", "subscription", "https://antigravity.google", false},
+    {"grok", "subscription", "https://docs.grok.com/build/overview", false},
     {"openai", "key", "https://platform.openai.com/api-keys", false},
     {"anthropic", "key", "https://platform.claude.com/settings/keys", false},
     {"gemini", "key", "https://aistudio.google.com/apikey", false},
@@ -74,6 +79,27 @@ const Kind *kindOf(const QString &id) {
 bool isKind(const QString &id, const char *kind) {
     const Kind *found = kindOf(id);
     return found && qstrcmp(found->kind, kind) == 0;
+}
+
+// One that is used through a program of its maker, signed in with a plan.
+struct Program {
+    const char *id;
+    const char *maker;
+    const char *signIn; // For in a terminal.
+    bool keeps; // Writes down what is said on this PC.
+};
+const Program kPrograms[] = {
+    {"codex", "OpenAI", "codex login", false},
+    {"claudecode", "Anthropic", "claude auth login", false},
+    {"antigravity", "Google", "agy", true},
+    {"grok", "xAI", "grok login", true},
+};
+
+const Program *programOf(const QString &id) {
+    for (const Program &program : kPrograms)
+        if (id == QLatin1String(program.id))
+            return &program;
+    return nullptr;
 }
 
 // Which of a service's models to start with: quick ones that see well first,
@@ -262,7 +288,7 @@ struct Providers::Private {
     static QString nameOf(const QString &id);
     static QString aboutOf(const QString &id);
     QString privacyOf(const QString &id, const QString &address) const;
-    static bool isPreview(const QString &id) { return !QStringList{"ollama", "llamacpp", "lmstudio", "custom", "codex"}.contains(id); }
+    static bool isPreview(const QString &id) { return !QStringList{"ollama", "llamacpp", "lmstudio", "custom", "codex", "claudecode", "antigravity", "grok"}.contains(id); }
 
     QString addressOf(const Entry &entry) const;
     QString serviceOf(const Entry &entry) const;
@@ -280,7 +306,7 @@ struct Providers::Private {
     void learn(const QString &id, const QString &proof);
     QVariantMap map(const Entry &entry) const;
 
-    bool takesKey(const QString &id) const { return !QStringList{"omarchy", "chatgpt", "codex"}.contains(id) && kindOf(id); }
+    bool takesKey(const QString &id) const { return !isKind(id, "subscription") && id != "omarchy" && kindOf(id); }
     bool keySaved(const QString &id) const { return settings->providerOption(id, "key") == "saved"; }
     void withKey(const QString &id, const std::function<void(const QString &)> &done);
 
@@ -304,6 +330,7 @@ struct Providers::Private {
     void lookHosted(const QString &id, int round, const QString &key);
     void lookChatGpt(int round, bool again = false);
     void lookCodex(int round);
+    void lookProgram(const QString &id, int round, bool chosen);
     Found omarchy();
     Found absent(const QString &id) const;
     Found local(const QString &id, const QString &base, QList<AiModel> models) const;
@@ -384,6 +411,12 @@ QString Providers::Private::nameOf(const QString &id) {
         return "ChatGPT";
     if (id == "codex")
         return "Codex";
+    if (id == "claudecode")
+        return "Claude Code";
+    if (id == "antigravity")
+        return "Antigravity";
+    if (id == "grok")
+        return "Grok";
     if (id == "openai")
         return "OpenAI";
     if (id == "anthropic")
@@ -410,6 +443,12 @@ QString Providers::Private::aboutOf(const QString &id) {
         return tr("Uses the ChatGPT plan you already have. No key needed.");
     if (id == "codex")
         return tr("Uses the Codex program on this PC, with the account it is signed in to.");
+    if (id == "claudecode")
+        return tr("Uses the Claude plan you already have, through the Claude Code program on this PC.");
+    if (id == "antigravity")
+        return tr("Uses the Google AI plan you already have for Gemini, through the Antigravity program on this PC.");
+    if (id == "grok")
+        return tr("Uses the Grok plan you already have, through the Grok program on this PC.");
     if (id == "openai")
         return tr("OpenAI's models with a key of your own. You pay for what you use.");
     if (id == "anthropic")
@@ -427,6 +466,8 @@ QString Providers::Private::privacyOf(const QString &id, const QString &address)
     if (id == "codex")
         return settings->hearing() == "ai" ? tr("Pictures of your screen go to OpenAI, through Codex, and so does the sound of what you say to Omargo.")
                                            : tr("Pictures of your screen go to OpenAI, through Codex.");
+    if (const Program *program = programOf(id))
+        return tr("Pictures of your screen go to %1, through %2.").arg(program->maker, nameOf(id));
     if (id == "anthropic")
         return tr("Pictures of your screen go to Anthropic.");
     if (id == "gemini")
@@ -480,7 +521,7 @@ QString Providers::Private::serviceOf(const Entry &entry) const {
         const QString address = addressOf(entry);
         return address + (entry.id == "custom" || address.isEmpty() ? "" : "/v1");
     }
-    return entry.id == "codex" ? QString() : entry.id == "anthropic" ? places.anthropic : entry.id == "gemini" ? places.gemini
+    return programOf(entry.id) ? QString() : entry.id == "anthropic" ? places.anthropic : entry.id == "gemini" ? places.gemini
         : entry.id == "mistral" ? places.mistral : entry.id == "openrouter" ? places.openRouter : places.openAi;
 }
 
@@ -501,6 +542,9 @@ Found Providers::Private::shown(const Entry &entry) const {
     if (entry.state != "ready")
         return found;
     const QString model = chosen(entry);
+    // Not looked up yet, and until then it is up to the program.
+    if (model.isEmpty() && programOf(entry.id) && !entry.listed)
+        return found;
     if (model.isEmpty())
         return {"model", byName(entry) ? tr("Fill in the name of the model to use.") : tr("Pick a model."), {}, {}, {}, false};
     if (!entry.listed)
@@ -612,6 +656,8 @@ QVariantMap Providers::Private::map(const Entry &entry) const {
             {"command", now.command},
             {"account", entry.id == "chatgpt" ? chatGpt->account() : QString()},
             {"hears", hears(entry)},
+            {"maker", programOf(entry.id) ? programOf(entry.id)->maker : ""},
+            {"keeps", programOf(entry.id) && programOf(entry.id)->keeps},
             {"canBeFast", canBeFast(entry)},
             {"fast", settings->providerOption(entry.id, "fast") == "yes"},
             {"leftOut", aboutLeftOut(entry)},
@@ -825,6 +871,8 @@ void Providers::Private::look(const QString &id, bool mayAskKeyring) {
         later(omarchy());
     } else if (id == "codex") {
         lookCodex(round);
+    } else if (programOf(id)) {
+        lookProgram(id, round, mayAskKeyring);
     } else if (id == "chatgpt") {
         if (!chatGpt->signedIn())
             later({"signin", chatGpt->note().isEmpty() ? tr("Sign in to use your ChatGPT plan.") : chatGpt->note(), {}, {}, {}, false});
@@ -1456,6 +1504,40 @@ void Providers::Private::lookCodex(int round) {
     });
 }
 
+void Providers::Private::lookProgram(const QString &id, int round, bool chosen) {
+    const QString name = nameOf(id);
+    // A program of its own can hang.
+    QTimer::singleShot(kHostedTimeout, q, [this, id, name, round] {
+        if (entry(id)->round == round && entry(id)->busy)
+            finish(id, round, {"missing", tr("%1 doesn't answer. Try again.").arg(name), {}, {}, {}, false, "unsure"});
+    });
+    const auto far = chosen ? ProgramEngine::Look::Account : ProgramEngine::Look::Here;
+    places.programAccount(id, far, q, [this, id, name, round](const ProgramEngine::Account &account) {
+        if (entry(id)->round != round)
+            return;
+        if (!account.installed)
+            return finish(id, round, {"missing", tr("%1 isn't on this PC yet.").arg(name), {}, {}, {}, false});
+        // Whether they are signed in shows with the first request then.
+        if (account.trouble == ProgramEngine::Trouble::Silent)
+            return finish(id, round, {"ready", tr("%1 doesn't get an answer right now. Is your internet on?").arg(name), {}, {}, {}, false, "unsure"});
+        if (account.trouble == ProgramEngine::Trouble::Limit)
+            return finish(id, round, {"ready", tr("Your plan's allowance for %1 is used up for now.").arg(name), {}, {}, {}, false, "limited"});
+        if (account.trouble == ProgramEngine::Trouble::Unfit)
+            return finish(id, round, {"missing", tr("This version of %1 doesn't work with Omargo. Update it first.").arg(name), {}, {}, {}, false});
+        if (account.unasked)
+            return finish(id, round, {"ready", tr("%1 is on this PC.").arg(name), {}, {}, {}, false, "saved"});
+        if (!account.signedIn)
+            return finish(id, round, {"signin", tr("%1 isn't signed in with a plan. Do that in a terminal first.").arg(name), programOf(id)->signIn, {}, {}, false});
+        QList<AiModel> models;
+        for (const ProgramEngine::Model &model : account.models)
+            models << AiModel{model.id, model.name, model.note, 0, false, {}, {}, false, false};
+        const QString status = account.plan.isEmpty() ? tr("Signed in through %1.").arg(name)
+                                                      : tr("Signed in through %1, with your %2 plan.").arg(name, account.plan);
+        // Without a list it is up to the program which one answers.
+        finish(id, round, {"ready", status, {}, {}, models, !models.isEmpty()});
+    });
+}
+
 // In bytes; 0 when it isn't known. From files that are there anyway, since a
 // program that asks the graphics card can wake it from its sleep.
 double Providers::Private::videoMemory() const {
@@ -1614,6 +1696,12 @@ Engine *Providers::Private::build(const ProviderPlaces::Recipe &recipe) {
         return new AnthropicEngine({address, recipe.model, recipe.key}, q);
     if (recipe.provider == "codex")
         return new CodexEngine({places.codex, recipe.model, recipe.fast, recipe.hears}, q);
+    if (recipe.provider == "claudecode")
+        return new ClaudeEngine({places.claudeCode, recipe.model}, q);
+    if (recipe.provider == "antigravity")
+        return new AntigravityEngine({places.antigravity, recipe.model}, q);
+    if (recipe.provider == "grok")
+        return new GrokEngine({places.grok, recipe.model}, q);
     ChatEngine::Options options{address, recipe.model, recipe.key, recipe.provider, recipe.local, recipe.profile, recipe.points};
     // Its own API is beside the one that recipe() has the address of.
     if (recipe.provider == "ollama") {
@@ -1891,6 +1979,15 @@ Providers::Providers(Settings *settings, Secrets *secrets, const ProviderPlaces 
     if (!d->places.codexModels)
         d->places.codexModels = [program = places.codex](QObject *context, auto done) {
             CodexEngine::models(program, context, done);
+        };
+    if (!d->places.programAccount)
+        d->places.programAccount = [places](const QString &id, ProgramEngine::Look far, QObject *context, const ProgramEngine::Told &told) {
+            if (id == "claudecode")
+                ClaudeEngine::look(places.claudeCode, context, told);
+            else if (id == "antigravity")
+                AntigravityEngine::look(places.antigravity, far, context, told);
+            else
+                GrokEngine::look(places.grok, far, context, told);
         };
     d->web = new JsonRequests(this);
     d->ending = new QTimer(this);
@@ -2282,7 +2379,7 @@ void Providers::signIn(const QString &id) {
     else if (id == "openrouter")
         d->openRouter->signIn();
     else
-        emit signInFinished(id, false, id == "codex" ? tr("Run “codex login” in a terminal to sign in.")
+        emit signInFinished(id, false, programOf(id) ? tr("Run “%1” in a terminal to sign in.").arg(programOf(id)->signIn)
                                                      : tr("There is nothing to sign in to here."));
 }
 

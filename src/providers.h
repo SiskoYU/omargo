@@ -13,7 +13,8 @@
 //
 // Each is a map for QML:
 //   id           "ollama", "llamacpp", "lmstudio", "omarchy", "custom", "chatgpt",
-//                "codex", "openai", "anthropic", "gemini", "mistral", "openrouter"
+//                "codex", "claudecode", "antigravity", "grok", "openai", "anthropic",
+//                "gemini", "mistral", "openrouter"
 //   name         "Ollama"
 //   kind         "local", "subscription" or "key"
 //   about        one line on what it is
@@ -40,6 +41,10 @@
 //   link         a page on how to get it or manage it
 //   command      what to run in a terminal to get further, when there is one
 //   account      who is signed in, when that is known
+//   maker        for one that is used through a program of its own, such as Codex: the
+//                company that gets the pictures. The user signs in there, with command
+//   keeps        that program writes a conversation down on this PC, until Omargo throws
+//                it away
 //   hears        the chosen model understands speech by itself
 //   canBeFast    the chosen model has a fast mode with this plan
 //   fast         the user turned that on

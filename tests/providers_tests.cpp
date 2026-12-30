@@ -14,9 +14,11 @@
 
 #include <memory>
 
+#include "acpengine.h"
 #include "anthropicengine.h"
 #include "browserlogin.h"
 #include "chatengine.h"
+#include "claudeengine.h"
 #include "codexengine.h"
 #include "modellists.h"
 #include "presstest.h"
@@ -311,7 +313,7 @@ struct Desk {
         places.chatGpt.open = [](const QUrl &) { return false; };
         places.openRouterLogin.authorize = places.openRouterLogin.exchange = nowhere + "/";
         places.openRouterLogin.open = [](const QUrl &) { return false; };
-        places.codex = "/nonexistent/codex";
+        places.codex = places.claudeCode = places.antigravity = places.grok = "/nonexistent/program";
         places.codexAccount = [](QObject *context, std::function<void(bool, bool, const QString &)> done) {
             QTimer::singleShot(0, context, [done] { done(false, false, {}); });
         };
@@ -590,7 +592,7 @@ private slots:
         Desk desk;
         Providers providers(&desk.settings, &desk.secrets, desk.places);
         const QStringList order{"ollama", "llamacpp", "lmstudio", "omarchy", "custom", "chatgpt",
-                                "codex", "openai", "anthropic", "gemini", "mistral", "openrouter"};
+                                "codex", "claudecode", "antigravity", "grok", "openai", "anthropic", "gemini", "mistral", "openrouter"};
         auto ids = [&] {
             QStringList ids;
             for (const QVariant &entry : providers.list())
@@ -1391,6 +1393,91 @@ private slots:
         QVERIFY(dynamic_cast<CodexEngine *>(engine("codex")));
         QCOMPARE(modelIds(providers, "codex"), QStringList({"usual", "slow"}));
         QVERIFY(providers.find("codex").value("leavesPc").toBool());
+    }
+
+    // The ones that are used through a program of their maker, with a plan.
+    void programsWithAPlan() {
+        Desk desk;
+        desk.places.engine = nullptr;
+        ProgramEngine::Account account;
+        QStringList asked;
+        desk.places.programAccount = [&](const QString &id, ProgramEngine::Look far, QObject *context, const ProgramEngine::Told &told) {
+            asked << id + (far == ProgramEngine::Look::Account ? " all" : " here");
+            ProgramEngine::Account answer = account;
+            // What takes a word with their makers isn't asked for a list.
+            answer.unasked = answer.installed && id != "claudecode" && far == ProgramEngine::Look::Here;
+            QTimer::singleShot(0, context, [told, answer] { told(answer); });
+        };
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        const QStringList ids{"claudecode", "antigravity", "grok"};
+        const QHash<QString, QString> commands{{"claudecode", "claude auth login"}, {"antigravity", "agy"}, {"grok", "grok login"}};
+        const QHash<QString, QString> makers{{"claudecode", "Anthropic"}, {"antigravity", "Google"}, {"grok", "xAI"}};
+
+        providers.refresh();
+        for (const QString &id : ids) {
+            QTRY_COMPARE(state(providers, id), "missing");
+            const QVariantMap entry = providers.find(id);
+            QCOMPARE(entry.value("kind").toString(), "subscription");
+            QCOMPARE(entry.value("maker").toString(), makers[id]);
+            QCOMPARE(entry.value("keeps").toBool(), id != "claudecode");
+            QVERIFY(entry.value("leavesPc").toBool() && !entry.value("canBeFast").toBool() && entry.value("privacy").toString().contains(makers[id]));
+            QVERIFY(asked.contains(id + " here"));
+        }
+
+        account = {true};
+        for (const QString &id : ids) {
+            providers.refreshOne(id);
+            QTRY_COMPARE(state(providers, id), "signin");
+            QCOMPARE(providers.find(id).value("command").toString(), commands[id]);
+            QVERIFY(asked.contains(id + " all"));
+            QSignalSpy told(&providers, &Providers::signInFinished);
+            providers.signIn(id);
+            QVERIFY(!told[0][1].toBool() && told[0][2].toString().contains(commands[id]));
+        }
+
+        // Without an answer nobody knows whether they are signed in, and a request will show it.
+        const auto says = [&](const QString &id) { return providers.find(id).value("status").toString(); };
+        for (const QString &id : ids) {
+            for (const auto &[trouble, proof, words] : {std::tuple(ProgramEngine::Trouble::Silent, "unsure", "doesn't get an answer right now"),
+                                                        std::tuple(ProgramEngine::Trouble::Limit, "limited", "is used up for now")}) {
+                account.trouble = trouble;
+                providers.refreshOne(id);
+                QTRY_COMPARE(state(providers, id), "ready");
+                QTRY_COMPARE(providers.find(id).value("proof").toString(), proof);
+                QVERIFY2(says(id).contains(words), qPrintable(says(id)));
+            }
+            account.trouble = ProgramEngine::Trouble::Unfit;
+            providers.refreshOne(id);
+            QTRY_COMPARE(state(providers, id), "missing");
+            QVERIFY2(says(id).startsWith("This version of "), qPrintable(says(id)));
+        }
+
+        account = {true, true, false, "Max", {{"best", "Best", "Thinks"}, {"small", "Small", ""}}};
+        providers.refresh();
+        // Nobody said more than that it is there. The user can choose it all the same.
+        QTRY_COMPARE(state(providers, "grok"), "ready");
+        QCOMPARE(providers.find("grok").value("proof").toString(), "saved");
+        QCOMPARE(providers.find("grok").value("model").toString(), "");
+        QCOMPARE(providers.find("grok").value("status").toString(), "Grok is on this PC.");
+        for (const QString &id : ids) {
+            providers.choose(id);
+            QTRY_COMPARE(modelIds(providers, id), QStringList({"best", "small"}));
+            QCOMPARE(state(providers, id), "ready");
+            QCOMPARE(providers.find(id).value("model").toString(), "best");
+            QCOMPARE(providers.find(id).value("proof").toString(), "found");
+            QVERIFY(providers.find(id).value("status").toString().contains("with your Max plan"));
+            Engine *engine = providers.engine();
+            QVERIFY(id == "claudecode" ? !!dynamic_cast<ClaudeEngine *>(engine)
+                                       : id == "antigravity" ? !!dynamic_cast<AntigravityEngine *>(engine) : !!dynamic_cast<GrokEngine *>(engine));
+        }
+
+        // Without a list the program chooses.
+        account.models.clear();
+        Providers another(&desk.settings, &desk.secrets, desk.places);
+        another.refreshOne("grok");
+        QTRY_COMPARE(state(another, "grok"), "ready");
+        QCOMPARE(modelIds(another, "grok"), QStringList());
+        QVERIFY(another.engine());
     }
 
     // ChatGPT

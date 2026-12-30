@@ -42,6 +42,7 @@
 #include "speaker.h"
 #include "takeover.h"
 #include "theme.h"
+#include "toolport.h"
 #include "voice.h"
 #include "waylandinput.h"
 
@@ -91,6 +92,12 @@ int run(int argc, char *argv[]) {
     QStringList arguments;
     for (int i = 0; i < argc; ++i)
         arguments << QString::fromLocal8Bit(argv[i]);
+    // A program with an AI in it starts this for Omargo's tools, see ToolPort.
+    if (arguments.value(1) == "bridge")
+        return ToolPort::bridge(arguments.mid(2));
+    // And Omargo itself starts this when it quits, for what such a program keeps on this PC.
+    if (arguments.value(1) == "clean-up")
+        return ProgramRun::cleanUpAfter(arguments.value(2).toLatin1());
     QTextStream out(stdout), err(stderr);
     // A screenshot is taken next to the Omargo that is running, and leaves its
     // shortcut alone.

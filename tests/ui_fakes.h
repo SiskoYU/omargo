@@ -238,7 +238,7 @@ public:
              {"canBeFast", true}, {"fast", false}, {"account", "you@example.org"}});
         add("codex", "Codex", "subscription", made("Through the Codex program on this PC."),
             made("Your screen goes to OpenAI while Omargo works on a request."), "signin", made("You are not signed in"),
-            {{"command", "codex login"}});
+            {{"command", "codex login"}, {"maker", "OpenAI"}});
         add("anthropic", "Claude", "key", made("With an API key from Anthropic."),
             made("Your screen goes to Anthropic while Omargo works on a request."), "key", made("Needs a key"));
         QVariantList many;

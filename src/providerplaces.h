@@ -11,6 +11,7 @@
 #include "codexengine.h"
 #include "localprofile.h"
 #include "openrouterlogin.h"
+#include "programengine.h"
 
 // Where Providers finds everything outside Omargo. A test puts its own servers
 // and programs here, so it never reaches a real one.
@@ -36,7 +37,7 @@ struct ProviderPlaces {
 
     ChatGptLogin::Places chatGpt;
     OpenRouterLogin::Places openRouterLogin;
-    QString codex = "codex";
+    QString codex = "codex", claudeCode = "claude", antigravity = "agy", grok = "grok";
     // How old may be what Omargo knows about the versions in Ollama when it gets
     // ready for a request, in milliseconds. Right before the request it asks anyway.
     int stale = 60000;
@@ -49,6 +50,8 @@ struct ProviderPlaces {
     std::function<void(QObject *context, std::function<void(bool installed, bool signedIn, const QString &plan)> done)>
         codexAccount;
     std::function<void(QObject *context, std::function<void(const QList<CodexEngine::Model> &models)> done)> codexModels;
+    // The same for the other programs, by the id of the provider.
+    std::function<void(const QString &id, ProgramEngine::Look far, QObject *context, ProgramEngine::Told told)> programAccount;
 
     // What an engine is made from.
     struct Recipe {

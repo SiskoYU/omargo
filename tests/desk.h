@@ -109,6 +109,7 @@ inline ProviderPlaces nowhere() {
     places.ollama = places.lmStudio = closed;
     places.llamaCpp = {closed, closed};
     places.openAi = places.anthropic = places.gemini = places.mistral = places.openRouter = closed;
+    places.claudeCode = places.antigravity = places.grok = "/nonexistent/program";
     return places;
 }
 

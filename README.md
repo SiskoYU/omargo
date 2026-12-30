@@ -83,18 +83,21 @@ Omargo is a strip right under the bar of your desktop. Your windows make room fo
 |---|---|---|
 | **On your PC** | [Ollama](https://ollama.com), [llama.cpp](https://github.com/ggml-org/llama.cpp), [LM Studio](https://lmstudio.ai) or what Omarchy set up, with a model that can see and use tools | Nowhere, unless you give the address of another PC or use LM Link of LM Studio |
 | **ChatGPT plan** | Sign in with your browser, or a [Codex](https://github.com/openai/codex) that is signed in already | OpenAI |
+| **Claude plan** | [Claude Code](https://code.claude.com/docs/en/setup), signed in | Anthropic |
+| **Google AI plan** | [Antigravity](https://antigravity.google) (`agy`), signed in | Google |
+| **Grok plan** | [Grok](https://docs.grok.com/build/overview) for the terminal, signed in | xAI |
 | **API key** | A key for OpenAI, Anthropic, Google Gemini, Mistral or OpenRouter | That company, and through OpenRouter the one whose model you pick |
 | **Your own server** | Any address that speaks the OpenAI chat format, with a model that can see and use tools | That server |
 
 With a picture go the titles of your open windows, the names and contents of the fields in the one in front, your own instructions, and the names of your shortcuts. An AI that isn't on your PC or a server of yours also gets the names of your apps. Never a password, and nothing of your private apps.
 
-Omargo is young. Of the AIs outside your PC only Codex was tried with a real account so far; the others are marked **Preview** in Settings. [Choosing an AI](docs/providers.md) says what was really tried with each of them and what wasn't, and what goes out while you type.
+Omargo is young. Of the AIs outside your PC only Codex, Claude Code, Antigravity and Grok were tried with a real account so far; the others are marked **Preview** in Settings. [Choosing an AI](docs/providers.md) says what was really tried with each of them and what wasn't, and what goes out while you type.
 
 For a local model with 6 GB of video memory, start with `ollama pull qwen3.5:4b`. Bigger models do better. **Test model** in Settings lets the model press a button in a made-up picture, so you know beforehand whether it can point at something. A model that misses can still use what an app names itself. Omargo also chooses how to ask a local model, and **Find the best settings** tries out what suits yours on your graphics card. On a PC with 6 GB that made plain requests about ten times as fast: see [Small models on your own PC](docs/local-models.md).
 
 With a ChatGPT plan you can turn on **fast mode**. Answers come sooner, and it uses up your plan 2 to 2.5 times as quickly.
 
-A Claude subscription isn't among them: Anthropic asks apps like this one to use an API key.
+With a Claude, Google AI or Grok plan, Omargo runs the program of that company as you installed it and signed in to it. Omargo never sees that sign-in. The program gets Omargo's tools and none of its own: no terminal, no files, no web. When it can't show that, Omargo doesn't use it. Those companies decide what a plan may be used for, and that can change: [what they say about it](docs/providers.md#a-plan-through-a-program-of-its-maker). An API key is always meant for this.
 
 ## It looks over its own work
 

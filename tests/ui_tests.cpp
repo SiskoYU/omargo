@@ -2407,6 +2407,7 @@ private slots:
         QVERIFY(ui.inCard("codex", "saying")->property("words").toString().contains("the sound of it"));
         // Codex gets its instructions before the first request, and the others nothing.
         QVERIFY(ui.inCard("codex", "early")->isVisible() && !ui.inCard("anthropic", "early")->isVisible());
+        QVERIFY(!ui.inCard("codex", "keeps")->isVisible() && !ui.inCard("codex", "terms")->isVisible());
         // Those get the same with every request: an AI on this PC does without the apps.
         const auto own = [&](const QString &ai) { return ui.inCard(ai, "own")->property("words").toString(); };
         QVERIFY(own("anthropic").contains("Your own instructions") && own("anthropic").contains("shortcuts and of your apps"));
@@ -5466,7 +5467,7 @@ private:
     }
     // Every one there is in the real list, so that the page has as much to find room for.
     static void addTheRest(FakeProviders &providers) {
-        const QVariantMap server = providers.find("llamacpp"), company = providers.find("anthropic");
+        const QVariantMap server = providers.find("llamacpp"), company = providers.find("anthropic"), program = providers.find("codex");
         const auto add = [&](QVariantMap one, const QString &id, const QString &name, int at) {
             one["id"] = id;
             one["name"] = name;
@@ -5475,9 +5476,18 @@ private:
         };
         add(server, "lmstudio", "LM Studio", 2);
         add(server, "omarchy", "Omarchy", 3);
-        add(company, "openai", "OpenAI", 7);
-        add(company, "gemini", "Gemini", 9);
-        add(company, "mistral", "Mistral", 10);
+        const auto through = [&](const QString &maker, const QString &command, bool keeps) {
+            QVariantMap one = program;
+            one.insert({{"maker", maker}, {"command", command}, {"keeps", keeps}, {"preview", false},
+                        {"privacy", QString("Your screen goes to %1 while Omargo works on a request.").arg(maker)}});
+            return one;
+        };
+        add(through("Anthropic", "claude auth login", false), "claudecode", "Claude Code", 7);
+        add(through("Google", "agy", true), "antigravity", "Antigravity", 8);
+        add(through("xAI", "grok login", true), "grok", "Grok", 9);
+        add(company, "openai", "OpenAI", 10);
+        add(company, "gemini", "Gemini", 12);
+        add(company, "mistral", "Mistral", 13);
         emit providers.changed();
     }
 
@@ -5516,11 +5526,17 @@ private:
             {"subscription", "chatgpt", {}, true, "signOut"},
             {"tested", "chatgpt", [](Ui &ui) { emit ui.providers.tested("chatgpt", false, "The model answered in 4 seconds, but it missed the button. It would miss on your screen as well: pick another one."); }, false, "outcome"},
             {"consent", "chatgpt", [](Ui &ui) { QMetaObject::invokeMethod(ui.inCard("chatgpt", "use"), "clicked"); }, false, "agree"},
-            // The longest one, for it gets something before the first request.
+            // It gets something before the first request.
             {"codex", "codex", [](Ui &ui) {
                  ui.providers.change("codex", {{"state", "ready"}, {"proof", "found"}, {"command", ""}, {"hears", true}, {"model", "quick"}});
                  QMetaObject::invokeMethod(ui.inCard("codex", "use"), "clicked");
              }, false, "early"},
+            // The longest one, for this program keeps something as well.
+            {"antigravity", "antigravity", [](Ui &ui) {
+                 ui.providers.change("antigravity", {{"state", "ready"}, {"proof", "found"}, {"command", ""}, {"model", "quick"}});
+                 QMetaObject::invokeMethod(ui.inCard("antigravity", "use"), "clicked");
+             }, false, "terms"},
+            {"grok", "grok", {}, false, "command"},
             {"signin", "codex", {}, false, "command"},
             {"key", "anthropic", {}, false, "key"},
             {"many", "openrouter", change("openrouter", {{"hasKey", true}, {"proof", "saved"}}), true, "removeKey"},
@@ -6109,6 +6125,54 @@ private slots:
         ui.providers.calls.clear();
         Ui::reach(ui.inCard("anthropic", "refresh"));
         QCOMPARE(ui.providers.calls, QStringList{"refreshOne anthropic"});
+    }
+
+    // To a program such as Codex the user signs in in a terminal, which Omargo doesn't hear about.
+    void looksAgainOnceTheUserIsBack() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickWindow *window = ui.settingsWindow();
+        const QStringList again{"refreshOne codex"};
+        ui.providers.change("codex", {{"state", "signin"}, {"command", "codex login"}});
+        ui.providers.calls.clear();
+        ui.look("codex");
+        QCOMPARE(ui.providers.calls, again);
+        ui.providers.change("codex", {});
+        ui.providers.calls.clear();
+
+        QQuickItem *button = ui.inCard("codex", "signedIn");
+        QVERIFY(button->isVisible());
+        QCOMPARE(button->property("text").toString(), QString("Look again"));
+        Ui::reach(button);
+        QCOMPARE(ui.providers.calls, again);
+        QCOMPARE(button->property("text").toString(), QString("Looking…"));
+        ui.providers.change("codex", {});
+        QCOMPARE(button->property("text").toString(), QString("Look again"));
+
+        QWindow terminal;
+        terminal.show();
+        const auto goAndComeBack = [&] {
+            terminal.requestActivate();
+            QTRY_VERIFY(terminal.isActive() && !window->isActive());
+            ui.providers.calls.clear();
+            window->requestActivate();
+            QTRY_VERIFY(window->isActive());
+        };
+        goAndComeBack();
+        QCOMPARE(ui.providers.calls, again);
+        // Not while it is still looking, or it never gets to an answer.
+        goAndComeBack();
+        QCOMPARE(ui.providers.calls, QStringList());
+        // Not for one that is there, nor for one that is signed in to from here.
+        ui.providers.change("codex", {{"state", "ready"}});
+        QVERIFY(!button->isVisible());
+        goAndComeBack();
+        QCOMPARE(ui.providers.calls, QStringList());
+        ui.providers.change("chatgpt", {{"state", "signin"}});
+        ui.look("chatgpt");
+        goAndComeBack();
+        QCOMPARE(ui.providers.calls, QStringList());
+        QVERIFY(!ui.inCard("chatgpt", "signedIn")->isVisible());
     }
 
     // After the yes or the no the keyboard is somewhere that is still there.
