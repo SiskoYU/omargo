@@ -4281,14 +4281,18 @@ private slots:
         const auto *page = view->property("item").value<QQuickItem *>();
         ui.inSettings("instructions")->forceActiveFocus(Qt::TabFocusReason);
         QTRY_VERIFY(page->property("contentY").toReal() > 0);
-        // One that is there to see right now, and that the page is about to pass.
+        // One that is there to see right now, and that the page is about to pass. Between two
+        // of them the page may show none, and on a busy computer it may be at its end.
+        const auto inView = [&]() -> QQuickItem * {
+            for (const char *name : {"barIcon", "sidebar", "changeShortcut", "choice-always", "speaks", "choice-screen", "choice-risky", "startAtLogin", "keepLog"}) {
+                const double y = ui.inSettings(name)->mapToItem(view, QPointF()).y();
+                if (y > 40 && y < view->height() - 80)
+                    return ui.inSettings(name);
+            }
+            return nullptr;
+        };
         QQuickItem *now = nullptr;
-        for (const char *name : {"barIcon", "sidebar", "changeShortcut", "choice-always", "speaks", "choice-screen", "choice-risky"}) {
-            const double y = ui.inSettings(name)->mapToItem(view, QPointF()).y();
-            if (!now && y > 40 && y < view->height() - 80)
-                now = ui.inSettings(name);
-        }
-        QVERIFY(now);
+        QTRY_VERIFY((now = inView()));
         now->forceActiveFocus(Qt::TabFocusReason);
         QTest::qWait(400);
         QVERIFY2(isInSight(now, view), qPrintable(now->objectName()));
