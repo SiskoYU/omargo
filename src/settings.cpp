@@ -33,6 +33,8 @@ const QJsonObject &defaults() {
                                    "dashlane", "pinentry-qt", "gcr-prompter", "polkit-gnome-authentication-agent-1"}},
         {"cookies", ""},
         {"speechLanguage", ""},
+        {"decides", ""},
+        {"glances", false},
         {"talking", "always"},
         {"hearing", "ai"},
         {"speaks", true},
@@ -57,7 +59,7 @@ const QJsonObject &defaults() {
 const QHash<QString, QStringList> &choices() {
     static const QHash<QString, QStringList> known{{"view", {"screen", "window"}}, {"confirm", {"risky", "always"}},
                                                    {"speed", {"calm", "balanced", "fast"}}, {"cookies", {"", "accept", "refuse", "ask"}},
-                                                   {"talking", {"always", "held"}}, {"hearing", {"ai", "here"}},
+                                                   {"decides", {"", "gemini", "jev"}}, {"talking", {"always", "held"}}, {"hearing", {"ai", "here"}},
                                                    {"voice", CodexVoice::voices() << "here"}, {"presentation", {"bar", "compact", "off"}}};
     return known;
 }

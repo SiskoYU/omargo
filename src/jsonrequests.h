@@ -34,6 +34,9 @@ public:
     void postJson(const QUrl &url, const QJsonObject &body, const Headers &headers, int timeout, const Done &done);
     void postForm(const QUrl &url, const Fields &fields, int timeout, const Done &done);
 
+    // Connects, for a request that comes in a moment.
+    void warmUp(const QUrl &url);
+
     // Whether an address stays on this PC, where no proxy has any business.
     static bool isThisPc(const QUrl &address);
     static Headers bearer(const QString &key);

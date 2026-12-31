@@ -5,6 +5,7 @@
 #include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSslConfiguration>
 
 namespace {
 
@@ -63,6 +64,17 @@ void JsonRequests::postForm(const QUrl &url, const Fields &fields, int timeout, 
     QNetworkRequest post = request(url, {}, timeout);
     post.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
     watch(network(url).post(post, encoded(fields)), done);
+}
+
+void JsonRequests::warmUp(const QUrl &url) {
+    if (url.scheme() != "https") {
+        network(url).connectToHost(url.host(), quint16(url.port(80)));
+        return;
+    }
+    // Without this the connection settles on HTTP/1.1, and the request opens another.
+    QSslConfiguration tls = QSslConfiguration::defaultConfiguration();
+    tls.setAllowedNextProtocols({QSslConfiguration::ALPNProtocolHTTP2, QSslConfiguration::NextProtocolHttp1_1});
+    network(url).connectToHostEncrypted(url.host(), quint16(url.port(443)), tls);
 }
 
 void JsonRequests::watch(QNetworkReply *reply, const Done &done) {

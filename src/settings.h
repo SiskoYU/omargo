@@ -32,6 +32,10 @@ class Settings : public QObject {
     Q_PROPERTY(QString cookies READ cookies WRITE setCookies NOTIFY changed)
     // The language the user speaks, such as "nl"; empty for what Voxtype is set to.
     Q_PROPERTY(QString speechLanguage READ speechLanguage WRITE setSpeechLanguage NOTIFY changed)
+    // The small model that is asked whether something is one plain thing to do, before the
+    // AI is: "gemini", "jev", or empty for none. See Decider.
+    Q_PROPERTY(QString decides READ decides WRITE setDecides NOTIFY changed)
+    Q_PROPERTY(bool glances READ glances WRITE setGlances NOTIFY changed)
     // "always": a tap on the shortcut, and Omargo listens until the next one;
     // "held": only while the shortcut is held down, and a tap is for typing.
     Q_PROPERTY(QString talking READ talking WRITE setTalking NOTIFY changed)
@@ -94,6 +98,11 @@ public:
     void setCookies(const QString &value) { set("cookies", value); }
     QString speechLanguage() const { return text("speechLanguage"); }
     void setSpeechLanguage(const QString &value) { set("speechLanguage", value); }
+    QString decides() const { return text("decides"); }
+    void setDecides(const QString &value) { set("decides", value); }
+    // Whether that one also gets to see the screen.
+    bool glances() const { return value("glances").toBool(); }
+    void setGlances(bool value) { set("glances", value); }
     QString talking() const { return text("talking"); }
     void setTalking(const QString &value) { set("talking", value); }
     QString hearing() const { return text("hearing"); }

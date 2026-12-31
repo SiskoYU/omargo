@@ -2002,6 +2002,29 @@ private slots:
         QCOMPARE(desk.built.size(), 1);
     }
 
+    // Which model that is, isn't left to guess, and a list that is just coming in doesn't
+    // break the test off.
+    void aTestSaysWhichModelItIsAbout() {
+        Desk desk;
+        desk.places.codexAccount = [](QObject *context, std::function<void(bool, bool, const QString &)> done) {
+            QTimer::singleShot(0, context, [done] { done(true, true, "Plus"); });
+        };
+        desk.places.codexModels = [](QObject *context, std::function<void(const QList<CodexEngine::Model> &)> done) {
+            QTimer::singleShot(30, context, [done] { done({{"quick-5", "Quick 5", true, true, "", true}}); });
+        };
+        desk.act = [](FakeEngine *engine, const Engine::Message &, int) { emit engine->failed(Engine::Problem::Limit, "Used up."); };
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        QSignalSpy tested(&providers, &Providers::tested);
+        providers.refreshOne("codex");
+        providers.test("codex");
+        QTRY_COMPARE(tested.size(), 1);
+        QCOMPARE(tested[0][2].toString(), QString("Used up."));
+        QCOMPARE(desk.built.last().model, QString("quick-5"));
+        QCOMPARE(providers.find("codex")["tests"].toString(), QString("Quick 5"));
+        QCOMPARE(providers.find("ollama")["tests"].toString(), QString());
+        QCOMPARE(providers.find("grok")["tests"].toString(), QString("The model that Grok picks itself"));
+    }
+
     // The key of a provider that isn't in use is still in the keyring then.
     void aTestReadsTheKeyItNeeds() {
         Desk desk;

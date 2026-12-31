@@ -4,6 +4,8 @@
 #include "hyprland.h"
 #include "labels.h"
 
+#include <QRegularExpression>
+
 #include <algorithm>
 
 namespace {
@@ -14,6 +16,21 @@ constexpr int silentFor = 5000;
 constexpr int neverSeenFor = 1500;
 // Between two commands of a list the shell has the terminal back for a moment.
 constexpr int stillBackAfter = 1000;
+
+// What is on show, in short, to tell whether anything of it changed.
+size_t inShort(const Window &window, const QList<Element> &elements) {
+    size_t all = qHashMulti(0, window.address, window.title, elements.size());
+    for (const Element &element : elements)
+        all = qHashMulti(all, element.role, element.name, element.value, element.enabled);
+    return all;
+}
+
+// It says itself that there is more to come.
+bool isBusy(const QList<Element> &elements) {
+    static const QRegularExpression busy("^\\W*(loading|please wait|one moment|just a moment|working|processing|signing (you )?in|connecting|searching|laden|bezig|even geduld|een moment|wordt geladen|zoeken|verbinden)\\b[^.!?…]{0,30}[.…\\s]*$",
+                                         QRegularExpression::CaseInsensitiveOption);
+    return std::any_of(elements.begin(), elements.end(), [](const Element &element) { return element.role.contains("progress") || (element.name.size() < 60 && busy.match(element.name).hasMatch()); });
+}
 
 } // namespace
 
@@ -169,8 +186,21 @@ void Lookout::weigh(const Window &window, const QList<Element> &elements, bool c
         return;
     }
     const QString word = among(m_order.words, m_order.button, window.title, elements, &text, m_order.inPart);
-    if (word.isEmpty())
+    if (word.isEmpty()) {
+        if (m_order.still <= 0)
+            return;
+        const size_t shown = inShort(window, elements);
+        if (m_readings == 1 || shown != m_shown || isBusy(elements))
+            m_same.start();
+        m_shown = shown;
+        if (m_anything && m_same.elapsed() >= m_order.still) {
+            Sight sight;
+            sight.what = Sight::Still;
+            sight.window = window;
+            end(sight);
+        }
         return;
+    }
     Sight sight{Sight::Word, word, text, window};
     sight.only = complete && called(word, elements) == 1;
     sight.atOnce = m_readings == 1;

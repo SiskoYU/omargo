@@ -10,6 +10,7 @@
 #include "debuglog.h"
 #include "gate.h"
 #include "input.h"
+#include "labels.h"
 #include "ownsettings.h"
 
 namespace {
@@ -409,6 +410,83 @@ bool isForTheLog(const QString &request) {
     return form.match(plainRequest(request)).hasMatch() || (form.match(plainRequest(two.captured(2))).hasMatch() && !DebugLog::complaint(two.captured(1)).isEmpty());
 }
 
+// What people say around a request when they talk, and what a small speech model makes of
+// "workspace 5": "Nice, thanks. Let's go to Workspace5". Only for what windows,
+// apps and workspaces are asked to do: "nice, copy that" asks for nothing.
+QString withoutStart(const QString &request) {
+    static const QRegularExpression before(
+        "^(?:(?:hey|hi|hello|ok|okay|oké|oke|k|alright|all right|right|well|so|and|then|now|also|just|please|yes|yeah|great|good|very good|very nice|nice|cool|awesome|excellent|perfect|thanks(?: a lot)?"
+        "|thank you(?: very much| so much)?|omargo|let's|let us|(?:can|could|shall) we|i want to|i'd like to|go ahead and|go (?:and|to)(?= (?:open|start|launch|close)\\b)"
+        "|hoi|hé|hee|ja|nou|dus|en|dan|nu|ook|even|goed|heel goed|mooi|prima|top|bedankt|dank je(?: wel)?|laten we|(?:kunnen|zullen) we|ik wil(?: graag)?)(?![\\w'])[\\s,.!-]*)+",
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    const QString said = request.simplified().replace(QChar(0x2019), '\'');
+    const auto match = before.match(said);
+    return match.hasMatch() && match.capturedLength() < said.size() ? said.mid(match.capturedLength()) : said;
+}
+
+QString loosely(const QString &request) {
+    static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    static const QRegularExpression after("[\\s,]+(?:here|over here|in here|hier|too|as well|again|ook|weer)$", loose),
+        kind("\\b(?:some (?:kind|sort) of|een of ander|een soort(?: van)?) ", loose),
+        going("^(?:going to|go (?:back|over) to|back to|take me (?:back )?to|bring me (?:back )?to|ga (?:maar |weer |terug )+naar|terug naar) ", loose),
+        closing("^close (?:off|out of) (?=\\S)", loose),
+        // "Workspace1", "work place 2", "werkruimte2".
+        glued("\\b(?:work[ -]?(?:space|place)s?|werk[ -]?(?:ruimte|plek|blad))(?: number| nummer)?[ -]?(\\d+)\\b", loose),
+        // "WorkspaceOne". Spoken it is two words, and "workspace to" is seen to below.
+        written("\\b(?:workspace|werkruimte)-?(one|two|three|four|five|six|seven|eight|nine|ten|een|twee|drie|vier|vijf|zes|zeven|acht|negen|tien)\\b", loose),
+        place("\\bwork[ -]?place(?= )", loose),
+        sounds("\\bworkspace (to|too|for|fore|won)$", loose);
+    QString rest = request;
+    if (rest.size() > 160)
+        return {};
+    // Twice, for "Okay, great. Can you also close the browser?" has them on both sides.
+    for (int i = 0; i < 2; ++i)
+        rest = plainRequest(withoutStart(rest));
+    rest.remove(kind).replace(going, "go to ").replace(closing, "close ").replace(glued, "workspace \\1").replace(written, "workspace \\1").replace(place, "workspace");
+    if (const auto match = sounds.match(rest); match.hasMatch()) {
+        const QString heard = match.captured(1).toLower();
+        rest = rest.left(match.capturedStart(1)) + (heard == "won" ? "1" : heard.startsWith('t') ? "2" : "4");
+    }
+    return rest.remove(after);
+}
+
+// The one window that goes by this name: "the browser", "Excel", "Pinta". With more of
+// them it is the one they work in, and otherwise nobody knows.
+Window windowCalled(const QString &name, Apps &apps, const QList<Window> &windows, const Learned *learned) {
+    const QString known = learned ? learned->find(name) : QString();
+    const App app = known.endsWith(".desktop") ? apps.find(known) : apps.find(name);
+    // A website that is an app of its own runs in a browser, and its class says so.
+    static const QSet<QString> browsers{"browser", "webbrowser", "internet", "web", "chrome", "chromium", "google", "brave", "edge", "microsoft", "vivaldi", "opera", "firefox", "helium", "default"},
+        small{"the", "my", "this", "that", "de", "het", "mijn", "dit", "deze", "die", "window", "app", "venster"};
+    QStringList words = Labels::words(name);
+    words.removeIf([](const QString &word) { return small.contains(word); });
+    const bool saysBrowser = std::all_of(words.begin(), words.end(), [](const QString &word) { return browsers.contains(word); });
+    const auto isOfApp = [&app](const Window &window) { return app.isValid() && (isSame(window.appClass, app.windowClass) || isSame(window.appClass + ".desktop", app.id)); };
+    const bool isThere = std::any_of(windows.begin(), windows.end(), isOfApp);
+    QList<Window> found;
+    for (const Window &window : windows) {
+        // Not by what is open in it: "close the letter" may be about the paper on the desk.
+        Window bare = window;
+        bare.title.clear();
+        bool named = false;
+        const bool meant = Gate::isMeant(name, bare, &named) && named;
+        if (isThere ? isOfApp(window) : meant && !(saysBrowser && window.appClass.contains("__")))
+            found << window;
+    }
+    const Window front = current(windows);
+    if (found.size() > 1 && front.isValid() && std::any_of(found.begin(), found.end(), [&front](const Window &window) { return window.isSame(front); }))
+        return front;
+    return found.size() == 1 ? found.first() : Window();
+}
+
+// "The browser" in "close the browser" and in "move the browser to workspace 2".
+QString shownName(const Window &window, Apps &apps) {
+    for (const App &app : apps.all())
+        if (isSame(window.appClass, app.windowClass) || isSame(window.appClass + ".desktop", app.id))
+            return app.name;
+    return window.appClass.section('.', -1);
+}
+
 } // namespace
 
 QString Instant::named(const QString &request) { return askedFor(plainRequest(request)).name; }
@@ -440,31 +518,227 @@ Instant::Command Instant::ahead(const QString &request, Apps &apps, const QList<
     if (rest)
         rest->clear();
     // A greeting isn't the first part of anything.
-    static const QRegularExpression greeting("^(?:(?:hey|hi|hello|ok|okay|oké|so|well|now|hoi|hé|hee|nou|dus|omargo|please|alsjeblieft)\\b[\\s,.!]*)+", QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
-    static const QRegularExpression parts("^(.{3,80}?)(?:(?:\\s*[,;]|[.!])\\s+(?:(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+)?"
-                                          "|\\s+(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+)(?=\\S)",
-                                          QRegularExpression::CaseInsensitiveOption);
-    const QString whole = request.simplified().remove(greeting);
-    const auto first = parts.match(whole);
-    if (!first.hasMatch())
-        return {};
-    Command command = match(first.captured(1), apps, windows, learned);
-    if (command.actions.size() != 1 || command.actions[0].type != Action::Open)
+    const QString whole = withoutStart(request);
+    QString left;
+    const QList<Command> known = inTurn(whole, apps, windows, learned, &left);
+    if (known.isEmpty() || left.isEmpty())
         return {};
     if (rest)
-        *rest = whole.mid(first.capturedEnd());
-    for (const App &app : apps.all())
-        if (app.id == command.actions[0].text)
-            // One more terminal is safe, and one that is there may be busy.
-            if (const Window there = windowOf(app, windows); there.isValid() && !Gate::isTerminal(there))
-                command = {{wentTo(there.address)}, tr("Going to %1").arg(app.name), {}, command.name};
+        *rest = left;
+    Command command = together(known);
+    if (command.actions.size() == 1 && command.actions[0].type == Action::Open)
+        for (const App &app : apps.all())
+            if (app.id == command.actions[0].text)
+                // One more terminal is safe, and one that is there may be busy.
+                if (const Window there = windowOf(app, windows); there.isValid() && !Gate::isTerminal(there))
+                    command = {{wentTo(there.address)}, tr("Going to %1").arg(app.name), {}, command.name};
     return command;
+}
+
+Instant::Command Instant::meanwhile(const QString &soFar, Apps &apps, const QList<Window> &windows, const Learned *learned, QString *rest) {
+    // "Go to the workspace to the right" isn't about the second one.
+    static const QRegularExpression goesOn("\\b(?:work[ -]?(?:space|place)|werk[ -]?(?:ruimte|plek|blad)) (?:to|too|for|fore|won)[\\s.,;…!?]*$", QRegularExpression::CaseInsensitiveOption);
+    if (goesOn.match(soFar).hasMatch())
+        return {};
+    // After "and" comes something, even though nobody knows what.
+    static const QRegularExpression more("(?:[,;]|\\b(?:and|then|en|dan|daarna))[\\s.…]*$", QRegularExpression::CaseInsensitiveOption);
+    const auto open = more.match(soFar);
+    QString left;
+    QList<Command> known = inTurn(withoutStart(open.hasMatch() ? soFar.left(open.capturedStart()) + ", …" : soFar), apps, windows, learned, &left);
+    if (rest)
+        *rest = left;
+    if (known.isEmpty())
+        return {};
+    if (!left.isEmpty()) {
+        // What comes next can change how this is done: a page opens in the browser by
+        // itself, and what is open already is only gone to when nobody knows the rest.
+        const auto opened = [&apps](const Command &command) {
+            const Action &action = command.actions.last();
+            return action.type == Action::Open ? apps.find(action.text) : App();
+        };
+        const App browser = apps.find("browser");
+        for (qsizetype i = 0; i < known.size(); ++i)
+            if (browser.isValid() && opened(known[i]).id == browser.id)
+                known = known.first(i);
+        if (known.isEmpty() || (known.size() == 1 && known[0].actions.size() == 1 && opened(known[0]).isValid() && windowOf(opened(known[0]), windows).isValid()))
+            return {};
+        return together(known);
+    }
+    // All of it is known, but it may have ended in the middle of a name. A workspace has
+    // none, and one too many there is nothing to regret.
+    Command command = together(known);
+    const auto isPlace = [](const Action &action) { return action.type == Action::Focus && action.window.startsWith("workspace:"); };
+    while (!command.actions.isEmpty() && !isPlace(command.actions.last()))
+        command.actions.removeLast();
+    if (command.actions.isEmpty())
+        return {};
+    return {command.actions, tr("Workspace %1").arg(command.actions.last().window.section(':', 1)), {}};
 }
 
 Instant::Command Instant::match(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned, const Binds *binds, const QVariantList &models, bool hasBar) {
     if (isForTheLog(request))
         return {{}, {}, "setting", {}, false, "mark", request.simplified()};
-    QString said = plainRequest(request);
+    const Command command = plainly(plainRequest(request), apps, windows, learned, binds, models, hasBar);
+    if (command.isValid())
+        return command;
+    const QString said = loosely(request);
+    if (said.isEmpty())
+        return {};
+    if (const Command one = aboutWindows(said, apps, windows, learned); one.isValid())
+        return one;
+    const QList<Command> all = inTurn(said, apps, windows, learned);
+    return all.isEmpty() ? Command() : together(all);
+}
+
+// Whatever comes after something that is opened would be about where that was, and it may
+// take seconds to come up. So nothing does, except for one more to open.
+static bool mayFollow(const QList<Instant::Command> &all) {
+    const auto opens = [](const Instant::Command &command) { return command.actions.last().type == Action::Open; };
+    for (qsizetype i = 1; i < all.size(); ++i)
+        if (opens(all[i - 1]) && !(opens(all[i]) && all[i].actions.size() == 1 && !Apps::isAddress(all[i].actions[0].text)))
+            return false;
+    return true;
+}
+
+Instant::Command Instant::together(QList<Command> all) {
+    Command whole = all.takeFirst();
+    for (const Command &one : std::as_const(all)) {
+        whole.actions << one.actions;
+        whole.say += ", " + one.say.left(1).toLower() + one.say.mid(1);
+        if (whole.name.isEmpty())
+            whole.name = one.name;
+    }
+    return whole;
+}
+
+// What is asked of windows, apps and workspaces, by someone who talks: loosely() has been
+// over it. Named: which window it is about doesn't depend on which has the focus.
+Instant::Command Instant::aboutWindows(const QString &said, Apps &apps, const QList<Window> &windows, const Learned *learned, bool *named) {
+    static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    if (named)
+        *named = false;
+    // "In workspace 2, open the drawing app".
+    static const QRegularExpression in(QString("^(?:in|on|op) (?:the |de |het )?(?:workspace|werkruimte) (\\w+),? (.+)$"), loose);
+    if (const auto match = in.match(said); match.hasMatch())
+        if (const int number = workspaceNumber(match.captured(1))) {
+            Command command = plainly(loosely(match.captured(2)), apps, windows, learned);
+            if (command.actions.size() != 1 || command.actions[0].type != Action::Open)
+                return {};
+            command.actions.prepend(wentTo("workspace:" + QString::number(number)));
+            if (named)
+                *named = true;
+            return command;
+        }
+
+    static const QRegularExpression moving(QString("^(?:move|send|put|bring|verplaats|zet|stuur|breng) (.+?) (?:over )?(?:to|on|onto|in|naar|op) ") + workspaceForm, loose);
+    if (const auto match = moving.match(said); match.hasMatch() && workspaceForWindow(said) == 0) {
+        const int number = workspaceNumber(match.captured(2));
+        const Window window = number ? windowCalled(match.captured(1), apps, windows, learned) : Window();
+        if (!window.isValid())
+            return {};
+        Action move = wentTo(window.address);
+        move.type = Action::MoveWindow;
+        move.text = QString::number(number);
+        if (named)
+            *named = true;
+        return {{move}, tr("%1 to workspace %2").arg(shownName(window, apps)).arg(number), {}};
+    }
+
+    static const QRegularExpression closes("^(?:close|sluit) \\S|\\S (?:sluiten|dichtdoen)$", loose);
+    if (closes.match(said).hasMatch()) {
+        // "Take this away and close the app" is more than that.
+        static const QRegularExpression more("[,;.!?]\\s|\\b(?:and|then|or|but|en|dan|daarna|of|maar)\\b", loose);
+        if (more.match(said).hasMatch())
+            return {};
+        // Knows what is no window: a tab, all of them, the other one.
+        const Closing wish = closing(said);
+        if (!wish.asked)
+            return {};
+        // "That thing in the browser" and "this email" are in a window. A "raam" is as
+        // often one in the wall, so that is for the AI as well.
+        static const QRegularExpression inside("\\b(?:in|on|of|from|at|inside|op|van|uit|bij|with|met|things?|ding(?:en)?|dingetje|one|screen|scherm|messages?|berichte?n?|e-?mails?|drawing|tekening|raam|ramen)\\b"
+                                               "|\\b(?:this|that|these|those|dit|dat|deze|die) (?:\\w+ )*(?:mail|inbox)\\b", loose);
+        if (inside.match(wish.called).hasMatch())
+            return {};
+        // "This" and "it" may be about something in the window, so those are for the AI.
+        static const QRegularExpression whole("^(?:(?:this|that|the|current|active|whole|my|dit|deze|dat|de|het|huidige|hele|mijn) )*(?:window|app|application|program|venster|programma|applicatie)$", loose);
+        const bool front = whole.match(wish.called).hasMatch();
+        const Window window = front ? current(windows) : windowCalled(wish.called, apps, windows, learned);
+        if (!window.isValid())
+            return {};
+        Action close = wentTo(window.address);
+        close.type = Action::CloseWindow;
+        if (named)
+            *named = !front;
+        return {{close}, front ? tr("Closing this window") : tr("Closing %1").arg(shownName(window, apps)), {}};
+    }
+
+    const Command command = plainly(said, apps, windows, learned);
+    const auto isKnown = [](const Action &action) { return action.type == Action::Open || action.type == Action::Focus || action.type == Action::MoveWindow || action.type == Action::CloseWindow; };
+    if (command.actions.isEmpty() || !std::all_of(command.actions.begin(), command.actions.end(), isKnown))
+        return {};
+    if (named)
+        *named = std::none_of(command.actions.begin(), command.actions.end(), [](const Action &action) { return action.type == Action::MoveWindow || action.type == Action::CloseWindow; });
+    return command;
+}
+
+// "Go to workspace 3 and open Excel there": what it begins with, for as long as that is
+// known. Rest: what is left after that. Without it all has to be known, or nothing is.
+QList<Instant::Command> Instant::inTurn(const QString &said, Apps &apps, const QList<Window> &windows, const Learned *learned, QString *rest) {
+    static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    static const QRegularExpression between("(?:\\s*[,;]|[.!?])\\s+(?:(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+)?(?=\\S)|\\s+(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+(?=\\S)", loose),
+        there("\\s+(?:there|daar)$", loose);
+    QList<Command> all;
+    if (rest)
+        rest->clear();
+    for (qsizetype at = 0; at < said.size();) {
+        // A comma also comes after "in workspace 2".
+        Command one;
+        qsizetype end = at, next = at;
+        bool named = false;
+        for (int longer = 0; longer < 2 && !one.isValid() && next < said.size(); ++longer) {
+            const auto stop = between.match(said, next);
+            end = stop.hasMatch() ? stop.capturedStart() : said.size();
+            next = stop.hasMatch() ? stop.capturedEnd() : said.size();
+            QString part = loosely(said.mid(at, end - at));
+            // Where the one before it went.
+            if (!all.isEmpty() && all.last().actions.last().type == Action::Focus)
+                part.remove(there);
+            one = aboutWindows(part, apps, windows, learned, &named);
+        }
+        // What "this window" is changes with the one before it.
+        bool goes = one.isValid() && all.size() < 4 && (all.isEmpty() || named)
+            // Ahead of the rest nothing goes that could be missed: what comes next may change it.
+            && (!rest || std::all_of(one.actions.begin(), one.actions.end(), [](const Action &action) { return action.type == Action::Open || action.type == Action::Focus; }));
+        // "Open the browser and go to example.com" is one page, in the browser that opens those.
+        if (goes && !all.isEmpty() && one.actions.size() == 1 && one.actions[0].type == Action::Open && Apps::isAddress(one.actions[0].text)
+            && all.last().actions.last().type == Action::Open)
+            if (const App browser = apps.find("browser"); browser.isValid() && all.last().actions.last().text == browser.id)
+                all.last().actions.removeLast();
+        if (!all.isEmpty() && all.last().actions.isEmpty())
+            all.removeLast();
+        goes = goes && mayFollow(all + QList<Command>{one});
+        if (!goes) {
+            if (!rest)
+                return {};
+            // "In workspace 2, open a drawing app": there it is, whichever app that will be.
+            static const QRegularExpression in("^(?:in|on|op) (?:the |de |het )?(?:work ?(?:space|place)|werk ?(?:ruimte|plek|blad)) ?(\\w+),? "
+                                               "(?=(?:(?:can|could|would|will) you |(?:kun|kan|wil) je |please )*(?:open|start|launch)\\b)", loose);
+            if (const auto match = in.match(said); at == 0 && match.hasMatch())
+                if (const int number = workspaceNumber(match.captured(1))) {
+                    *rest = said.mid(match.capturedEnd());
+                    return {{{wentTo("workspace:" + QString::number(number))}, tr("Workspace %1").arg(number), {}}};
+                }
+            *rest = all.isEmpty() ? QString() : said.mid(at);
+            return all;
+        }
+        all << one;
+        at = next;
+    }
+    return all.size() < 2 && !rest && !all.isEmpty() && all[0].actions[0].type != Action::Open ? QList<Command>() : all;
+}
+
+Instant::Command Instant::plainly(const QString &said, Apps &apps, const QList<Window> &windows, const Learned *learned, const Binds *binds, const QVariantList &models, bool hasBar) {
     if (said.isEmpty())
         return {};
 
@@ -480,7 +754,7 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
     }
     // What is opened there, and not what is there already.
     if (QString what = said; const int number = workspaceAfter(&what)) {
-        Command command = match(what, apps, windows, learned, binds);
+        Command command = plainly(what, apps, windows, learned, binds);
         if (command.actions.size() != 1 || command.actions[0].type != Action::Open)
             return {};
         command.actions.prepend(wentTo("workspace:" + QString::number(number)));

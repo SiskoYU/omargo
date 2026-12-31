@@ -63,6 +63,7 @@ Before you activate any provider that sends data off your PC, Omargo displays a 
 - **Open window titles** (private apps appear only as a hidden placeholder) and the **controls and field values** of the active window — never password fields.
 - **Your custom instructions** and **desktop shortcut descriptions**.
 - **For subscriptions and API keys only:** your list of installed app names (excluding private apps) and off-screen controls on web pages so the AI doesn't need to scroll blindly.
+- **For the optional [quick help](#quick-help-with-simple-requests):** your request goes to Google or TypeSafe too, and with the quick look turned on, pictures of your screen go to Google.
 - **Voice audio (Codex only, optional):** When **Settings → Privacy → What understands your voice** is set to **The AI**, Codex receives raw voice audio for better recognition of names, accents, and mixed languages. With every other provider, speech is transcribed locally by Voxtype first.
 
 ### While you start typing or listening (pre-warming)
@@ -75,6 +76,49 @@ To keep responses snappy, Omargo warms up the connection as soon as you type the
 | **Other local servers on this PC** | Sends Omargo's system prompt (including your instructions and shortcuts) with `"Hi"` (`max_tokens: 1`) so the model is loaded and primed |
 | **Remote servers, ChatGPT, and API keys** | Opens the TCP/TLS connection only — no HTTP payload is sent |
 | **Codex, Claude Code, Antigravity, Grok** | Starts the local CLI session with Omargo's system prompt (your instructions, shortcuts, and app names) and tools so it is ready when you submit |
+
+## Quick help with simple requests
+
+Optional, and off until you turn it on in **Settings → AI**. It works beside any AI, and only for requests that Omargo doesn't recognize by itself.
+
+| | Gemini Decision | Jev |
+|---|---|---|
+| **Company** | Google | TypeSafe |
+| **Model** | `gemini-decision-2` | `jev-preview` |
+| **Key from** | [Google AI Studio](https://aistudio.google.com/apikey) | [TypeSafe console](https://console.typesafe.ai/keys) |
+| **Endpoint** | `generativelanguage.googleapis.com` | `api.typesafe.ai` |
+
+- **What it gets:** What you said or typed (up to 120 characters), the names of the apps in your launcher, and the names of the open apps with their workspaces. No window titles, no private apps, and no pictures unless you turn on the [quick look](#quick-look-at-the-screen). While Omargo listens it also gets what you say to somebody else, as your AI does.
+- **What it can do:** Pick from a list: open an app, go to a workspace or window, move a window to a workspace, or close one. Closing asks first if you have that turned on. Below 75% certainty (90% for closing), or without an answer within a second, your AI handles the request.
+- **Testing the key:** **Test** asks for a made-up workspace, with nothing of yours in it, and shows how long the answer took. It also runs when you save a key.
+
+Measured on 31 December 2026 from a PC in Europe, one try each, with 94 made-up requests in English and Dutch, 60 apps and five open windows. 43 were one simple thing (Omargo knew two of those by itself), and 51 were for the AI, such as *"Open a new tab in Firefox"*:
+
+| | Gemini Decision | Jev (`jev-preview`) | Jev (`jev-latest`) |
+|---|---:|---:|---:|
+| Did the right thing at once | 36 / 41 | 36 / 41 | 27 / 41 |
+| Left a simple thing to the AI | 5 | 5 | 14 |
+| Did something wrong | 0 | 0 | 0 |
+| Answer time (median / 95%) | 0.12 / 0.20 s | 0.14 / 0.24 s | 0.14 / 0.22 s |
+
+### Quick look at the screen
+
+A second switch, for Gemini only, also off until you turn it on. It checks whether your task is done, or whether the page or window that Omargo waits for is there. It never decides what to do.
+
+- **What it gets:** A picture of your screen (or the active window only, as set in **Settings → Privacy**) with private apps blacked out, what you asked, what you asked in the five minutes before, and the steps Omargo took, such as *Click "Mail"*. Typed text isn't in those steps, but the picture shows whatever is on your screen. While waiting it gets at most a few new pictures per second, only when something changed. Nothing is sent while the screen is locked. [Google says](https://aistudio.google.com/docs/models/gemini-decision-2#pricing) it uses what it gets with a key without billing to improve its products, and not with a paid one.
+- **After a task:** It looks at the same moment as your AI. With at least 90% certainty, and nothing to tell you, you get your PC back while your AI finishes its answer. When your AI wants to do more, Omargo goes on, or asks first if you are busy.
+- **While waiting:** With at least 95% certainty the wait at the end of a series of steps stops.
+
+Measured on 31 December 2026 through Omargo's own code with pictures of made-up screens, twice, with the same outcome:
+
+| | After a task | While waiting |
+|---|---:|---:|
+| Saw that it was done, or there | 28 / 38 | 21 / 24 |
+| Left it to the AI, or waited on | 10 | 3 |
+| Said so when it wasn't | 0 / 71 | 0 / 22 |
+| Answer time (median / 90%) | 0.3 / 0.5 s | 0.3 / 0.5 s |
+
+The certainty limits were chosen with these same drawn screens, so expect somewhat less on real ones.
 
 ## CLI-backed subscriptions
 
@@ -90,4 +134,28 @@ For **Codex**, **Claude Code**, **Antigravity**, and **Grok**, Omargo runs the v
 
 ## Testing your setup
 
-Open **Settings → AI**, select your provider and model, and click **Test model**. Omargo sends a single synthetic test image containing three buttons (nothing from your desktop) and checks that the model can see the image and press the right button.
+Open **Settings → AI**, select your provider and model, and click **Test model**. Nothing from your desktop is sent. The card names the model that is tested, also when you haven't picked one yourself.
+
+- **Subscriptions and API keys** get what a real request has: Omargo's instructions, all of its tools, and a made-up window with a list of its controls. The model has to press the button of a certain color, which is only visible in the picture, and then click something that isn't in the list. The time counts until it begins. Starting the CLI behind it is shown separately, since Omargo normally does that before you ask.
+- **Models on your own server** get one synthetic image with three buttons and a short question. **Find the best settings** measures their speed.
+
+### Comparing your AIs
+
+**Settings → AI → Compare your AIs** gives every model you tick the same eight made-up requests, one model at a time:
+
+- four in a made-up music app: press a named button, type a word in the search field, press the button that does what you describe, and circle the right one;
+- two for a button of a certain color, which the list of controls doesn't mention;
+- two for something that is only in the picture.
+
+Subscriptions and API keys get them in one conversation with the CLI started beforehand, as in real use. A model on your own server gets each request separately, in the short form Omargo uses for those.
+
+| Result | What it means |
+|---|---|
+| **Seconds** | Until the model begins to do something: the median of all requests, with the quickest and slowest below it |
+| **Whole request** | Until the model has said that it is done. In real use, the time your apps need comes on top |
+| **Right** | The first six requests |
+| **Places in the picture** | The last two. A model that takes much longer for these shows that time too. You notice it in apps that don't name their controls |
+
+These requests are easy, so they don't show how smart a model is with harder work. Speed also changes through the day, and a few tenths of a second mean little. Try the best two with work of your own.
+
+A comparison counts towards your plan like eight small requests per model, and with an API key you pay for them. The results stay on your PC in `~/.local/state/omargo/speed.json` (model names and figures only) until you press **Clear**.

@@ -139,6 +139,10 @@ signals:
     // Everything that steer() added has reached the AI, so what it calls from here
     // on it wrote knowing that. An engine that can't tell doesn't say it.
     void caughtUp();
+    // What send() was given goes to the AI now. Until then the program behind it was still
+    // starting, which it has behind it when warmUp() came first. An engine that starts
+    // nothing doesn't say it.
+    void sentOff();
     // The answer as it is written, in pieces.
     void textDelta(const QString &text);
     void turnFinished(const QString &text);

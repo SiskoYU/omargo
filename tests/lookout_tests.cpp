@@ -309,6 +309,45 @@ private slots:
         QTRY_COMPARE(second, 1);
     }
 
+    // What comes at all moves something until then.
+    void endsWhenNothingMoves_data() {
+        QTest::addColumn<QString>("then");
+        QTest::addColumn<int>("what");
+        QTest::newRow("still") << "nothing" << int(Lookout::Sight::Still);
+        QTest::newRow("something moves") << "moves" << int(Lookout::Sight::TooLate);
+        QTest::newRow("it says that it loads") << "loads" << int(Lookout::Sight::TooLate);
+        QTest::newRow("a bar that fills") << "bar" << int(Lookout::Sight::TooLate);
+        QTest::newRow("it comes") << "comes" << int(Lookout::Sight::Word);
+        QTest::newRow("nobody wants that") << "unwanted" << int(Lookout::Sight::TooLate);
+    }
+    void endsWhenNothingMoves() {
+        QFETCH(QString, then);
+        QFETCH(int, what);
+        Post post;
+        QElapsedTimer since;
+        since.start();
+        post.scene = [&](int reading) {
+            QList<Element> all{thing("text", "Overview")};
+            if (then == "moves")
+                all << thing("text", QString("Row %1").arg(reading));
+            else if (then == "loads")
+                all << thing("text", "Loading the stock…");
+            else if (then == "bar")
+                all << thing("progress bar", "");
+            else if (then == "comes" && since.elapsed() > 100)
+                all << thing("text", "Total");
+            return all;
+        };
+        Lookout::Order order = forWords({"Total"});
+        order.most = 700;
+        order.still = then == "unwanted" ? 0 : 250;
+        post.start(order);
+        QTRY_COMPARE(post.found.size(), 1);
+        QCOMPARE(int(post.found[0].what), what);
+        if (then == "nothing")
+            QVERIFY(since.elapsed() >= 250 && since.elapsed() < 650);
+    }
+
     void aClockIsNoNews() {
         Post post;
         post.scene = [](int reading) { return QList<Element>{thing("text", QString("12:00:%1").arg(reading)), thing("text", QString("Export %1% complete").arg(reading))}; };

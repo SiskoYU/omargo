@@ -538,6 +538,89 @@ private slots:
         }
     }
 
+    // Said aloud, with all that people say around it, and as a small speech model hears it.
+    void understandsWhatIsSaidAloud_data() {
+        QTest::addColumn<QString>("request");
+        QTest::addColumn<QString>("what");
+        const auto row = [](const char *request, const char *what) { QTest::newRow(request) << QString::fromUtf8(request) << what; };
+        row("Alright, let's open up a calculator", "open omacalc.desktop");
+        row("Very good, thank you. Now open the calculator here.", "open omacalc.desktop");
+        row("Let's go and open some kind of calculator", "open omacalc.desktop");
+        row("Mooi, laten we de rekenmachine openen", "open omacalc.desktop");
+        row("Go to Workspace3", "focus workspace:3");
+        row("Workplace 2.", "focus workspace:2");
+        row("Go to WorkspaceFive.", "focus workspace:5");
+        row("Okay, workspace-three.", "focus workspace:3");
+        row("Okay, now going to work space 4", "focus workspace:4");
+        row("Go back to workspace two", "focus workspace:2");
+        row("go to workspace too", "focus workspace:2");
+        row("Ga maar naar werkplek 5", "focus workspace:5");
+        row("Great. Can you close the game?", "close 0x4");
+        row("Close the editor please", "close 0x1");
+        row("Close the app", "close 0x1");
+        row("Sluit het spel", "");
+        row("Sluit de editor maar", "close 0x1");
+        row("Close off the editor", "close 0x1");
+        row("Move the game to workspace 2", "move 0x4 to 2");
+        row("Zet de editor op werkruimte 3", "move 0x1 to 3");
+        row("Go to workspace 3 and open the calculator there", "focus workspace:3, open omacalc.desktop");
+        row("Okay, go to workspace 3, then open the calculator", "focus workspace:3, open omacalc.desktop");
+        row("In workspace 2, open the calculator", "focus workspace:2, open omacalc.desktop");
+        row("Open the calculator and open Telegram", "open omacalc.desktop, open org.telegram.desktop.desktop");
+        // In the browser that opens pages, that is one page.
+        row("Open the browser and go to example.com", "open https://example.com");
+        // Two of them, and neither is in front.
+        row("Close Firefox", "");
+        row("Move Firefox to workspace 2", "");
+        for (const char *more : {"Close this", "Close it", "Can you close that?", "Close the tab", "Close the page and the editor", "Close the letter", "Close everything in the editor",
+                                 "Take all of this away and close the app", "Close the editor and stop listening", "Close the editor and then close the app", "Don't close the editor", "I'll close the editor",
+                                 "Why did you close the editor?", "Close the door", "Move the picture to workspace 2", "Move the editor to the left", "Move the editor to workspace 14",
+                                 "Open the calculator and go to workspace 3", "Open the calculator and close the app", "Open Firefox and go to example.com", "Open the calculator and add two and two",
+                                 "Nice, copy that", "Great, undo", "And then play", "So stop", "He said go to workspace 3", "Go to workspace 3 and 4", "Go to workspace 3 and tell me what is there",
+                                 "In workspace 2, what is open?", "Thank you very much", "Let's go",
+                                 // What is in a window, and what is in the wall.
+                                 "Close that thing in the editor", "Close this thing in the game", "Sluit dat ding in de editor", "Can you close this email?", "Close this drawing", "Close one of the editor",
+                                 "Kun je het raam even dichtdoen?", "Sluit het raam even", "Can you shut the window?", "Shut the window", "Okay, great", "Go to the third row"})
+            QTest::newRow(qPrintable("ai: " + QString(more))) << QString(more) << QString();
+    }
+    void understandsWhatIsSaidAloud() {
+        fillDesktop();
+        QFETCH(QString, request);
+        QFETCH(QString, what);
+        Apps apps({m_mine, m_shared});
+        const QList<Window> windows{window("0x1", "org.example.Editor", "Letter", 0), window("0x3", "firefox", "Older", 3), window("0x2", "firefox", "News", 1),
+                                    window("0x4", "com.example.Game", "Level 3", 4)};
+        QCOMPARE(shown(Instant::match(request, apps, windows)), what);
+    }
+
+    // The one they work in, when there are more of them.
+    void closesTheOneInFront() {
+        fillDesktop();
+        Apps apps({m_mine, m_shared});
+        const QList<Window> windows{window("0x2", "firefox", "News", 0), window("0x3", "firefox", "Older", 1), window("0x1", "org.example.Editor", "Letter", 2)};
+        QCOMPARE(shown(Instant::match("Close the browser", apps, windows)), QString("close 0x2"));
+        QCOMPARE(shown(Instant::match("Close Firefox", apps, windows)), QString("close 0x2"));
+        QCOMPARE(shown(Instant::match("Move the browser to workspace 4", apps, windows)), QString("move 0x2 to 4"));
+        QCOMPARE(shown(Instant::match("Close the editor", apps, windows)), QString("close 0x1"));
+        QVERIFY(!Instant::match("Close the editor", apps, {}).isValid() && !Instant::match("Close the app", apps, {}).isValid());
+    }
+
+    // A website that is an app of its own isn't the browser, whatever its class says.
+    void aWebAppIsNotTheBrowser() {
+        fillDesktop();
+        Apps apps({m_mine, m_shared});
+        const Window web = window("0x1", "chrome-web.whatsapp.com__-Default", "Chats", 0), browser = window("0x2", "chromium", "News", 1);
+        for (const char *name : {"browser", "web browser", "Chrome"}) {
+            const QString called = name;
+            QCOMPARE(shown(Instant::match("Close the " + called, apps, {web, browser})), called == "Chrome" ? QString() : QString("close 0x2"));
+            QCOMPARE(shown(Instant::match("Can you close the " + called + "?", apps, {web})), QString());
+            QCOMPARE(shown(Instant::match("Move the " + called + " to workspace 4", apps, {web})), QString());
+        }
+        QCOMPARE(shown(Instant::match("Move the browser to workspace 4", apps, {web, browser})), QString("move 0x2 to 4"));
+        QCOMPARE(shown(Instant::match("Close Chrome", apps, {web, window("0x3", "google-chrome", "News", 1)})), QString("close 0x3"));
+        QCOMPARE(shown(Instant::match("Can you close WhatsApp?", apps, {web, browser})), QString("close 0x1"));
+    }
+
     void knowsTheDesktopsShortcuts() {
         fillDesktop();
         Apps apps({m_mine, m_shared});
@@ -733,6 +816,10 @@ private slots:
         QTest::newRow("a sentence of its own") << "Open Firefox. Then look for boats." << app;
         QTest::newRow("after a greeting") << "Okay, open Firefox. And do permanent listening." << app;
         QTest::newRow("only after a greeting") << "Okay, open Firefox." << QString();
+        QTest::newRow("a workspace") << "Go to workspace 3 and write a letter" << "focus workspace:3";
+        QTest::newRow("more than one") << "Okay, go to workspace 3, open Firefox and look for boats" << "focus workspace:3, " + app;
+        QTest::newRow("until something that could be missed") << "Go to workspace 3 and close the window" << "focus workspace:3";
+        QTest::newRow("not moving either") << "Move this window to workspace 3 and write a letter" << QString();
         QTest::newRow("only that") << "open firefox" << QString();
         QTest::newRow("unknown") << "open the blue thing and write hello" << QString();
         QTest::newRow("not opening") << "close window and open firefox" << QString();
@@ -760,6 +847,7 @@ private slots:
         QTest::newRow("a sentence") << "Okay, open Firefox. And do permanent listening." << "do permanent listening.";
         QTest::newRow("and") << "open firefox and search for boats" << "search for boats";
         QTest::newRow("dutch") << "Open Firefox en blijf luisteren" << "blijf luisteren";
+        QTest::newRow("where") << "Right, so in workspace 4, can you open a painting app?" << "can you open a painting app?";
         QTest::newRow("nothing") << "open firefox" << QString();
     }
     void whatIsLeftAfterTheFirstPart() {
@@ -770,6 +858,46 @@ private slots:
         QString rest = "something";
         QCOMPARE(Instant::ahead(request, apps, {}, nullptr, &rest).isValid(), !left.isEmpty());
         QCOMPARE(rest, left);
+    }
+
+    // It may end anywhere, also in the middle of a word.
+    void beginsWithWhatWasSaidSoFar_data() {
+        QTest::addColumn<QString>("soFar");
+        QTest::addColumn<QString>("begins");
+        const auto row = [](const char *soFar, const char *begins) { QTest::newRow(soFar) << QString::fromUtf8(soFar) << begins; };
+        row("Alright, let's go to Workspace 5.", "focus workspace:5");
+        row("Go to workspace 3 and", "focus workspace:3");
+        row("Go to workspace 3, and then...", "focus workspace:3");
+        row("Go to workspace 3 and open Fire", "focus workspace:3");
+        // More may come after the name: "Firefox settings".
+        row("Go to workspace 3 and open Telegram", "focus workspace:3");
+        row("Go to workspace 3 and open Telegram and", "focus workspace:3, open org.telegram.desktop.desktop");
+        // The page that may come next opens in a browser by itself.
+        row("Go to workspace 3 and open the browser and", "focus workspace:3");
+        row("Open the browser and", "");
+        row("Open the browser and go to", "");
+        // It is open, and what comes next tells whether they want one more.
+        row("Open Files and", "");
+        row("Open Files and open Telegram and", "open folio.desktop, open org.telegram.desktop.desktop");
+        row("Go to workspace to and open the", "focus workspace:2");
+        row("In workspace 4, can you open", "focus workspace:4");
+        row("In workspace 4, can you open up a painting app and sketch", "focus workspace:4");
+        row("Op werkruimte 2, kun je iets openen", "");
+        row("In workspace 2, open Telegram", "focus workspace:2");
+        row("Open Telegram", "");
+        row("Open Telegram and", "open org.telegram.desktop.desktop");
+        row("Open Telegram, dan", "open org.telegram.desktop.desktop");
+        for (const char *more : {"Go to", "Go to workspace", "Close this window", "Close this window and", "Move this window to workspace 2", "Move this window to workspace 2 and", "Volume up",
+                                 "In workspace 2, what is", "In workspace 2", "And", "", "Go to example.com", "If you go to workspace 3 and", "What is on workspace 3",
+                                 "Go to the workspace to", "Switch to the workspace for...", "Go to workspace too"})
+            QTest::newRow(qPrintable("not yet: " + QString(more))) << QString(more) << QString();
+    }
+    void beginsWithWhatWasSaidSoFar() {
+        QFETCH(QString, soFar);
+        QFETCH(QString, begins);
+        fillDesktop();
+        Apps apps({m_mine, m_shared});
+        QCOMPARE(shown(Instant::meanwhile(soFar, apps, {window("0x1", "org.example.Editor", "Letter", 0), window("0x2", "folio", "Pictures", 1)})), begins);
     }
 
     void listeningAllTheTimeIsASetting_data() {

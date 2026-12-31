@@ -7,7 +7,7 @@
 ## What it does
 
 - **Controls your real apps, end to end.** Ask *"Summarize Q1 sales and email it to Alex"*, *"Fill in this form"*, or *"Turn on dark mode"* and Omargo operates your desktop step by step with an enlarged accent-colored pointer while you watch. It fills entire forms in one pass and verifies every field before asking to submit, enters full spreadsheet tables with formulas, finds files and folders by partial name, and reviews its own edits or drawings afterward to fix small mistakes.
-- **Instant desktop commands, no AI wait.** Everyday actions execute locally right away: opening or switching apps, moving windows and switching workspaces, volume, media playback, brightness, scrolling, copy/paste/undo, locking the screen, screenshots, triggering any named Hyprland shortcut (*"full screen"*), clicking unambiguous buttons (*"press Save"*), and controlling Omarchy's screen recorder (*"record the screen with sound"*).
+- **Instant desktop commands, no AI wait.** Everyday actions execute locally right away: opening or switching apps, moving windows and switching workspaces, volume, media playback, brightness, scrolling, copy/paste/undo, locking the screen, screenshots, triggering any named Hyprland shortcut (*"full screen"*), clicking unambiguous buttons (*"press Save"*), and controlling Omarchy's screen recorder (*"record the screen with sound"*). While you talk, Omargo already starts on the first part: in *"go to workspace 3 and open the calculator"* you are on workspace 3 before you finish the sentence.
 - **Hands-free voice or quick typing.** Tap `Super + Alt + O` to keep listening or hold it for push-to-talk. Steer a running task aloud (*"no, not that one"*), pause or cancel (*"wait"*, *"stop"*), or confirm prompts by voice. Echo cancellation filters out your speakers and it pauses automatically during calls.
 - **Learns your personal names & watches in the background.** Ask *"Open my notes"* once and Omargo remembers what it opens locally so next time is instant without AI. Ask *"Tell me when the build finishes"* and it monitors that window or terminal command without burning AI calls.
 - **Native and fast.** A single ~6 MB C++ / Qt Quick app talking directly to Hyprland, Wayland, and the accessibility bus. Opens in ~3 ms, uses 0% CPU at rest, and follows your Omarchy theme live. See [Benchmarks](docs/performance.md).
@@ -82,6 +82,15 @@ Change frequent settings without opening Settings (works instantly in English an
 
 With cloud and subscription AIs, natural phrasing works too (*"use a faster model"*, *"only look at the active window"*). Omargo always confirms before expanding screen or microphone access, switching AIs, or turning off debug logging via the AI.
 
+### Faster simple requests (optional)
+
+Two switches in **Settings → AI**, both off until you turn them on:
+
+- **Quick help with simple requests** covers the many other ways to ask for an app, window or workspace, such as *"I need something to draw with"*. A small model decides in about 0.15 s whether it is one simple thing. If it isn't sure, your AI handles it as before. Choose Gemini Decision (Google) or Jev (TypeSafe), with your own key.
+- **Quick look at the screen** (Gemini only) checks in about 0.3 s whether a task is done or a page has loaded, so you get your PC back sooner. This sends pictures of your screen to Google. Your AI keeps the last word.
+
+See [what they send and how well they work](docs/providers.md#quick-help-with-simple-requests).
+
 ### On-screen guidance
 
 When you'd rather click things yourself, ask where something is (*"Where do I turn on dark mode?"*). Omargo overlays numbered arrows, circles, and labels on the target window without clicking anything, and clears them automatically when the window closes or changes page.
@@ -121,6 +130,7 @@ omargo toggle | listen | talk | talk-end | ask "…" | stop | settings | status 
 | **API key** *(Preview)* | Key for OpenAI, Anthropic, Google Gemini, Mistral, or OpenRouter | That provider (or the selected model's provider via OpenRouter) |
 | **Another server** | Any OpenAI-compatible Chat Completions endpoint with vision + tools | That server |
 
+- **Compare your AIs:** Not sure which one to use? **Settings → AI → Compare your AIs** gives every model you tick the same eight made-up requests and shows how quickly each begins and what it got right. See [how it measures](docs/providers.md#comparing-your-ais).
 - **Local models:** For a 6 GB GPU, start with `ollama pull qwen3.5:4b` (or `qwen3.5:9b` with 8+ GB VRAM). Use **Test model** and **Find the best settings** in Settings to tune speed and certify pointing accuracy for your hardware. See [Local models](docs/local-models.md).
 - **Subscriptions & Fast mode:** CLI-backed subscriptions (`Codex`, `Claude Code`, `Antigravity`, `Grok`) run the vendor's tool as you installed and signed in to it, strictly sandboxed to Omargo's desktop tools — no shell, file, or web access. ChatGPT and Codex support optional **Fast mode** for quicker responses (uses your plan 2–2.5× faster). See [AI providers & privacy](docs/providers.md) for verified vs. Preview status, pre-warming, and vendor terms.
 - **Browser accessibility:** GTK, Qt, and Firefox apps expose buttons and fields automatically. For **Chromium, Chrome, Brave, Edge, and Vivaldi**, enable **Settings → General → Buttons and fields on web pages** (along with **Start when you log in**) and restart the browser. That lets Omargo read page controls directly, fill entire forms in one pass, and reach off-screen elements instead of relying on screenshots alone.

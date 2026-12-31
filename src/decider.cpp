@@ -1,0 +1,438 @@
+#include "decider.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QPointer>
+#include <QRegularExpression>
+
+#include "gate.h"
+#include "secrets.h"
+#include "settings.h"
+
+namespace {
+
+// Both allow 255.
+const int mostApps = 240, mostWindows = 60;
+// What is longer is seldom one plain thing.
+const int longest = 120;
+// How sure it has to be. What is closed may have something in it.
+const double sure = 0.75, surer = 0.9;
+// The same for what it sees. With made-up screens where something wasn't done yet it never
+// said more than 0.87, and where it wasn't there yet never more than 0.92: that was both
+// times a video that was still loading.
+const double sureDone = 0.9, sureThere = 0.95;
+
+const QString none = QStringLiteral("none");
+
+QJsonObject choice(const QString &instructions, const QJsonObject &criteria) {
+    return {{"type", "choice"}, {"instructions", instructions}, {"criteria", criteria}};
+}
+
+// Two with one name can't be told apart, so neither of them is there to pick.
+QHash<QString, App> byName(Apps &apps) {
+    QHash<QString, App> all;
+    QSet<QString> twice;
+    for (const App &app : apps.all()) {
+        const QString name = app.name.simplified().left(100);
+        if (name.isEmpty() || name == none || twice.contains(name))
+            continue;
+        if (all.contains(name)) {
+            all.remove(name);
+            twice.insert(name);
+        } else if (all.size() < mostApps) {
+            all.insert(name, app);
+        }
+    }
+    return all;
+}
+
+QString nameOf(const Window &window) {
+    // Without a class the Gate goes by the title, and that stays here.
+    return !window.appName.isEmpty() ? window.appName : window.itsApp().isEmpty() ? QStringLiteral("an app without a name") : Gate::nameOf(window);
+}
+
+int numberOf(const QString &workspace) {
+    bool ok = false;
+    const int number = workspace.toInt(&ok);
+    return ok && number >= 1 && number <= 10 ? number : 0;
+}
+
+struct Pick {
+    QString what;
+    double sure = 0;
+};
+Pick picked(const QJsonObject &answers, const QString &question) {
+    const QJsonObject answer = answers.value(question).toObject();
+    const QString what = answer.value("choice").toString();
+    // Confidence means something else with each of them, and the chance doesn't.
+    const QJsonValue chance = answer.value("probabilities").toObject().value(what);
+    return {what, what.isEmpty() ? 0 : chance.isDouble() ? chance.toDouble() : answer.value("confidence").toDouble()};
+}
+
+} // namespace
+
+Decider::Decider(Settings *settings, Secrets *secrets, QObject *parent) : Decider(settings, secrets, Places(), parent) {}
+
+Decider::Decider(Settings *settings, Secrets *secrets, const Places &places, QObject *parent)
+    : QObject(parent), m_settings(settings), m_secrets(secrets), m_places(places) {
+    connect(settings, &Settings::changed, this, [this] {
+        if (m_keyOf != chosen()) {
+            m_key.clear();
+            m_keyOf.clear();
+            m_asked.clear();
+            m_restsFor = m_blindFor = 0;
+            m_warm.invalidate();
+            endTest({});
+            setTrouble({});
+        }
+        emit changed();
+    });
+}
+
+QString Decider::chosen() const {
+    const QString which = m_settings->decides();
+    return which == "gemini" || which == "jev" ? which : QString();
+}
+
+bool Decider::hasKey() const { return !chosen().isEmpty() && m_settings->providerOption(account(chosen()), "key") == "saved"; }
+
+void Decider::setTrouble(const QString &trouble) {
+    if (m_trouble == trouble)
+        return;
+    m_trouble = trouble;
+    emit changed();
+}
+
+void Decider::setKey(const QString &key, bool andTest) {
+    const QString which = chosen(), clean = key.trimmed();
+    if (which.isEmpty() || !m_secrets)
+        return;
+    endTest({});
+    // Anything else can't be part of a request, and is a slip of the clipboard.
+    static const QRegularExpression valid("^[\\x21-\\x7e]+$");
+    if (!valid.match(clean).hasMatch()) {
+        setTrouble(tr("That doesn't look like a key. Copy it once more."));
+        return;
+    }
+    m_secrets->set(account(which), clean, [this, which, clean, andTest, guard = QPointer<Decider>(this)](bool ok, const QString &error) {
+        if (!guard)
+            return;
+        if (!ok) {
+            setTrouble(error);
+            return;
+        }
+        if (chosen() == which) {
+            m_key = clean;
+            m_keyOf = which;
+            m_asked.clear();
+            m_restsFor = m_blindFor = 0;
+            setTrouble({});
+        }
+        m_settings->setProviderOption(account(which), "key", "saved");
+        emit changed();
+        if (andTest && chosen() == which)
+            test();
+    });
+}
+
+void Decider::removeKey() {
+    const QString which = chosen();
+    if (which.isEmpty())
+        return;
+    m_key.clear();
+    m_asked.clear();
+    endTest({});
+    setTrouble({});
+    m_settings->setProviderOption(account(which), "key", "");
+    if (m_secrets)
+        m_secrets->remove(account(which));
+    emit changed();
+}
+
+void Decider::withKey(const std::function<void(const QString &)> &done) {
+    const QString which = chosen();
+    if (!hasKey() || !m_secrets || (m_keyOf == which && !m_key.isEmpty())) {
+        done(hasKey() ? m_key : QString());
+        return;
+    }
+    m_secrets->get(account(which), [this, which, done, guard = QPointer<Decider>(this)](const QString &key) {
+        if (!guard)
+            return;
+        if (chosen() == which) {
+            m_key = key;
+            m_keyOf = which;
+        }
+        done(chosen() == which ? key : QString());
+    });
+}
+
+void Decider::warmUp() {
+    if (!hasKey() || (m_warm.isValid() && m_warm.elapsed() < 60000))
+        return;
+    m_warm.start();
+    withKey([](const QString &) {});
+    m_requests.warmUp(chosen() == "gemini" ? m_places.gemini : m_places.jev);
+}
+
+bool Decider::isFor(const QString &said) const {
+    const QString text = said.simplified();
+    return hasKey() && text.size() <= longest && text.contains(' ') && !(m_restsFor > 0 && m_rests.isValid() && m_rests.elapsed() < m_restsFor);
+}
+
+void Decider::ask(const QString &said, Apps &apps, const QList<Window> &windows, const Done &done) {
+    QString about = said.simplified();
+    for (const Window &window : windows)
+        about += '\n' + window.address + ' ' + window.workspace;
+    if (about == m_asked && (m_busy || m_since.elapsed() < 5000)) {
+        if (m_busy)
+            m_waiting << done;
+        else
+            done(m_answer);
+        return;
+    }
+    // Nobody needs the one before it any more, but whoever waits for it is told.
+    answer({});
+    m_asked = about;
+    m_busy = true;
+    m_since.start();
+    m_waiting << done;
+    withKey([this, said, windows, round = ++m_round, apps = QPointer<Apps>(&apps)](const QString &key) {
+        if (round != m_round || !m_busy)
+            return;
+        if (key.isEmpty() || !apps) {
+            answer({{}, QStringLiteral("there is no key")});
+            return;
+        }
+        QStringList open;
+        for (qsizetype i = 0; i < windows.size() && i < mostWindows; ++i)
+            open << nameOf(windows[i]);
+        post(key, said, open, questions(*apps, windows), m_places.within, [this, round, windows, apps](const JsonAnswer &reply) {
+            if (round != m_round || !m_busy)
+                return;
+            const qint64 took = m_since.elapsed();
+            if (reply.ok() && apps) {
+                m_restsFor = 0;
+                setTrouble({});
+                Answer found = read(reply.body.value("answers").toObject(), *apps, windows);
+                found.why = QStringLiteral("%1, after %2 ms").arg(found.why).arg(took);
+                answer(found);
+                return;
+            }
+            // It would only take time to ask it once more right away.
+            m_rests.start();
+            m_restsFor = reply.status == 0 ? 20000 : 60000;
+            noteTrouble(reply);
+            answer({{}, reply.status == 0 ? QStringLiteral("no answer after %1 ms").arg(took) : QStringLiteral("error %1").arg(reply.status)});
+        });
+    });
+}
+
+QString Decider::company() const { return chosen() == "gemini" ? QStringLiteral("Google") : QStringLiteral("TypeSafe"); }
+
+void Decider::post(const QString &key, const QString &said, const QStringList &open, const QJsonObject &questions, int within, const JsonRequests::Done &done) {
+    const QString state = QStringLiteral("Said aloud or typed to Omargo, the assistant of this PC. What was said may be written down with a wrong word: %1\nOpen now: %2")
+                              .arg(QString::fromUtf8(QJsonDocument(QJsonArray{said.simplified()}).toJson(QJsonDocument::Compact)), open.isEmpty() ? QStringLiteral("nothing") : open.join(", "));
+    const bool google = chosen() == "gemini";
+    // The preview of Jev knows a third more of these than its latest, see docs/providers.md.
+    const QJsonObject body{{"model", google ? "gemini-decision-2" : "jev-preview"}, {google ? "input" : "state", state}, {"questions", questions}};
+    const JsonRequests::Headers headers = google ? JsonRequests::Headers{{"x-goog-api-key", key.toUtf8()}} : JsonRequests::bearer(key);
+    m_requests.postJson(google ? m_places.gemini : m_places.jev, body, headers, within, done);
+}
+
+void Decider::noteTrouble(const JsonAnswer &reply) {
+    // A key that Google doesn't know is a 400 there.
+    if (reply.status == 401 || reply.status == 403 || (reply.status == 400 && QJsonDocument(reply.body).toJson().contains("API_KEY")))
+        setTrouble(tr("%1 turned the key down. Copy it once more.").arg(company()));
+    else if (reply.status == 429)
+        setTrouble(tr("%1 allows no more for now. Until then your AI does it, as before.").arg(company()));
+}
+
+void Decider::endTest(const QString &outcome) {
+    ++m_test;
+    if (!m_testing && m_outcome == outcome)
+        return;
+    m_testing = false;
+    m_outcome = outcome;
+    emit changed();
+}
+
+void Decider::test() {
+    if (!hasKey() || m_testing)
+        return;
+    endTest({});
+    m_testing = true;
+    emit changed();
+    withKey([this, round = m_test, which = chosen()](const QString &key) {
+        if (round != m_test)
+            return;
+        if (key.isEmpty()) {
+            endTest(tr("The key isn't in the keyring any more. Fill it in once more."));
+            return;
+        }
+        // Nothing of theirs is in it. Without a folder it would look for theirs.
+        const auto someApps = std::make_shared<Apps>(QStringList{QStringLiteral(":/no-apps")});
+        const auto since = std::make_shared<QElapsedTimer>();
+        since->start();
+        post(key, QStringLiteral("Bring me over to the third workspace, would you"), {}, questions(*someApps, {}), 6000, [this, round, which, someApps, since](const JsonAnswer &reply) {
+            if (round != m_test || chosen() != which)
+                return;
+            const qint64 took = since->elapsed();
+            const QString seconds = QLocale(QLocale::English).toString(took / 1000.0, 'f', 2);
+            if (!reply.ok()) {
+                noteTrouble(reply);
+                endTest(!m_trouble.isEmpty() ? QString() : reply.status == 0 ? tr("%1 didn't answer. Is this PC online?").arg(company()) : tr("%1 answered with error %2. Try it again in a while.").arg(company()).arg(reply.status));
+                return;
+            }
+            setTrouble({});
+            m_restsFor = m_blindFor = 0;
+            const Instant::Command command = read(reply.body.value("answers").toObject(), *someApps, {}).command;
+            const bool right = command.actions.size() == 1 && command.actions[0].window == "workspace:3";
+            endTest(!right ? tr("%1 answered, but didn't understand the test. Your AI does more then.").arg(company())
+                           : took > m_places.within ? tr("It works, but the answer took %1 seconds. After %2 Omargo goes to your AI.").arg(seconds, QLocale(QLocale::English).toString(m_places.within / 1000.0, 'f', 1))
+                                                    : tr("It works. %1 answered in %2 seconds.").arg(company(), seconds));
+        });
+    });
+}
+
+bool Decider::mayLook() const { return chosen() == "gemini" && m_settings->glances() && hasKey(); }
+
+bool Decider::looks() const {
+    return mayLook() && !(m_blindFor > 0 && m_blind.isValid() && m_blind.elapsed() < m_blindFor);
+}
+
+void Decider::look(const Look &at, int within, const std::function<void(const Seen &)> &done) {
+    if (!looks() || at.picture.isEmpty()) {
+        done({});
+        return;
+    }
+    withKey([this, at, within, done](const QString &key) {
+        // They may have turned it off while the keyring took its time.
+        if (key.isEmpty() || !looks()) {
+            done({});
+            return;
+        }
+        const auto quoted = [](const QString &text) { return QString::fromUtf8(QJsonDocument(QJsonArray{text.simplified().left(600)}).toJson(QJsonDocument::Compact)); };
+        const auto question = [](const QString &instructions, const QString &yes, const QString &no) {
+            return QJsonObject{{"type", "noul"}, {"instructions", instructions}, {"criteria", QJsonObject{{"true_description", yes}, {"false_description", no}}}};
+        };
+        const QString text = "An assistant works on the PC of a user.\n" + (at.before.isEmpty() ? QString() : "Before this the user said: " + quoted(at.before) + '\n') + "The user said: " + quoted(at.said)
+            + "\nWhat it did for that, from first to last: " + at.did.join(", ") + ".\nThe screen now:";
+        const QJsonObject questions{
+            {"done", question("Does the picture show that all of what the user asked for is done, and done right?", "Everything they asked for is there, complete and correct, with nothing wrong, missing, extra or still loading",
+                              "Something is missing, wrong, extra, in the wrong place, still loading, waiting for a click, failed, or can't be seen in the picture")},
+            {"there", question("Has what the last step sets off come up in the picture, and finished loading?", "What that step leads to is on the screen and complete: a page, a window, a menu, a question, a sign-in, a message that it worked or an error",
+                               "The screen still looks as it did before that step, or it is still busy: a spinner, gray placeholders, an empty page or window, a progress message")},
+            {"tells", question("Does the user want to be told something in words: an answer, a summary, advice, or whether something is so?", "They have to hear or read something from the assistant itself",
+                               "They want something done or shown on the screen, and seeing it there is enough")}};
+        const QJsonArray input{QJsonObject{{"type", "text"}, {"text", text}},
+                               QJsonObject{{"type", "image"}, {"data", QString::fromLatin1(at.picture.toBase64())}, {"mime_type", at.mimeType}, {"resolution", "medium"}}};
+        const auto since = std::make_shared<QElapsedTimer>();
+        since->start();
+        m_requests.postJson(m_places.gemini, {{"model", "gemini-decision-2"}, {"input", input}, {"questions", questions}}, {{"x-goog-api-key", key.toUtf8()}}, within, [this, since, done](const JsonAnswer &reply) {
+            if (reply.ok()) {
+                m_blindFor = 0;
+                setTrouble({});
+                Seen seen = saw(reply.body.value("answers").toObject());
+                seen.why += QStringLiteral(", after %1 ms").arg(since->elapsed());
+                done(seen);
+                return;
+            }
+            // One that is late now and then is no reason to stop.
+            m_blind.start();
+            m_blindFor = reply.status == 0 ? 5000 : 60000;
+            noteTrouble(reply);
+            done({false, false, reply.status == 0 ? QStringLiteral("no answer after %1 ms").arg(since->elapsed()) : QStringLiteral("error %1").arg(reply.status)});
+        });
+    });
+}
+
+Decider::Seen Decider::saw(const QJsonObject &answers) {
+    // Without an answer to one of them it is as unsure as can be.
+    const auto chance = [&](const char *question, double otherwise) {
+        const double said = answers.value(question).toObject().value("noul").toDouble(-1);
+        return said >= 0 && said <= 1 ? said : otherwise;
+    };
+    const double done = chance("done", 0), there = chance("there", 0), tells = chance("tells", 1);
+    return {done >= sureDone && tells < 0.5, there >= sureThere,
+            QStringLiteral("done %1%, there %2%%3").arg(qRound(done * 100)).arg(qRound(there * 100)).arg(tells < 0.5 ? QString() : QStringLiteral(", and they want to be told something"))};
+}
+
+void Decider::answer(const Answer &answer) {
+    m_answer = answer;
+    m_busy = false;
+    const QList<Done> waiting = std::exchange(m_waiting, {});
+    for (const Done &done : waiting)
+        done(answer);
+}
+
+QJsonObject Decider::questions(Apps &apps, const QList<Window> &windows) {
+    QJsonObject app{{none, "No app of this list, or it isn't about an app"}}, window{{none, "No window of this list, or it isn't about a window"}}, workspace{{none, "No workspace is named"}};
+    const auto all = byName(apps);
+    for (auto one = all.begin(); one != all.end(); ++one) {
+        const QString kind = one->genericName.simplified().left(80);
+        app[one.key()] = kind == one.key() ? QString() : kind;
+    }
+    for (qsizetype i = 0; i < windows.size() && i < mostWindows; ++i)
+        window["w" + QString::number(i + 1)] = nameOf(windows[i]).left(100) + (windows[i].workspace.isEmpty() ? QString() : ", workspace " + windows[i].workspace)
+            + (windows[i].focused && windows[i].onScreen ? ", in front: this is “this”, “it” and “the current app”" : "");
+    for (int i = 1; i <= 10; ++i)
+        workspace[QString::number(i)] = "Workspace " + QString::number(i);
+    workspace["next"] = "The one after this";
+    workspace["previous"] = "The one before this";
+    QJsonObject questions{{"kind", choice("What does the user want the assistant to do? Pick something other than something_else only when it is one plain thing, and all of what they want.",
+                            {{"open_app", "Start or open an app that is on this PC"},
+                             {"go_to_workspace", "Go or switch to a workspace, also called desktop"},
+                             {"go_to_window", "Bring a window that is open already to the front"},
+                             {"close_window", "Close one window or app that is open now"},
+                             {"move_window", "Move or send an open window to a workspace"},
+                             {"something_else", "Anything else: a question, a website, a file, a tab, more than one thing or window, work inside an app, something said to somebody else or about another time, something not to do, or not clear"}})},
+            {"workspace", choice("Which workspace do they want to go to, or to send a window to?", workspace)}};
+    // Google takes 2 to 255 choices, and turns all of it down when one of them has fewer.
+    if (app.size() > 1)
+        questions["app"] = choice("Which app do they want to open? They may say what it is for, or its name may be written down wrong.", app);
+    if (window.size() > 1)
+        questions["window"] = choice("Which open window do they mean?", window);
+    return questions;
+}
+
+Decider::Answer Decider::read(const QJsonObject &answers, Apps &apps, const QList<Window> &windows) {
+    const Pick kind = picked(answers, "kind");
+    double least = kind.sure;
+    // Only what that kind of thing needs counts: the rest was asked for nothing.
+    const auto also = [&](const char *question) {
+        const Pick pick = picked(answers, question);
+        least = std::min(least, pick.sure);
+        return pick.what == none ? QString() : pick.what;
+    };
+    const auto window = [&]() -> Window { return windows.value(also("window").mid(1).toInt() - 1); };
+    Action action;
+    QString say;
+    if (kind.what == "open_app") {
+        const App app = byName(apps).value(also("app"));
+        action.type = Action::Open;
+        action.text = app.id;
+        if (app.isValid())
+            say = tr("Opening %1").arg(app.name);
+    } else if (kind.what == "go_to_workspace") {
+        const QString which = also("workspace");
+        const int number = numberOf(which);
+        action.type = Action::Focus;
+        action.window = "workspace:" + (which == "next" ? "+1" : which == "previous" ? "-1" : QString::number(number));
+        if (number || which == "next" || which == "previous")
+            say = number ? tr("Workspace %1").arg(number) : which == "next" ? tr("Next workspace") : tr("Previous workspace");
+    } else if (kind.what == "go_to_window" || kind.what == "close_window" || kind.what == "move_window") {
+        const Window which = window();
+        const int number = kind.what == "move_window" ? numberOf(also("workspace")) : 0;
+        action.type = kind.what == "go_to_window" ? Action::Focus : kind.what == "close_window" ? Action::CloseWindow : Action::MoveWindow;
+        action.window = which.address;
+        if (number)
+            action.text = QString::number(number);
+        if (which.isValid() && (number || action.type != Action::MoveWindow))
+            say = action.type == Action::Focus ? tr("Going to %1").arg(nameOf(which)) : action.type == Action::CloseWindow ? tr("Closing %1").arg(nameOf(which)) : tr("%1 to workspace %2").arg(nameOf(which)).arg(number);
+    } else {
+        return {{}, QStringLiteral("something else (%1%)").arg(qRound(kind.sure * 100))};
+    }
+    const bool enough = !say.isEmpty() && least >= (action.type == Action::CloseWindow ? surer : sure);
+    return {enough ? Instant::Command{{action}, say, {}} : Instant::Command(),
+            QStringLiteral("%1 (%2%)%3").arg(say.isEmpty() ? kind.what + QStringLiteral(", and not which") : say).arg(qRound(least * 100)).arg(enough ? QString() : QStringLiteral(", which isn't enough"))};
+}

@@ -27,7 +27,7 @@ ColumnLayout {
     }
     SignedLine {
         sign: "away"
-        words: consent.info.privacy || ""
+        words: (consent.info.privacy || "") + (decider.mayLook ? " " + qsTr("For the quick look they go to Google as well.") : "")
         size: Room.controlSize
     }
     Words {

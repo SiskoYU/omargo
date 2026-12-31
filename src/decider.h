@@ -1,0 +1,130 @@
+#pragma once
+
+#include <QElapsedTimer>
+#include <QObject>
+#include <QUrl>
+
+#include <functional>
+
+#include "instant.h"
+#include "jsonrequests.h"
+
+class Secrets;
+class Settings;
+
+// A small model that writes nothing and only picks from a list: Gemini Decision of
+// Google, or Jev of TypeSafe. It is asked whether something that Instant doesn't know is
+// still one plain thing to do with an app, a window or a workspace: "I need something to
+// draw with". That takes a tenth of a second, where the AI takes seconds, and next to no
+// money. Whatever it picks was on the list, so there is nothing it can make up.
+//
+// What is said goes to that company, with the names of the apps on this PC and of those
+// that are open. No titles, no pictures. It is off until the user picks one.
+//
+// Gemini Decision can also look at a picture of the screen, and say whether what was asked
+// is done, or whether what is waited for has come up. That is off as well until the user
+// turns it on, for then what is on the screen goes to Google too.
+class Decider : public QObject {
+    Q_OBJECT
+    // Whether the one in use has its key.
+    Q_PROPERTY(bool hasKey READ hasKey NOTIFY changed)
+    // Whether pictures of the screen go to it. Nothing may say that they stay here then.
+    Q_PROPERTY(bool mayLook READ mayLook NOTIFY changed)
+    // Why it doesn't work, or empty.
+    Q_PROPERTY(QString trouble READ trouble NOTIFY changed)
+    // What came of the last test, or empty.
+    Q_PROPERTY(QString outcome READ outcome NOTIFY changed)
+    Q_PROPERTY(bool testing READ testing NOTIFY changed)
+
+public:
+    struct Places {
+        QUrl gemini{"https://generativelanguage.googleapis.com/v1beta/decisions"};
+        QUrl jev{"https://api.typesafe.ai/v1/systemone"};
+        int within = 900; // Milliseconds. After that the AI is sooner done with it.
+    };
+    struct Answer {
+        // Invalid when it is for the AI: it is something else, or not sure enough.
+        Instant::Command command;
+        QString why; // For the debug log.
+    };
+    using Done = std::function<void(const Answer &answer)>;
+    // What it sees on the screen, and all that it needs to know to judge that.
+    struct Look {
+        QString said, before; // What the user wants, and what they wanted before that.
+        QStringList did; // What was done for it, from first to last, without what was typed.
+        QByteArray picture;
+        QString mimeType;
+    };
+    struct Seen {
+        // Neither when it isn't sure enough, or didn't answer.
+        bool done = false; // All of what they asked for, and there is nothing to tell them.
+        bool there = false; // What the last step sets off has come up.
+        QString why; // For the debug log.
+    };
+
+    Decider(Settings *settings, Secrets *secrets, QObject *parent = nullptr);
+    Decider(Settings *settings, Secrets *secrets, const Places &places, QObject *parent = nullptr);
+
+    bool hasKey() const;
+    QString trouble() const { return m_trouble; }
+    QString outcome() const { return m_outcome; }
+    bool testing() const { return m_testing; }
+    // AndTest: once it is kept.
+    Q_INVOKABLE void setKey(const QString &key, bool andTest = false);
+    Q_INVOKABLE void removeKey();
+    // Whether it answers, and how fast, with a sentence and apps that are made up.
+    Q_INVOKABLE void test();
+
+    // Somebody begins to talk, so it may be needed in a moment.
+    void warmUp();
+    // Whether it makes sense to ask it about this.
+    bool isFor(const QString &said) const;
+    // Answers once, right away when it was asked the same just before. Windows: those it
+    // may know of, the one in front first.
+    void ask(const QString &said, Apps &apps, const QList<Window> &windows, const Done &done);
+
+    // Whether it may look at the screen, and can.
+    bool looks() const;
+    // The same, also while it rests.
+    bool mayLook() const;
+    // Within: milliseconds.
+    void look(const Look &at, int within, const std::function<void(const Seen &seen)> &done);
+
+    // What it has to pick from, by the names of the questions.
+    static QJsonObject questions(Apps &apps, const QList<Window> &windows);
+    // What comes of what it picked.
+    static Answer read(const QJsonObject &answers, Apps &apps, const QList<Window> &windows);
+    static Seen saw(const QJsonObject &answers);
+
+signals:
+    void changed();
+
+private:
+    // Which one the user picked, or empty.
+    QString chosen() const;
+    // What its key is called, in the settings and in the keyring.
+    static QString account(const QString &chosen) { return chosen + "-decision"; }
+    void withKey(const std::function<void(const QString &key)> &done);
+    void post(const QString &key, const QString &said, const QStringList &open, const QJsonObject &questions, int within, const JsonRequests::Done &done);
+    // Says so when it is about the key or how often it may be asked.
+    void noteTrouble(const JsonAnswer &reply);
+    QString company() const;
+    void endTest(const QString &outcome);
+    void answer(const Answer &answer);
+    void setTrouble(const QString &trouble);
+
+    Settings *m_settings;
+    Secrets *m_secrets;
+    Places m_places;
+    JsonRequests m_requests;
+    QString m_key, m_keyOf, m_trouble, m_outcome;
+    bool m_testing = false;
+    int m_test = 0;
+    // The last one that was asked, and who still waits for it.
+    QString m_asked;
+    Answer m_answer;
+    QList<Done> m_waiting;
+    QElapsedTimer m_since, m_rests, m_blind, m_warm;
+    bool m_busy = false;
+    int m_round = 0, m_restsFor = 0, m_blindFor = 0;
+};

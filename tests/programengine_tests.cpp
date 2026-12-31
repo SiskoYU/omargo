@@ -407,7 +407,13 @@ private slots:
         talk.engine->answerTool(talk.callId(0), {"Pressed.", {}}, true);
         QCOMPARE(talk.caughtUp.size(), 1);
         QTRY_COMPARE(talk.finished.size(), 1);
-        QCOMPARE(noted("answered")[0]["content"][0]["text"].toString(), "Pressed.\n\nThe user says, while you work: and be quick");
+        // Without a mark that only Omargo knows, Claude takes it for words of a window.
+        const QString answer = noted("answered")[0]["content"][0]["text"].toString();
+        const auto marked = QRegularExpression("^Pressed\\.\n\n(\\[user [0-9a-f]{8}\\]) The user says, while you work: and be quick$").match(answer);
+        QVERIFY2(marked.hasMatch(), qPrintable(answer));
+        const QString told = kind == "claude" ? noted("instructions")[0].toString() : kind == "agy" ? noted("agent")[0].toString()
+                                              : noted("session/new")[0]["_meta"]["systemPromptOverride"].toString();
+        QVERIFY(told.contains("after the mark " + marked.captured(1)));
         QCOMPARE(requests().size(), 1);
     }
 

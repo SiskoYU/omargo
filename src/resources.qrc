@@ -4,6 +4,7 @@
         <file>ArrowLine.qml</file>
         <file>Choice.qml</file>
         <file>Companion.qml</file>
+        <file>CompareAis.qml</file>
         <file>ComparedSetup.qml</file>
         <file>FocusRing.qml</file>
         <file>Fold.qml</file>
@@ -20,6 +21,7 @@
         <file>Marks.js</file>
         <file>Signs.js</file>
         <file>ModelRow.qml</file>
+        <file>ModelTick.qml</file>
         <file>OnOff.qml</file>
         <file>Overlay.qml</file>
         <file>Panel.qml</file>
@@ -56,6 +58,7 @@
         <file>TaskSidebar.qml</file>
         <file>TaskStep.qml</file>
         <file>TextBox.qml</file>
+        <file>TextMenu.qml</file>
         <file>Thread.qml</file>
         <file>UnseenMark.qml</file>
         <file>VoiceWave.qml</file>

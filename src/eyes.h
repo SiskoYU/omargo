@@ -43,6 +43,10 @@ public:
         QRect within;
         // After a step: wait until the screen has stopped changing.
         bool settle = false;
+        // It has changed since the last picture already, so only until it has stopped.
+        bool moved = false;
+        // The picture alone, without what the app says that is in it.
+        bool bare = false;
         // At most so much of what a web page has out of view as well, in words.
         int further = 0;
     };

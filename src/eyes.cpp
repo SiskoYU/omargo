@@ -219,7 +219,7 @@ struct Eyes::Camera : QObject {
         QElapsedTimer clock;
         clock.start();
         Squares last(capture.monitor(monitor.name));
-        bool moved = changedTiles(last, before.value(monitor.name), ignore) > 0;
+        bool moved = request.moved || changedTiles(last, before.value(monitor.name), ignore) > 0;
         while (!last.sums.isEmpty() && !hurry()) {
             QThread::msleep(40);
             const Squares next(capture.monitor(monitor.name));
@@ -538,7 +538,7 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
             finish();
         });
     });
-    if (hidden || !seen->window.isValid()) {
+    if (hidden || request.bare || !seen->window.isValid()) {
         finish();
         return;
     }

@@ -43,4 +43,8 @@ T.TextField {
         font: box.font
         color: Look.quiet
     }
+    TextMenu {
+        anchors.fill: parent
+        field: box
+    }
 }

@@ -459,6 +459,10 @@ SettingsPage {
                     color: Look.accentText
                     visible: words.activeFocus
                 }
+                TextMenu {
+                    anchors.fill: parent
+                    field: words
+                }
                 Component.onCompleted: text = settings.instructions
                 onTextChanged: if (activeFocus) settings.instructions = text
                 KeyNavigation.priority: KeyNavigation.BeforeItem

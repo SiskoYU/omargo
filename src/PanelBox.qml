@@ -238,7 +238,7 @@ Rectangle {
                         return "";
                     if (ai.state !== "ready" && ai.state !== "checking")
                         return ai.name + " · " + ai.status;
-                    return ai.leavesPc ? ai.name : ai.name + " · " + qsTr("on this PC");
+                    return ai.leavesPc || decider.mayLook ? ai.name : ai.name + " · " + qsTr("on this PC");
                 }
                 color: Look.quiet
                 font.pixelSize: Look.small

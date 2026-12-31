@@ -58,6 +58,7 @@ Item {
         newest = null;
         if (open && elsewhere)
             lookAgain();
+        findModels();
     }
     // What was typed may come back tidied up.
     onAddressChanged: {
@@ -76,6 +77,7 @@ Item {
         const typing = [addressBox, keyBox].find(box => box.activeFocus);
         if (ready && typing)
             show(typing);
+        findModels();
     }
     onLackingChanged: {
         // What is being typed in stays there when it was right.
@@ -100,6 +102,14 @@ Item {
             if (card.Window.active && card.open && card.elsewhere && !card.looking)
                 card.lookAgain();
         }
+    }
+
+    // Of a plan that isn't in use Omargo doesn't ask which models it has until the user comes
+    // to see, and then they can choose one before they test it. For a key that would open the
+    // keyring, which only looking at a card shouldn't do.
+    function findModels() {
+        if (open && ready && info.kind === "subscription" && models.length === 0 && !info.byName && !looking)
+            lookAgain();
     }
 
     // In sight, once everything has its place.
@@ -533,9 +543,12 @@ Item {
                 Layout.columnSpan: deeds.beside ? 1 : 2
                 Layout.maximumWidth: deeds.beside ? Math.ceil(implicitWidth) : -1
                 Layout.alignment: deeds.beside ? Qt.AlignRight | Qt.AlignVCenter : Qt.AlignLeft
-                sign: card.info.leavesPc ? "away" : "safe"
-                words: card.info.privacy || ""
-                ink: card.info.leavesPc ? Look.text : Look.good
+                readonly property bool away: card.info.leavesPc || decider.mayLook
+                sign: away ? "away" : "safe"
+                words: !decider.mayLook ? card.info.privacy || ""
+                     : card.info.leavesPc ? card.info.privacy + " " + qsTr("For the quick look they go to Google as well.")
+                                          : qsTr("For the quick look, pictures of your screen go to Google.")
+                ink: away ? Look.text : Look.good
             }
             Flow {
                 id: buttons
@@ -585,9 +598,10 @@ Item {
                 width: parent.width
                 visible: card.outcome === null
                 sign: ""
-                words: card.testing ? qsTr("Showing it a small made-up picture, with a button to press. This can take a minute.")
-                    : card.info.kind === "subscription" ? qsTr("A test sends one made-up picture, and nothing of yours. It can count towards your plan.")
-                    : card.info.kind === "key" ? qsTr("A test sends one made-up picture, and nothing of yours. It can count towards what you pay.")
+                words: card.testing && card.info.tests ? qsTr("Giving %1 a request like yours, in a small made-up window. This can take a minute.").arg(card.info.tests)
+                    : card.testing ? qsTr("Showing it a small made-up picture, with a button to press. This can take a minute.")
+                    : card.info.kind === "subscription" ? qsTr("Tests %1 with a request like yours in a made-up window, and nothing of yours. It can count towards your plan.").arg(card.info.tests)
+                    : card.info.kind === "key" ? qsTr("Tests %1 with two requests like yours in a made-up window, and nothing of yours. You pay for them like any other.").arg(card.info.tests)
                                                : qsTr("A test sends one made-up picture, and nothing of yours.")
                 tone: Look.quiet
             }

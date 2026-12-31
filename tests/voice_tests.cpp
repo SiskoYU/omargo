@@ -60,6 +60,23 @@ struct Studio {
         write(transcriber, "#!/bin/bash\ncd '" + directory.path().toUtf8() + "'\nif [ \"$1\" = config ]; then cat languages; exit; fi\n" + body);
         QFile::setPermissions(transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     }
+    // Voxtype's own way for its dictation: it loads the model, says so, and then takes the
+    // sound. It keeps what it was given, and answers with worker.
+    void loadsFirst(const QByteArray &worker = "{\"ok\":true,\"text\":\"Open the mail.\",\"language\":\"en\"}", const QByteArray &engine = "whisper") {
+        write(path("worker"), worker + "\n");
+        write(path("engine"), engine + "\n");
+        script("if [ \"$2\" = transcribe-worker ]; then echo $$ > worker.pid; echo \"$@\" >> worker.arguments; [ -e unable ] && exit 1; echo READY; touch ready\n"
+               "head -c 4 > count; [ -s count ] || exit; head -c $((4 * $(od -An -tu4 count))) > given.samples; mv given.samples given.floats; echo >> worked\n"
+               "while [ -e slow ]; do sleep 0.02; done; cat worker; exit; fi\n"
+               "echo \"$@\" > transcriber.arguments\necho >> times\ncat answer\n");
+        QByteArray all = read(transcriber);
+        all.replace("then cat languages; exit; fi", "then if [ \"$3\" = engine ]; then cat engine; else cat languages; fi; exit; fi");
+        write(transcriber, all);
+        QFile::setPermissions(transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+    int worked() const { return read(path("worked")).size(); }
+    // The model is there, and nothing was said about anything yet.
+    bool isLoaded() const { return QFile::exists(path("ready")); }
     // As voxtype 1.4 prints it.
     void hears(const QByteArray &text) {
         write(path("answer"), "Loading audio file: \"/proc/self/fd/9\"\nAudio format: 16000 Hz, 1 channel(s), Int\n"
@@ -108,6 +125,167 @@ private slots:
         QCOMPARE(failed.size(), 0);
         QVERIFY(read(studio.path("transcriber.arguments")).startsWith("--quiet --source local transcribe /proc/self/fd/"));
         QVERIFY(studio.leftNothing());
+    }
+
+    // The model is loaded while they talk, so that only the writing down is left.
+    void loadsTheModelWhileTheyTalk_data() {
+        QTest::addColumn<bool>("always");
+        QTest::newRow("held") << false;
+        QTest::newRow("always") << true;
+    }
+    void loadsTheModelWhileTheyTalk() {
+        QFETCH(bool, always);
+        Studio studio;
+        studio.loadsFirst();
+        studio.understands("en,nl");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        voice.expectLanguage("nl");
+        voice.setNames([] { return QStringList{"Folio"}; });
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        voice.start(always ? Voice::Always : Voice::Held);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        // Nothing takes up room while it is quiet.
+        studio.microphone.play(hiss(1));
+        QVERIFY(voice.findChildren<QProcess *>().isEmpty());
+        studio.microphone.play(::voice(1));
+        QTRY_VERIFY(studio.isLoaded());
+        QTRY_VERIFY(!voice.findChildren<QProcess *>().isEmpty());
+        studio.microphone.play(hiss(1.5));
+        if (!always)
+            voice.finish();
+        QTRY_COMPARE(heard.size(), 1);
+        QCOMPARE(said(heard).text, "Open the mail.");
+        QCOMPARE(read(studio.path("given.floats")).size() / 4, (said(heard).sound.size() - 44) / 2);
+        QCOMPARE(qFromLittleEndian<float>(read(studio.path("given.floats")).constData() + 4 * 9000), qFromLittleEndian<qint16>(said(heard).sound.constData() + 44 + 2 * 9000) / 32768.f);
+        QVERIFY2(read(studio.path("worker.arguments")).startsWith("--quiet transcribe-worker --language nl --initial-prompt Ja, doe maar."), read(studio.path("worker.arguments")).constData());
+        QVERIFY(read(studio.path("worker.arguments")).trimmed().endsWith("Ga door. Folio."));
+        QCOMPARE(studio.times(), 0);
+        QCOMPARE(failed.size(), 0);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        QVERIFY(!alive(read(studio.path("worker.pid")).trimmed()));
+    }
+
+    // Then it goes the way it always went, and nothing that was said is lost.
+    void doesWithoutTheLoadedModel_data() {
+        QTest::addColumn<QByteArray>("worker");
+        QTest::addColumn<QByteArray>("engine");
+        QTest::addColumn<bool>("able");
+        QTest::addColumn<int>("asked");
+        QTest::newRow("another engine") << QByteArray("{\"ok\":true,\"text\":\"No\"}") << QByteArray("parakeet") << true << 0;
+        QTest::newRow("it can't load") << QByteArray("{}") << QByteArray("whisper") << false << 1;
+        QTest::newRow("no room for it") << QByteArray("{\"ok\":false,\"error\":\"out of memory\"}") << QByteArray("whisper") << true << 1;
+        QTest::newRow("it says something else") << QByteArray("Segmentation fault") << QByteArray("whisper") << true << 1;
+    }
+    void doesWithoutTheLoadedModel() {
+        QFETCH(QByteArray, worker);
+        QFETCH(QByteArray, engine);
+        QFETCH(bool, able);
+        QFETCH(int, asked);
+        Studio studio;
+        studio.loadsFirst(worker, engine);
+        if (!able)
+            write(studio.path("unable"), "");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        voice.start(Voice::Always);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        studio.microphone.play(hiss(0.5) + ::voice(1));
+        if (asked > 0 && able)
+            QTRY_VERIFY(studio.isLoaded());
+        else
+            QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        studio.microphone.play(hiss(2));
+        QTRY_COMPARE(heard.size(), 1);
+        QCOMPARE(said(heard).text, "Open the settings.");
+        QCOMPARE(studio.times(), 1);
+        QCOMPARE(read(studio.path("worker.arguments")).count('\n'), asked);
+        QCOMPARE(failed.size(), 0);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+    }
+
+    // A sentence is told of in another way than a few words are.
+    void aFewWordsBecomeASentence() {
+        Studio studio;
+        studio.loadsFirst();
+        studio.understands("en,nl");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        voice.expectLanguage("nl");
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        studio.microphone.play(hiss(0.5) + ::voice(1));
+        QTRY_VERIFY(studio.isLoaded());
+        QFile::remove(studio.path("ready"));
+        studio.microphone.play(::voice(3));
+        QTRY_VERIFY(studio.isLoaded());
+        studio.microphone.play(hiss(2));
+        QTRY_COMPARE(heard.size(), 1);
+        QCOMPARE(said(heard).text, "Open the mail.");
+        const QList<QByteArray> lines = read(studio.path("worker.arguments")).trimmed().split('\n');
+        QCOMPARE(lines.size(), 2);
+        QVERIFY(lines[0].contains("--language nl"));
+        QCOMPARE(lines[1], QByteArray("--quiet transcribe-worker"));
+    }
+
+    // They go on talking, and what they said so far is there already.
+    void hearsWhatWasSaidSoFar() {
+        Studio studio;
+        studio.loadsFirst("{\"ok\":true,\"text\":\"Open the mail and\"}");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QStringList soFar;
+        bool more = true;
+        voice.setMeanwhile([&](const Voice::Said &said) {
+            soFar << said.text;
+            return more;
+        });
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        const auto talkOn = [&](qreal seconds) {
+            QFile::remove(studio.path("ready"));
+            studio.microphone.play(::voice(seconds));
+        };
+        studio.microphone.play(hiss(0.5));
+        talkOn(0.6);
+        QTRY_VERIFY(studio.isLoaded());
+        QTest::qWait(50);
+        QCOMPARE(soFar.size(), 0);
+        talkOn(0.6);
+        QTRY_COMPARE(soFar, QStringList{"Open the mail and"});
+        QCOMPARE(heard.size(), 0);
+        // A pause that is no end is a moment for it as well.
+        QTRY_VERIFY(studio.isLoaded());
+        QTest::qWait(50);
+        write(studio.path("slow"), "");
+        studio.microphone.play(hiss(0.3));
+        QTRY_COMPARE(studio.worked(), 2);
+        talkOn(0.2);
+        QFile::remove(studio.path("slow"));
+        QTRY_COMPARE(soFar.size(), 2);
+        // Enough was heard of it, so nothing more is asked.
+        more = false;
+        QTRY_VERIFY(studio.isLoaded());
+        QTest::qWait(50);
+        talkOn(1.1);
+        QTRY_COMPARE(soFar.size(), 3);
+        QTRY_VERIFY(studio.isLoaded());
+        QTest::qWait(50);
+        talkOn(1.1);
+        write(studio.path("worker"), "{\"ok\":true,\"text\":\"Open the mail and read it.\"}\n");
+        studio.microphone.play(hiss(2));
+        QTRY_COMPARE(heard.size(), 1);
+        QCOMPARE(said(heard).text, "Open the mail and read it.");
+        QCOMPARE(soFar.size(), 3);
+        // The next thing they say is another one.
+        studio.microphone.play(::voice(0.6));
+        QTRY_VERIFY(studio.isLoaded());
+        QTest::qWait(50);
+        studio.microphone.play(::voice(0.6));
+        QTRY_COMPARE(soFar.size(), 4);
+        voice.cancel();
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        QVERIFY(!alive(read(studio.path("worker.pid")).trimmed()));
+        QCOMPARE(heard.size(), 1);
     }
 
     // Voxtype broke off, and what it had written by then can be anything.
@@ -703,6 +881,58 @@ private slots:
         studio.microphone.say(1, 2);
         QVERIFY(!voice.speaking());
         QTRY_COMPARE(heard.size(), 2);
+    }
+
+    // The model comes in when they are quiet already, between the two moments to begin at.
+    void aModelThatIsReadyInAPauseIsUsedInIt() {
+        Studio studio;
+        studio.loadsFirst();
+        QByteArray script = read(studio.transcriber);
+        script.replace("echo READY;", "while [ ! -e go ]; do sleep 0.01; done; echo READY;");
+        write(studio.transcriber, script);
+        QFile::setPermissions(studio.transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QStringList asked;
+        voice.setPatience([&](const QString &text) {
+            asked << text;
+            return 1800;
+        });
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        // It knows by then that Voxtype can do that.
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        studio.microphone.play(hiss(0.2) + ::voice(0.8) + hiss(0.25));
+        write(studio.path("go"), "");
+        QTRY_VERIFY(studio.isLoaded());
+        QTest::qWait(100);
+        QVERIFY(asked.isEmpty());
+        studio.microphone.play(hiss(0.1));
+        QTRY_COMPARE(asked, QStringList{"Open the mail."});
+        studio.microphone.play(hiss(0.8));
+        QCOMPARE(heard.size(), 0);
+        studio.microphone.play(hiss(1));
+        QTRY_COMPARE(heard.size(), 1);
+    }
+
+    // Somebody finds out a moment later that this is all of it.
+    void isHeardSoonerOnceItIsClear() {
+        Studio studio;
+        studio.script("echo 'I need something to draw with'\n");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.setPatience([](const QString &) { return 800; });
+        voice.start(Voice::Always);
+        studio.microphone.play(hiss(0.2) + ::voice(1) + hiss(0.32));
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        // Not about what they have said since, or said before.
+        voice.hurry("I need something", 450);
+        studio.microphone.play(hiss(0.24));
+        QCOMPARE(heard.size(), 0);
+        voice.hurry("I need something to draw with", 450);
+        studio.microphone.play(hiss(0.08));
+        QCOMPARE(heard.size(), 1);
+        voice.hurry("I need something to draw with", 450);
+        QCOMPARE(heard.size(), 1);
     }
 
     void listeningCanGoOnFromWhatWasHeard() {

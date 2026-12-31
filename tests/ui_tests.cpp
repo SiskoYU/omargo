@@ -5358,6 +5358,22 @@ private slots:
         QCOMPARE(ui.taken(), QStringList());
     }
 
+    void pastesInTheSidebarWithTheMouse() {
+        Ui ui;
+        ui.assistant.become("acting");
+        QVERIFY(openSidebar(ui));
+        QQuickItem *field = inSidebar("instruction");
+        QTRY_VERIFY(field->isVisible());
+        QGuiApplication::clipboard()->setText("and hurry");
+        QTest::mouseClick(sidebar(), Qt::RightButton, {}, Ui::middle(field));
+        // Going there makes the task wait, and what is typed in the first moment isn't for here.
+        QTRY_VERIFY(sidebarShows("menuPaste") && inSidebar("menuPaste")->isEnabled());
+        QTest::qWait(200);
+        Ui::click(inSidebar("menuPaste"));
+        QTRY_COMPARE(sidebarText("instruction"), QString("and hurry"));
+        QTRY_VERIFY(field->hasActiveFocus());
+    }
+
     void theSidebarByKeyboard() {
         Ui ui;
         someSteps(ui);
@@ -5796,6 +5812,113 @@ private slots:
         QCOMPARE(text("test"), QString("Test model"));
     }
 
+    // Who hasn't chosen a model still sees which one is tested, and can choose before that.
+    void aPlanShowsItsModelsBeforeItIsUsed() {
+        Ui ui;
+        ui.providers.change("chatgpt", {{"models", QVariantList()}});
+        QVERIFY(ui.openSettings());
+        const auto words = [&](const char *id) { return ui.inCard(id, "untested")->property("words").toString(); };
+        ui.providers.calls.clear();
+        ui.look("chatgpt");
+        QCOMPARE(ui.providers.calls.count("refreshOne chatgpt"), 1);
+        QVERIFY2(words("chatgpt").contains("Tests Large with a request like yours"), qPrintable(words("chatgpt")));
+        // Nothing came, and it doesn't go on asking.
+        ui.providers.change("chatgpt", {{"models", QVariantList()}});
+        QTest::qWait(30);
+        QCOMPARE(ui.providers.calls.count("refreshOne chatgpt"), 1);
+        Ui::click(ui.inCard("chatgpt", "test"));
+        QVERIFY2(words("chatgpt").contains("Giving Large a request"), qPrintable(words("chatgpt")));
+        ui.providers.testSays("chatgpt", true, "Large works.");
+        // For a key that would open the keyring.
+        ui.providers.change("openrouter", {{"models", QVariantList()}});
+        ui.look("openrouter");
+        QCOMPARE(ui.providers.calls.count("refreshOne openrouter"), 0);
+        QVERIFY2(words("openrouter").contains("You pay for them"), qPrintable(words("openrouter")));
+    }
+
+    // Ticking what takes part, and then one line for each with what came of it.
+    void theAisAreCompared() {
+        Ui ui;
+        auto &report = ui.fakes.speedReport;
+        QVERIFY(ui.openSettings());
+        const auto part = [&](const char *name) { return ui.inSettings(name); };
+        const auto text = [&](const char *name) { return part(name)->property("text").toString(); };
+        QVERIFY(part("chooseModels") && !part("takePart")->isVisible() && !part("speeds")->isVisible());
+        QTest::qWait(250);
+        Ui::reach(part("chooseModels"));
+        QVERIFY(part("takePart")->isVisible());
+        QCOMPARE(report.calls, QStringList{"look"});
+        QVERIFY(part("tick-chatgpt-large")->property("checked").toBool() && !part("tick-chatgpt-small")->property("checked").toBool());
+        QCOMPARE(text("howLong"), QString("One model. That takes about 1 min."));
+        QTest::qWait(250);
+        Ui::reach(part("tick-chatgpt-small"));
+        QCOMPARE(report.calls.last(), QString("pick chatgpt small on"));
+        QVERIFY(part("tick-chatgpt-small")->property("checked").toBool());
+        QCOMPARE(text("howLong"), QString("2 models. That takes about 2 min."));
+        for (const char *model : {"large", "small"})
+            report.pick(QString("chatgpt\n") + model, false);
+        QVERIFY(!part("startComparing")->isEnabled() && text("howLong").contains("at least one"));
+        report.pick("chatgpt\nlarge", true);
+        Ui::reach(part("startComparing"));
+        QCOMPARE(report.calls.last(), QString("start"));
+
+        report.running = true;
+        report.now = {{"name", "Large"}, {"through", "ChatGPT"}, {"request", 0}, {"requests", 8}, {"model", 1}, {"models", 2}};
+        emit report.changed();
+        QVERIFY(!part("takePart")->isVisible());
+        QCOMPARE(text("comparing"), QString("Model 1 of 2: getting ChatGPT ready"));
+        report.now["request"] = 3;
+        emit report.changed();
+        QCOMPARE(text("comparing"), QString("Model 1 of 2: Large through ChatGPT, request 3 of 8"));
+        Ui::reach(part("stopComparing"));
+        QCOMPARE(report.calls.last(), QString("stop"));
+
+        report.running = false;
+        report.now = {};
+        report.advice = "Small through ChatGPT is the quickest of those that did everything right.";
+        report.results = {FakeSpeedReport::result("chatgpt", "small", "Small", "ChatGPT", 1.2), FakeSpeedReport::result("grok", "swift", "Swift", "Grok", 2, 6, 2, {}, 5.8), FakeSpeedReport::result("ollama", "seer:8b", "Seer 8B", "Ollama", 6.4, 5, 0),
+                          FakeSpeedReport::result("codex", "large", "Large", "Codex", 0, 0, 0, "Your plan is used up.")};
+        emit report.changed();
+        QVERIFY(part("speeds")->isVisible());
+        QCOMPARE(text("speedAdvice"), report.advice);
+        const auto in = [&](int row, const char *name) { return part(qPrintable(QString("speed-%1").arg(row)))->findChild<QQuickItem *>(name); };
+        QCOMPARE(in(0, "speedName")->property("text").toString(), QString("Small · ChatGPT"));
+        QCOMPARE(in(0, "speedFirst")->property("text").toString(), QLocale().toString(1.2, 'f', 1) + " s");
+        QVERIFY2(in(0, "speedFacts")->property("text").toString().contains("6 of 6 right · found 2 of 2 places"), qPrintable(in(0, "speedFacts")->property("text").toString()));
+        QVERIFY(!in(0, "speedFacts")->property("text").toString().contains("picture, after"));
+        QVERIFY(in(1, "speedFacts")->property("text").toString().contains("found 2 of 2 places in the picture, after " + QLocale().toString(5.8, 'f', 1) + " s"));
+        QVERIFY(!in(3, "speedFirst")->isVisible() && !in(3, "speedFacts")->isVisible() && in(3, "speedProblem")->isVisible());
+        QCOMPARE(in(3, "speedProblem")->property("words").toString(), QString("Your plan is used up."));
+        // The one in use says so, and another can be taken from here.
+        QVERIFY(!in(2, "useThis")->isVisible() && in(0, "useThis")->isVisible());
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty()) {
+            part("copySpeeds")->forceActiveFocus(Qt::TabFocusReason);
+            QTest::qWait(700);
+            ui.settingsWindow()->grabWindow().save(path + "/compared.png");
+            part("chooseModels")->forceActiveFocus();
+            QTest::qWait(500);
+            ui.settingsWindow()->grabWindow().save(path + "/comparing.png");
+            for (const int width : {720, 480}) {
+                ui.settingsWindow()->resize(width, 900);
+                QTest::qWait(300);
+                part("copySpeeds")->forceActiveFocus(Qt::BacktabFocusReason);
+                QTest::qWait(700);
+                ui.settingsWindow()->grabWindow().save(path + QString("/compared-%1.png").arg(width));
+            }
+            ui.settingsWindow()->resize(1024, 720);
+            QTest::qWait(300);
+        }
+        ui.providers.calls.clear();
+        Ui::reach(in(0, "useThis"));
+        QVERIFY(ui.providers.calls.contains("setModel chatgpt small"));
+        // First where the screen goes, as always, and only then it is in use.
+        QVERIFY(ui.inCard("chatgpt", "consent")->isVisible() && !ui.providers.calls.contains("choose chatgpt"));
+        QTest::qWait(250);
+        Ui::reach(part("copySpeeds"));
+        Ui::reach(part("clearSpeeds"));
+        QCOMPARE(report.calls.mid(report.calls.size() - 2), (QStringList{"copy", "clear"}));
+    }
+
     // The program compares, and the page only shows it.
     void aComparisonOutlivesThePage() {
         Ui ui;
@@ -6120,7 +6243,7 @@ private slots:
         ui.look("codex");
         QVERIFY(!ui.inCard("codex", "preview")->isVisible());
         ui.look("anthropic");
-        QVERIFY(ui.inCard("anthropic", "preview")->isVisible() && price("anthropic").endsWith("It can count towards what you pay."));
+        QVERIFY(ui.inCard("anthropic", "preview")->isVisible() && price("anthropic").endsWith("You pay for them like any other."));
     }
 
     // Another server can be asked less than Ollama, and shows only that.
@@ -6346,6 +6469,125 @@ private slots:
         ui.providers.change("anthropic", {{"state", "ready"}, {"proof", "found"}, {"hasKey", true}});
         QCOMPARE(Ui::focus(window), QString("key"));
         QVERIFY(ui.inCard("anthropic", "key")->isVisible());
+    }
+    // Beside the AI, and off until somebody picks one.
+    void aSmallModelCanHelp() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickItem *key = ui.inSettings("decidesKey"), *status = ui.inSettings("decidesStatus");
+        QCOMPARE(ui.inSettings("decides")->property("value").toString(), QString());
+        QVERIFY(!key->isVisible() && !status->isVisible());
+        QMetaObject::invokeMethod(ui.inSettings("decides"), "picked", Q_ARG(QString, "jev"));
+        QTRY_VERIFY(key->isVisible() && status->isVisible());
+        QCOMPARE(ui.settings.decides(), QString("jev"));
+        QVERIFY(status->property("text").toString().contains("nothing until"));
+        // What came under it slides into view.
+        const auto inView = [&](QQuickItem *one) { return QRectF({}, ui.settingsWindow()->size()).contains(one->mapRectToScene(one->boundingRect())); };
+        QTRY_VERIFY(inView(key) && inView(status) && inView(ui.inSettings("decides")));
+        QTest::qWait(300);
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+            ui.settingsWindow()->grabWindow().save(path + "/small-model.png");
+        QVERIFY(!ui.inSettings("removeDecidesKey")->isVisible());
+        // Nobody types a key by hand.
+        QGuiApplication::clipboard()->setText("pasted");
+        Ui::click(key);
+        QCOMPARE(Ui::focus(ui.settingsWindow()), QString("decidesKey"));
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_V, Qt::ControlModifier);
+        QCOMPARE(key->property("text").toString(), QString("pasted"));
+        key->setProperty("text", "");
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Insert, Qt::ShiftModifier);
+        QCOMPARE(key->property("text").toString(), QString("pasted"));
+        // And with the other button of the mouse.
+        key->setProperty("text", "");
+        const auto pick = [&](const char *entry) {
+            QTest::mouseClick(ui.settingsWindow(), Qt::RightButton, {}, Ui::middle(key));
+            QQuickItem *one = nullptr;
+            QVERIFY(QTest::qWaitFor([&] { return (one = ui.inSettings(entry)) && one->isVisible(); }));
+            if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+                ui.settingsWindow()->grabWindow().save(path + "/text-menu.png");
+            Ui::click(one);
+        };
+        pick("menuPaste");
+        QTRY_COMPARE(key->property("text").toString(), QString("pasted"));
+        QTRY_COMPARE(Ui::focus(ui.settingsWindow()), QString("decidesKey"));
+        // Dots can't be taken along.
+        pick("menuAll");
+        QTRY_COMPARE(key->property("selectedText").toString().size(), 6);
+        QGuiApplication::clipboard()->setText("other");
+        pick("menuCopy");
+        QTest::qWait(50);
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("other"));
+        QTest::keyClick(ui.settingsWindow(), Qt::Key_Escape);
+        QTRY_VERIFY(!ui.inSettings("menuCopy") || !ui.inSettings("menuCopy")->isVisible());
+        QVERIFY(ui.settingsWindow()->isVisible());
+        key->setProperty("text", " made-up ");
+        QMetaObject::invokeMethod(ui.inSettings("saveDecidesKey"), "clicked");
+        QCOMPARE(ui.fakes.decider.given, QStringList{"made-up"});
+        QCOMPARE(key->property("text").toString(), QString());
+        QTRY_VERIFY(ui.inSettings("removeDecidesKey")->isVisible());
+        // It is tried right away.
+        QVERIFY(ui.fakes.decider.testing && !ui.inSettings("testDecides")->isEnabled());
+        QVERIFY(status->property("text").toString().contains("made up"));
+        ui.fakes.decider.testing = false;
+        emit ui.fakes.decider.changed();
+        QTRY_VERIFY(ui.inSettings("testDecides")->isEnabled());
+        QVERIFY(status->property("text").toString().contains("keyring"));
+        // The page glides to what has the keyboard.
+        QTest::qWait(300);
+        Ui::click(ui.inSettings("testDecides"));
+        QVERIFY(ui.fakes.decider.testing);
+        ui.fakes.decider.testing = false;
+        ui.fakes.decider.outcome = "It works.";
+        emit ui.fakes.decider.changed();
+        QTRY_COMPARE(status->property("text").toString(), QString("It works."));
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+            ui.settingsWindow()->grabWindow().save(path + "/small-model-works.png");
+        ui.fakes.decider.trouble = "TypeSafe turned the key down.";
+        emit ui.fakes.decider.changed();
+        QTRY_COMPARE(status->property("text").toString(), QString("TypeSafe turned the key down."));
+        QMetaObject::invokeMethod(ui.inSettings("removeDecidesKey"), "clicked");
+        QVERIFY(!ui.fakes.decider.hasKey);
+    }
+    // Off until somebody turns it on, and it says where the pictures go.
+    void aSmallModelMayLook() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickItem *glances = ui.inSettings("glances");
+        QVERIFY(!glances->isVisible());
+        QMetaObject::invokeMethod(ui.inSettings("decides"), "picked", Q_ARG(QString, "jev"));
+        QTRY_VERIFY(ui.inSettings("decidesKey")->isVisible());
+        QVERIFY(!glances->isVisible());
+        QMetaObject::invokeMethod(ui.inSettings("decides"), "picked", Q_ARG(QString, "gemini"));
+        QTRY_VERIFY(glances->isVisible());
+        QVERIFY(!glances->property("checked").toBool() && !ui.settings.glances());
+        const std::function<bool(QQuickItem *, const QString &)> has = [&](QQuickItem *in, const QString &text) {
+            const auto all = in->childItems();
+            return (in->isVisible() && in->property("text").toString().contains(text)) || std::any_of(all.begin(), all.end(), [&](QQuickItem *one) { return has(one, text); });
+        };
+        const auto says = [&](const QString &text) { return has(ui.settingsWindow()->contentItem(), text); };
+        QVERIFY(says("The titles of your windows and your screen don't."));
+        QVERIFY(says("a picture of your screen goes to Google"));
+        Ui::reach(glances);
+        QTRY_VERIFY(ui.settings.glances() && glances->property("checked").toBool());
+        QTRY_VERIFY(!says("The titles of your windows and your screen don't."));
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+            ui.settingsWindow()->grabWindow().save(path + "/quick-look.png");
+        // Without a key nothing goes anywhere.
+        QVERIFY(says("stays on this PC"));
+        ui.fakes.decider.mayLook = true;
+        emit ui.fakes.decider.changed();
+        // And with one nothing says that the screen stays here.
+        QVERIFY(says("For the quick look, pictures of your screen go to Google.") && !says("stays on this PC"));
+        QVERIFY(ui.open());
+        QCOMPARE(ui.text("ai"), QString("Ollama"));
+        ui.settings.setProvider("chatgpt");
+        QMetaObject::invokeMethod(ui.inSettings("section-privacy"), "clicked");
+        QTRY_VERIFY(ui.inSettings("whereScreenGoes"));
+        const auto privacy = [&] { return ui.inSettings("whereScreenGoes")->property("about").toString(); };
+        QVERIFY2(privacy().startsWith("Your screen goes to OpenAI") && privacy().contains("Google gets it as well"), qPrintable(privacy()));
+        ui.fakes.decider.mayLook = false;
+        emit ui.fakes.decider.changed();
+        QTRY_VERIFY(!privacy().contains("Google gets it as well"));
     }
     // ---- up to here ----
 };

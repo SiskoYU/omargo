@@ -92,6 +92,8 @@ public:
     static QString quoted(const QString &text);
     // The dispatcher for a workspace by number, or "+1" and "-1" from here.
     static QString toWorkspace(const QString &which);
+    // To a window by its address, or to "workspace:3" as an Action has it.
+    static QString focus(const QString &where);
     // The dispatcher that takes a window to a workspace by number, or to a
     // monitor by name, and goes along.
     static QString moveWindow(const QString &address, const QString &where);

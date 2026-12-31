@@ -167,9 +167,17 @@ struct Setup {
                         const PressTest *test = qobject_cast<PressTest *>(parent());
                         if (setup->way == UsedUp)
                             emit failed(Problem::Limit, "Your plan is used up.");
+                        else if (test && test->shop().wanted && sent.last().startsWith("Click"))
+                            call("act", {{"steps", QJsonArray{QJsonObject{{"do", "click"}, {"x", test->shop().circle.center().x()}, {"y", test->shop().circle.center().y()}}}}});
+                        else if (test && test->shop().wanted)
+                            call("act", {{"steps", QJsonArray{QJsonObject{{"do", "click"}, {"element", test->shop().wanted + (setup->way == Right ? 0 : 1)}}}}});
                         else if (test)
                             call("press", {{"x", setup->way == Right ? middle(*test).x() : 1}, {"y", setup->way == Right ? middle(*test).y() : 1}});
                     });
+                }
+                void answerTool(const QString &id, const Message &result, bool ok) override {
+                    FakeEngine::answerTool(id, result, ok);
+                    QTimer::singleShot(0, this, [this] { emit turnFinished("Done."); });
                 }
                 static QPoint middle(const PressTest &test) { return test.scene().buttons[test.scene().wanted].center(); }
             };
@@ -482,6 +490,106 @@ private slots:
         QTRY_COMPARE(late.size(), 1);
         const QString said = late[0][1].toString();
         QVERIFY2(said.contains("Try again") && said.contains("loaded") && !said.contains("another"), qPrintable(said));
+    }
+
+    // One that is used elsewhere gets everything a request of the user has.
+    void asksTheWayTheUserDoes_data() {
+        QTest::addColumn<QString>("does");
+        QTest::addColumn<int>("outcome");
+        QTest::addColumn<QString>("says");
+        QTest::addColumn<QString>("not_");
+        const int hit = PressTest::Hit, miss = PressTest::Miss, none = PressTest::NoPress;
+        QTest::newRow("right") << "right, spot" << hit << "Quick 5 works: it began after" << "missed";
+        QTest::newRow("by its place") << "place, spot" << hit << "Quick 5 works" << "missed";
+        QTest::newRow("looks first") << "look, right, spot" << hit << "Quick 5 works" << "missed";
+        QTest::newRow("misses the spot") << "right, beside" << hit << "It missed a spot" << "Try again";
+        QTest::newRow("says nothing about the spot") << "right, words" << hit << "Quick 5 works" << "missed";
+        QTest::newRow("breaks down after it") << "right, broken" << hit << "Quick 5 works" << "missed";
+        QTest::newRow("has to start") << "starts, right, spot" << hit << "Starting up took another 0" << "missed";
+        QTest::newRow("another button") << "wrong" << miss << "didn't press the" << "works";
+        QTest::newRow("words, but it can") << "words, press" << none << "can press a button, but it didn't" << "works:";
+        QTest::newRow("no tools at all") << "words, words, words" << none << "can't use tools" << "works";
+        QTest::newRow("only looks") << "look, look, look, look, press" << none << "can press a button, but it didn't" << "works:";
+        QTest::newRow("out of reach") << "broken" << int(PressTest::Trouble) << "The line is dead." << "works";
+    }
+    void asksTheWayTheUserDoes() {
+        QFETCH(QString, does);
+        QFETCH(int, outcome);
+        QFETCH(QString, says);
+        QFETCH(QString, not_);
+        QStringList left = does.split(", ");
+        const PressTest *test = nullptr;
+        struct Does : FakeEngine {
+            std::function<void()> next;
+            void send(const Message &message) override {
+                FakeEngine::send(message);
+                QTimer::singleShot(0, this, next);
+            }
+            void answerTool(const QString &id, const Message &result, bool ok) override {
+                FakeEngine::answerTool(id, result, ok);
+                // After its first step it says that it is ready, and gets the second question.
+                QTimer::singleShot(0, this, [this, result] { result.text.startsWith("This is") ? next() : emit turnFinished("Done."); });
+            }
+        };
+        auto *engine = new Does;
+        const auto click = [&](const QJsonObject &where) {
+            QJsonObject step{{"do", "click"}};
+            for (auto it = where.begin(); it != where.end(); ++it)
+                step[it.key()] = it.value();
+            engine->call("act", {{"steps", QJsonArray{step}}});
+        };
+        engine->next = [&] {
+            QVERIFY(!left.isEmpty());
+            const QString now = left.takeFirst();
+            const Element &wanted = *test->shop().window.element(test->shop().wanted);
+            const QPoint spot = test->shop().circle.center();
+            if (now == "starts") {
+                QTimer::singleShot(400, engine, [&] {
+                    emit engine->sentOff();
+                    engine->next();
+                });
+            } else if (now == "right") {
+                click({{"element", wanted.id}});
+            } else if (now == "wrong") {
+                click({{"element", test->shop().window.elements[test->shop().window.elements[0].id == wanted.id ? 1 : 0].id}});
+            } else if (now == "place") {
+                click({{"x", wanted.box.center().x()}, {"y", wanted.box.center().y()}});
+            } else if (now == "spot") {
+                click({{"x", spot.x()}, {"y", spot.y()}});
+            } else if (now == "beside") {
+                click({{"x", spot.x() + 150}, {"y", spot.y()}});
+            } else if (now == "look") {
+                engine->call("look", {});
+            } else if (now == "press") {
+                const QPoint middle = test->scene().buttons[test->scene().wanted].center();
+                engine->call("press", {{"x", middle.x()}, {"y", middle.y()}});
+            } else if (now == "broken") {
+                emit engine->failed(Engine::Problem::Unreachable, "The line is dead.");
+            } else {
+                emit engine->turnFinished("I would, if I could.");
+            }
+        };
+        PressTest asked(engine);
+        test = &asked;
+        QSignalSpy finished(&asked, &PressTest::finished);
+        asked.ask("Quick 5");
+        QTRY_COMPARE(finished.size(), 1);
+        const QString said = finished[0][1].toString();
+        QVERIFY2(said.contains(says) && !said.contains(not_), qPrintable(said));
+        QCOMPARE(int(asked.outcome()), outcome);
+        QCOMPARE(finished[0][0].toBool(), outcome == PressTest::Hit);
+        QTest::qWait(10);
+        QCOMPARE(finished.size(), 1);
+        // The colour is for the eyes: the list doesn't tell which button has it.
+        const QString first = engine->sent[0], colour = first.section(' ', 2, 2);
+        QVERIFY2(first.startsWith("Press the ") && first.count(colour) == 1, qPrintable(first));
+        // When that brings nothing, the shortest way finds out what it can't do.
+        QCOMPARE(engine->instructions.size() > 500, outcome != PressTest::NoPress);
+        // Starting isn't something the user waits for.
+        if (does.startsWith("starts"))
+            QVERIFY2(asked.started() >= 390 && asked.took() < 390, qPrintable(said));
+        else
+            QVERIFY(!said.contains("Starting up"));
     }
 
     void aTestTurnsNoPointingOn_data() {

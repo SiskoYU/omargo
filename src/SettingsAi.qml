@@ -151,7 +151,7 @@ SettingsPage {
                 Advice {
                     sign: "play"
                     title: qsTr("You want to compare")
-                    about: qsTr("Set up every plan you have and press Test model for each: that says how many seconds it took. How smart it is you find out with a few tasks of your own.")
+                    about: qsTr("Set up what you have, and then use Compare your AIs, further down: it says how soon each of them begins and whether it does what was asked. How smart one is with harder things you find out with a few tasks of your own.")
                 }
             }
         }
@@ -234,6 +234,7 @@ SettingsPage {
     }
 
     Repeater {
+        id: cards
         model: page.everybody === "" ? [] : page.everybody.split(" ")
 
         ProviderCard {
@@ -245,6 +246,142 @@ SettingsPage {
             open: page.opened === modelData
             onLetGo: page.tab.forceActiveFocus(Qt.TabFocusReason)
             onGrown: newest => page.reveal(newest)
+        }
+    }
+
+    CompareAis {
+        Layout.columnSpan: page.columns
+        Layout.topMargin: page.gap
+        all: page.all
+        current: page.current
+        onGrown: newest => page.reveal(newest)
+        // The card asks for what it still needs, such as an OK for where the screen goes.
+        onWanted: (ai, model) => {
+            if (model !== "")
+                providers.setModel(ai, model);
+            page.look(ai);
+            for (let i = 0; i < cards.count; ++i) {
+                const card = cards.itemAt(i) as ProviderCard;
+                if (card.ai === ai && !card.inUse)
+                    card.use();
+            }
+            page.reveal(page.tab);
+        }
+    }
+
+    // Beside the AI and not instead of it, so it is no card of its own.
+    SettingRow {
+        id: quick
+        readonly property string who: settings.decides === "jev" ? "TypeSafe" : "Google"
+
+        Layout.columnSpan: page.columns
+        Layout.topMargin: page.gap
+        whole: true
+        line: true
+        sign: "play"
+        title: qsTr("Quick help with simple requests")
+        about: settings.decides === "" ? qsTr("Omargo does “open the browser” at once, without an AI. A small, quick model can recognize more of those, however you say them, such as “I need something to draw with”. The rest goes to your AI, as always. It needs a key of your own and costs next to nothing.")
+                                       : qsTr("Omargo first asks whether it is one simple thing to do with an app, a window or a workspace. If not, or if it isn't sure, your AI does it. What you said, the names of your apps and which ones are open go to %1.").arg(who)
+                                         + (settings.decides === "gemini" && settings.glances ? "" : " " + qsTr("The titles of your windows and your screen don't."))
+        end: Choice {
+            objectName: "decides"
+            Layout.fillWidth: true
+            look: "joined"
+            label: qsTr("Quick help with simple requests")
+            options: [{ value: "", text: qsTr("Off") }, { value: "gemini", text: "Gemini Decision" }, { value: "jev", text: "Jev" }]
+            value: settings.decides
+            onPicked: value => {
+                settings.decides = value;
+                // The key goes under it, and that may be below the window. It has its place
+                // a moment later.
+                if (value !== "")
+                    unfolded.restart();
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: settings.decides !== ""
+            spacing: 10
+
+            TextBox {
+                id: quickKey
+                objectName: "decidesKey"
+                Layout.fillWidth: true
+                Layout.maximumWidth: 360
+                implicitHeight: Room.controlHeight
+                font.pixelSize: Room.controlSize
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                placeholderText: decider.hasKey ? qsTr("Another key") : settings.decides === "jev" ? qsTr("Key from console.typesafe.ai") : qsTr("Key from Google AI Studio")
+                onAccepted: quick.saveKey()
+            }
+            RoomButton {
+                objectName: "saveDecidesKey"
+                look: decider.hasKey ? "plain" : "main"
+                enabled: quickKey.text.trim() !== ""
+                text: qsTr("Save")
+                onClicked: {
+                    if (visualFocus)
+                        quickKey.forceActiveFocus(Qt.TabFocusReason);
+                    quick.saveKey();
+                }
+            }
+            RoomButton {
+                objectName: "testDecides"
+                visible: decider.hasKey
+                enabled: !decider.testing
+                sign: "play"
+                text: qsTr("Test")
+                onClicked: decider.test()
+            }
+            RoomButton {
+                objectName: "removeDecidesKey"
+                visible: decider.hasKey
+                text: qsTr("Remove the key")
+                onClicked: {
+                    if (visualFocus)
+                        quickKey.forceActiveFocus(Qt.TabFocusReason);
+                    decider.removeKey();
+                }
+            }
+        }
+        Words {
+            objectName: "decidesStatus"
+            Layout.fillWidth: true
+            visible: settings.decides !== ""
+            text: decider.trouble !== "" ? decider.trouble : decider.testing ? qsTr("Asking %1 something made up…").arg(quick.who) : decider.outcome !== "" ? decider.outcome : decider.hasKey ? qsTr("Your key is in this PC's keyring.") : qsTr("It does nothing until you fill in a key. That is kept in this PC's keyring.")
+            color: decider.trouble !== "" ? Look.stop : Look.quiet
+            font.pixelSize: Room.helpSize
+        }
+
+        Timer {
+            id: unfolded
+            interval: 30
+            onTriggered: page.reveal(quick)
+        }
+
+        function saveKey() {
+            const key = quickKey.text.trim();
+            if (key === "")
+                return;
+            decider.setKey(key, true);
+            quickKey.clear();
+        }
+    }
+    // The only one of the two that can look at a picture.
+    SettingRow {
+        Layout.columnSpan: page.columns
+        whole: true
+        sign: "monitor"
+        visible: settings.decides === "gemini"
+        title: qsTr("Quick look at the screen")
+        about: qsTr("Omargo also asks Gemini whether something is done, and whether what it waits for has come up. That often saves a second, and when it isn't sure your AI looks, as always. For this a picture of your screen goes to Google, with what you asked, also just before that, and what Omargo did for it. Private apps are left out. With a key without billing Google may use what it gets to improve its products.")
+        end: OnOff {
+            objectName: "glances"
+            text: qsTr("Quick look at the screen")
+            checked: settings.glances
+            onToggled: settings.glances = checked
         }
     }
 }

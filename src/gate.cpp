@@ -784,9 +784,23 @@ bool isMailText(const Window &window, const Element &focus) {
         && (text.match(focus.name).hasMatch() || (roleHas(focus, {"document", "paragraph"}) && !Labels::saysMessage(focus.name)));
 }
 
+// Whom a mail goes to. Enter picks the address there, and what sends the mail asks by itself.
+// Only by these names and nothing around them: "To everyone" may be a chat.
+bool isRecipients(const Window &window, const Element &focus) {
+    static const QRegularExpression to("^\\W*(add )?(to|cc|bcc|recipients?|aan|ontvangers?|an|empfänger|à|a|destinataires?|para|destinatarios?|per|destinatari|till|til|mottagare|modtagere?|mottakere?|do|komu|odbiorcy|кому|kime|alıcılar)( recipients?)?\\W*$|^(宛先|收件人|收件者|받는 사람)$",
+                                       QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    return isMail(window) && isEditable(focus) && to.match(focus.name.trimmed()).hasMatch();
+}
+
 // Where Enter sends what is in it.
 bool isMessageBox(const Window &window, const Element &focus) {
-    return focus.isValid() && !isMailText(window, focus) && (Labels::saysMessage(focus.name) || (isMail(window) && isEditable(focus) && roleHas(focus, {"area", "multi"})));
+    return focus.isValid() && !isMailText(window, focus) && !isRecipients(window, focus) && (Labels::saysMessage(focus.name) || (isMail(window) && isEditable(focus) && roleHas(focus, {"area", "multi"})));
+}
+
+// Nothing but that, so it is hardly a message.
+bool isMailAddress(const QString &typed) {
+    static const QRegularExpression address("^\\s*[^\\s@,;<>]+@[^\\s@,;<>]+\\.[^\\s@,;<>]+[\\s,;]*$");
+    return address.match(typed).hasMatch();
 }
 
 Verdict judgeEnter(const Step &step) {
@@ -819,6 +833,8 @@ Verdict judgeEnter(const Step &step) {
         return go();
     // In the text of a mail it begins a new line. What sends that is a button, or Enter
     // together with Ctrl.
+    if (isMail(step.window) && !isChat(step.window) && isMessageBox(step.window, focus) && !Labels::saysMessage(focus.name) && isMailAddress(step.typed))
+        return ask(Labels::Send, Gate::tr("Is this the right address?"), Gate::tr("Omargo wants to press Enter after “%1” in %2.").arg(Labels::shown(step.typed.trimmed(), 80), app));
     if (isMessageBox(step.window, focus) || isChat(step.window))
         return ask(Labels::Send, name.isEmpty() ? pressingEnter(step) : described(focus, name, step.window));
     if (const Labels::Topic said = saidOf(step, Labels::topic(headOf(step.action.target))); said != Labels::None)
@@ -1508,6 +1524,7 @@ QString Gate::yesTo(const Verdict &question) {
         {tr("Close all windows?"), tr("Close them")},
         {tr("Record your screen?"), tr("Record it")},
         {tr("Open this address?"), tr("Open it")},
+        {tr("Is this the right address?"), {}},
         {tr("Open this private file?"), tr("Open it")},
         {tr("Open this file?"), tr("Open it")},
         {tr("Restart or turn off?"), {}},

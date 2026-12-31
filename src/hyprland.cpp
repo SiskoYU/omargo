@@ -441,6 +441,11 @@ QString Hyprland::ownShortcuts(bool allowed, const QStringList &keyboards) {
     return lua;
 }
 
+QString Hyprland::focus(const QString &where) {
+    static const QString workspace = "workspace:";
+    return where.startsWith(workspace) ? toWorkspace(where.mid(workspace.size())) : "hl.dsp.focus({ window = " + quoted("address:" + where) + " })";
+}
+
 QString Hyprland::toWorkspace(const QString &which) {
     // The next one on this monitor; without the m it may be on another.
     if (which.startsWith('+') || which.startsWith('-'))

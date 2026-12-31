@@ -235,10 +235,10 @@ public:
         add("chatgpt", "ChatGPT", "subscription", made("With your Plus, Pro or Business plan."),
             made("Your screen goes to OpenAI while Omargo works on a request."), "ready", made("Using ChatGPT plan"),
             {{"model", "large"}, {"models", QVariantList{model("large", "Large", true, ""), model("small", "Small", true, made("Faster"))}},
-             {"canBeFast", true}, {"fast", false}, {"account", "you@example.org"}});
+             {"tests", "Large"}, {"canBeFast", true}, {"fast", false}, {"account", "you@example.org"}});
         add("codex", "Codex", "subscription", made("Through the Codex program on this PC."),
             made("Your screen goes to OpenAI while Omargo works on a request."), "signin", made("You are not signed in"),
-            {{"command", "codex login"}, {"maker", "OpenAI"}});
+            {{"command", "codex login"}, {"maker", "OpenAI"}, {"tests", "Large"}});
         add("anthropic", "Claude", "key", made("With an API key from Anthropic."),
             made("Your screen goes to Anthropic while Omargo works on a request."), "key", made("Needs a key"));
         QVariantList many;
@@ -246,7 +246,7 @@ public:
             many << model(QString("house/model-%1").arg(i), QString("Model %1").arg(i), true, "");
         add("openrouter", "OpenRouter", "key", made("Hundreds of models behind one key."),
             made("Your screen goes to OpenRouter, and on to the company that runs the model."), "ready", made("Ready"),
-            {{"model", "house/model-3"}, {"models", many}});
+            {{"model", "house/model-3"}, {"models", many}, {"tests", "Model 3"}});
     }
 
     QVariantList list;
@@ -534,6 +534,99 @@ public:
     Q_INVOKABLE QVariantMap introduction() const { return known; }
 };
 
+// As if some AIs were compared before, or are at it now.
+class FakeSpeedReport : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantList candidates MEMBER candidates NOTIFY changed)
+    Q_PROPERTY(int picked READ picked NOTIFY changed)
+    Q_PROPERTY(int minutes READ picked NOTIFY changed)
+    Q_PROPERTY(bool running MEMBER running NOTIFY changed)
+    Q_PROPERTY(QVariantMap now MEMBER now NOTIFY changed)
+    Q_PROPERTY(QVariantList results MEMBER results NOTIFY changed)
+    Q_PROPERTY(QString advice MEMBER advice NOTIFY changed)
+
+public:
+    FakeSpeedReport() {
+        const auto model = [](const QString &ai, const QString &id, const QString &name, bool picked) {
+            return QVariantMap{{"key", ai + "\n" + id}, {"name", name}, {"about", ""}, {"picked", picked}};
+        };
+        candidates = {QVariantMap{{"id", "ollama"}, {"name", "Ollama"}, {"kind", "local"}, {"models", QVariantList{model("ollama", "seer:8b", "Seer 8B", false)}}},
+                      QVariantMap{{"id", "chatgpt"}, {"name", "ChatGPT"}, {"kind", "subscription"},
+                                  {"models", QVariantList{model("chatgpt", "large", "Large", true), model("chatgpt", "small", "Small", false)}}}};
+    }
+    static QVariantMap result(const QString &id, const QString &model, const QString &name, const QString &through, double first, int right = 6, int hit = 2, const QString &problem = {}, double found = 0) {
+        return {{"found", found}, {"key", id + "\n" + model}, {"id", id}, {"model", model}, {"name", name}, {"through", through}, {"first", first}, {"fastest", first * 0.8}, {"slowest", first * 1.6},
+                {"whole", first * 1.7}, {"asked", 6}, {"right", right}, {"aimed", 2}, {"hit", hit}, {"late", 0}, {"started", -1.0}, {"day", "2026-12-30"}, {"problem", problem}};
+    }
+    int picked() const {
+        int count = 0;
+        for (const QVariant &ai : candidates)
+            for (const QVariant &one : ai.toMap()["models"].toList())
+                count += one.toMap()["picked"].toBool();
+        return count;
+    }
+    QVariantList candidates, results;
+    QVariantMap now;
+    QString advice;
+    bool running = false;
+    QStringList calls;
+    Q_INVOKABLE void look() { calls << "look"; }
+    Q_INVOKABLE void pick(const QString &key, bool on) {
+        calls << QString("pick %1 %2").arg(QString(key).replace('\n', ' '), on ? "on" : "off");
+        for (QVariant &ai : candidates) {
+            QVariantMap map = ai.toMap();
+            QVariantList models = map["models"].toList();
+            for (QVariant &one : models)
+                if (QVariantMap each = one.toMap(); each["key"] == key) {
+                    each["picked"] = on;
+                    one = each;
+                }
+            map["models"] = models;
+            ai = map;
+        }
+        emit changed();
+    }
+    Q_INVOKABLE void start() { calls << "start"; }
+    Q_INVOKABLE void stop() { calls << "stop"; }
+    Q_INVOKABLE void clear() { calls << "clear"; }
+    Q_INVOKABLE void copy() { calls << "copy"; }
+
+signals:
+    void changed();
+};
+
+class FakeSmallModel : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool hasKey MEMBER hasKey NOTIFY changed)
+    Q_PROPERTY(bool mayLook MEMBER mayLook NOTIFY changed)
+    Q_PROPERTY(QString trouble MEMBER trouble NOTIFY changed)
+    Q_PROPERTY(QString outcome MEMBER outcome NOTIFY changed)
+    Q_PROPERTY(bool testing MEMBER testing NOTIFY changed)
+
+public:
+    Q_INVOKABLE void test() {
+        testing = true;
+        emit changed();
+    }
+    Q_INVOKABLE void setKey(const QString &key, bool andTest) {
+        given << key;
+        if (andTest)
+            test();
+        hasKey = true;
+        emit changed();
+    }
+    Q_INVOKABLE void removeKey() {
+        hasKey = false;
+        emit changed();
+    }
+    bool hasKey = false, testing = false, mayLook = false;
+    QString trouble, outcome;
+    QStringList given;
+
+signals:
+    void changed();
+};
+
 // All of them, made known to an engine under the names the QML uses.
 struct Fakes {
     explicit Fakes(const QString &settingsFile)
@@ -551,6 +644,8 @@ struct Fakes {
     FakeHistory history;
     FakeShortcut shortcut;
     FakeBinds binds;
+    FakeSmallModel decider;
+    FakeSpeedReport speedReport;
 
     void introduce(QQmlEngine *engine) {
         QQmlContext *context = engine->rootContext();
@@ -566,5 +661,7 @@ struct Fakes {
         context->setContextProperty("history", &history);
         context->setContextProperty("shortcut", &shortcut);
         context->setContextProperty("binds", &binds);
+        context->setContextProperty("decider", &decider);
+        context->setContextProperty("speedReport", &speedReport);
     }
 };

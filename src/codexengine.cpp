@@ -504,6 +504,7 @@ void CodexEngine::startTurn() {
         params.insert("serviceTier", m_options.fast ? fastTier : "default");
     }
     m_server->request("turn/start", params, started);
+    emit sentOff();
 }
 
 bool CodexEngine::goOnWith(const Choice &next) {

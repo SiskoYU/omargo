@@ -3,10 +3,14 @@
 #include <QObject>
 #include <QVariantList>
 
+#include <functional>
+#include <memory>
+
 #include "engine.h"
 #include "providerplaces.h"
 #include "secrets.h"
 #include "settings.h"
+#include "speedtrial.h"
 
 // Every AI the user can put behind Omargo, what each still needs, and the
 // engine for the one in use.
@@ -37,6 +41,8 @@
 //   address      for a local server or a custom one; editable when addressable
 //   addressable
 //   model        the chosen model's id; models  [{id, name, fits, note}]
+//   tests        what the user calls the model that a test is about, also when that is up to
+//                the program itself or no list is in yet; nothing for a local server
 //   byName       this server doesn't list its models: the user types the name of one
 //   link         a page on how to get it or manage it
 //   command      what to run in a terminal to get further, when there is one
@@ -141,6 +147,18 @@ public:
     // One of its own for this provider, set to work the same way, for whoever asks.
     // The conversation that is going on isn't disturbed.
     Engine *engineApart(const QString &id, QString *why = nullptr);
+    // The same for any of its models, to try out: why it can't, or how to make its engine
+    // and, on a server of the user's own, how to load it. Asks the keyring when it has to.
+    // Whoever tries it out keeps the hold for as long as that takes: with a model on this
+    // PC no other is tried out then.
+    struct Bench {
+        QString why;
+        QString name; // As the user knows it, and whether it is in fast mode.
+        bool fast = false;
+        SpeedTrial::Setup setup;
+        std::shared_ptr<void> hold;
+    };
+    virtual void bench(const QString &id, const QString &model, const std::function<void(const Bench &bench)> &then);
     // The model that is at work, or comes next, understands speech by itself.
     virtual bool hears() const;
 

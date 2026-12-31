@@ -24,6 +24,7 @@
 #include "binds.h"
 #include "cli.h"
 #include "debuglog.h"
+#include "decider.h"
 #include "english.h"
 #include "eyes.h"
 #include "graphics.h"
@@ -40,6 +41,7 @@
 #include "settings.h"
 #include "shortcut.h"
 #include "speaker.h"
+#include "speedreport.h"
 #include "takeover.h"
 #include "theme.h"
 #include "toolport.h"
@@ -161,6 +163,8 @@ int run(int argc, char *argv[]) {
     Assistant::Parts parts{&settings, &providers, &hyprland, &eyes, &hands, &takeover, &apps, &reader, &voice, &history, &learned, &binds, &speaker};
     parts.debug = &debugLog;
     parts.recorder = &recorder;
+    Decider decider(&settings, &secrets);
+    parts.decider = &decider;
     Assistant assistant(parts);
 
     BarIcon barIcon;
@@ -195,6 +199,11 @@ int run(int argc, char *argv[]) {
     QObject::connect(&settings, &Settings::changed, &debugLog, keepDebugLog);
     QObject::connect(&providers, &Providers::changed, &debugLog, keepDebugLog);
     keepDebugLog();
+    QObject::connect(&providers, &Providers::tested, &debugLog, [&debugLog](const QString &id, bool ok, const QString &message) {
+        debugLog.add(DebugLog::Omargo, ok ? QStringLiteral("tested %1: %2") : QStringLiteral("tested %1, and it didn't go well: %2"), {id, message});
+    });
+    SpeedReport speedReport(&providers);
+    QObject::connect(&speedReport, &SpeedReport::measured, &debugLog, [&debugLog](const QString &line) { debugLog.add(DebugLog::Omargo, QStringLiteral("compared %1"), {line}); });
     debugging = &debugLog;
     usualHandler = qInstallMessageHandler(passOn);
     const auto quiet = qScopeGuard([] { debugging = nullptr; });
@@ -211,8 +220,8 @@ int run(int argc, char *argv[]) {
     QQmlApplicationEngine engine;
     const QHash<QString, QObject *> shown{{"theme", &theme},         {"settings", &settings},
                                           {"providers", &providers},   {"voice", &voice},         {"history", &history},     {"speaker", &speaker},     {"barIcon", &barIcon},     {"browsers", &browsers},   {"debugLog", &debugLog},
-                                          {"shortcut", &shortcut},     {"assistant", &assistant}, {"learned", &learned},
-                                          {"binds", &binds}};
+                                          {"shortcut", &shortcut},     {"assistant", &assistant}, {"learned", &learned},     {"decider", &decider},
+                                          {"binds", &binds},           {"speedReport", &speedReport}};
     for (auto object = shown.cbegin(); object != shown.cend(); ++object)
         engine.rootContext()->setContextProperty(object.key(), object.value());
     QObject::connect(&hyprland, &Hyprland::happened, PanelWindow::setUp(&engine), &PanelWindow::happened);

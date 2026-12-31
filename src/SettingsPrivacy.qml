@@ -52,6 +52,7 @@ SettingsPage {
         about: !providers.current.privacy ? qsTr("Nowhere yet: you haven't picked an AI. You can do that under AI.")
              : providers.current.privacy + " " + (page.model !== "" ? qsTr("You chose %1, with the model %2.").arg(providers.current.name).arg(page.model)
                                                                     : qsTr("You chose %1.").arg(providers.current.name))
+               + (decider.mayLook ? " " + qsTr("Google gets it as well, for the quick look at the screen that you turned on under AI.") : "")
     }
     readonly property string model: {
         const id = providers.current.model || "";

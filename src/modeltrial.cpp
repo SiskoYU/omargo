@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "compact.h"
+#include "input.h"
 #include "presstest.h"
 #include "tools.h"
 
@@ -81,6 +82,53 @@ QList<ModelTrial::Choice> ModelTrial::requests() {
             {"I feel like hearing songs in a random order. Press the button for that, please.", "act", 16, {}, false},
             {"Where would I go for radio shows? Circle that button, but don't click it.", "mark", 19, {}, false},
             {"I'm looking for accordion music. Fill in accordion where I can search, but don't press Enter yet.", "act", 13, "accordion", false}};
+}
+
+bool ModelTrial::isRight(const Choice &wanted, const Observation &seen, const QString &tool, const QJsonObject &call, bool points) {
+    QString error;
+    const Element &target = *seen.element(wanted.element);
+    if (tool != wanted.tool)
+        return false;
+    if (tool == "mark") {
+        const QList<Mark> marks = Tools::marks(call, seen, &error);
+        return marks.size() == 1 && marks[0].shape == "circle" && target.box.contains(marks[0].box.center());
+    }
+    const QList<Action> steps = Tools::actions(call, seen, &error);
+    if (!error.isEmpty())
+        return false;
+    // At a place is refused in a real task as long as it isn't trusted with one.
+    const auto there = [&](const Action &step) {
+        return step.element ? step.element == target.id : points && target.box.contains(step.position.toPoint());
+    };
+    if (wanted.text.isEmpty())
+        return steps.size() == 1 && steps[0].type == Action::Click && there(steps[0]);
+    // There is more than one good way to it: many empty the field first, or fill it in at once.
+    static const QList<QStringList> empties{Input::parseCombination("Ctrl+A"), Input::parseCombination("Delete"), Input::parseCombination("Backspace")};
+    bool in = false, typed = false;
+    for (const Action &step : steps) {
+        switch (step.type) {
+        case Action::Click:
+        case Action::Enter:
+            if (typed || !there(step))
+                return false;
+            in = true;
+            break;
+        case Action::Key:
+            if (!in || typed || !empties.contains(step.keys))
+                return false;
+            break;
+        case Action::Type_:
+            if (!in || typed || step.text != wanted.text)
+                return false;
+            typed = true;
+            break;
+        case Action::Verify:
+            break;
+        default:
+            return false;
+        }
+    }
+    return typed;
 }
 
 void ModelTrial::start(int limit) {
@@ -218,7 +266,7 @@ void ModelTrial::choose(int number) {
         count(how, clock->elapsed(), down);
     };
     connect(engine, &Engine::toolCall, task, [over, engine, seen, wanted, compact, manner](const QString &, const QString &name, const QJsonObject &arguments) {
-        QString tool = name, error;
+        QString tool = name;
         QJsonObject call = arguments;
         // One thing was asked. On the short way the app refuses two as well.
         if (engine->proposed() > 1)
@@ -230,20 +278,7 @@ void ModelTrial::choose(int number) {
             tool = choice.tool;
             call = choice.arguments;
         }
-        const Element &target = *seen.element(wanted.element);
-        if (tool != wanted.tool)
-            return over(Wrong);
-        if (tool == "mark") {
-            const QList<Mark> marks = Tools::marks(call, seen, &error);
-            return over(marks.size() == 1 && marks[0].shape == "circle" && target.box.contains(marks[0].box.center()) ? Right : Wrong);
-        }
-        const QList<Action> steps = Tools::actions(call, seen, &error);
-        const bool typing = !wanted.text.isEmpty();
-        // At a place is refused in a real task as long as it isn't trusted with one.
-        const bool right = steps.size() == (typing ? 2 : 1) && steps[0].type == Action::Click
-            && (steps[0].element ? steps[0].element == target.id : manner.points && target.box.contains(steps[0].position.toPoint()))
-            && (!typing || (steps[1].type == Action::Type_ && steps[1].text == wanted.text));
-        over(right ? Right : Wrong);
+        over(isRight(wanted, seen, tool, call, manner.points) ? Right : Wrong);
     });
     connect(engine, &Engine::turnFinished, task, [over] { over(Wrong); });
     connect(engine, &Engine::failed, task, [this, over, engine](Engine::Problem problem, const QString &message) {

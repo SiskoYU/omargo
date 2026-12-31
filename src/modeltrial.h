@@ -80,6 +80,9 @@ public:
     // and then those that take a look at the window and all of the tools.
     static Observation window(Units units);
     static QList<Choice> requests();
+    // Whether this call does what was asked, and nothing else. Points: it may press at a
+    // place. A mark is judged by where it is.
+    static bool isRight(const Choice &wanted, const Observation &seen, const QString &tool, const QJsonObject &call, bool points);
 
 signals:
     void progress();

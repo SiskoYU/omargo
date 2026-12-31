@@ -107,6 +107,7 @@ protected:
     QString instructions() const;
     const QJsonArray &tools() const { return m_tools; }
     QString bridge() const;
+    static QString userMark();
     // There is a request in the program's hands, and its answers still count.
     bool working() const { return m_busy && !m_waiting && !m_settling; }
 

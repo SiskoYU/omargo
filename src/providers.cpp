@@ -222,6 +222,7 @@ struct Entry {
     // The model used while the user hasn't picked one. It stays the same while
     // it is there, so that a new one in the list doesn't end a conversation.
     QString automatic;
+    QString instead; // Of a copy: as if the user had chosen this model.
     int round = 0; // Which look is the last one; answers to earlier ones are ignored.
     bool busy = false;
     QList<std::function<void()>> waiting;
@@ -261,6 +262,7 @@ struct Providers::Private {
     };
     // Those going on, each with what it was made from.
     QHash<QString, std::pair<PressTest *, ProviderPlaces::Recipe>> tests;
+    QString benched; // The one on this PC of which bench() has a model at work.
     QHash<QString, std::pair<ModelTrial *, ProviderPlaces::Recipe>> trials;
     QHash<QString, std::pair<BestSettings *, ProviderPlaces::Recipe>> searches;
     // Why the last search stopped, by provider.
@@ -306,6 +308,7 @@ struct Providers::Private {
     QString addressOf(const Entry &entry) const;
     QString serviceOf(const Entry &entry) const;
     QString chosen(const Entry &entry) const;
+    QString modelName(const Entry &entry) const;
     // A server that was found, but has no list. It works all the same, as long
     // as the user knows a name.
     static bool byName(const Entry &entry) {
@@ -539,6 +542,8 @@ QString Providers::Private::serviceOf(const Entry &entry) const {
 }
 
 QString Providers::Private::chosen(const Entry &entry) const {
+    if (!entry.instead.isEmpty())
+        return entry.instead;
     const QString own = settings->providerOption(entry.id, "model");
     if (!own.isEmpty())
         return own;
@@ -664,6 +669,7 @@ QVariantMap Providers::Private::map(const Entry &entry) const {
             {"addressable", kind.addressable},
             {"model", model},
             {"models", models},
+            {"tests", local ? QString() : modelName(entry)}, // Which one a test is about, also when no list is in yet.
             {"byName", byName(entry)},
             {"link", kind.link},
             {"command", now.command},
@@ -755,6 +761,8 @@ QString Providers::Private::elsewhere(const Entry &entry) const {
                 return one.key();
         return QString();
     };
+    if (!benched.isEmpty())
+        return tr("Omargo is comparing models on this PC now. Try this again when that is over.");
     for (const QString &other : {among(searches), among(trials), among(tests)})
         if (!other.isEmpty())
             return tr("Omargo is trying out a model of %1 now. Try this again when that is over.").arg(nameOf(other));
@@ -1806,6 +1814,15 @@ void Providers::Private::listen(Engine *engine, const QString &id, Qt::Connectio
     }, when);
 }
 
+// As the user knows it, also when it is up to the program which one that is.
+QString Providers::Private::modelName(const Entry &entry) const {
+    const QString model = chosen(entry);
+    for (const AiModel &one : entry.models)
+        if (one.id == model && !one.name.isEmpty())
+            return one.name;
+    return !model.isEmpty() ? model : programOf(entry.id) ? tr("The model that %1 picks itself").arg(nameOf(entry.id)) : nameOf(entry.id);
+}
+
 void Providers::Private::runTest(const QString &id) {
     QString why;
     const Entry &entry = *this->entry(id);
@@ -1830,7 +1847,9 @@ void Providers::Private::runTest(const QString &id) {
         emit q->changed(); // What is known of it is in the list as well.
         emit q->tested(id, ok, message);
     });
-    test->start();
+    // How a small model on a PC is asked to work depends on the shortest question, and its
+    // seconds are measured another way: see ModelTrial.
+    isKind(id, "local") ? test->start() : test->ask(modelName(entry));
 }
 
 // What a test finds is about the model and the settings it began with. Once
@@ -2238,7 +2257,53 @@ void Providers::findBest(const QString &id) {
 
 void Providers::stopFinding(const QString &id) { d->endSearch(id, tr("You stopped this. Nothing was changed.")); }
 
-bool Providers::isTryingOut() const { return isKind(m_settings->provider(), "local") && !(d->searches.isEmpty() && d->trials.isEmpty()); }
+bool Providers::isTryingOut() const { return isKind(m_settings->provider(), "local") && !(d->searches.isEmpty() && d->trials.isEmpty() && d->benched.isEmpty()); }
+
+void Providers::bench(const QString &id, const QString &model, const std::function<void(const Bench &)> &then) {
+    Entry *entry = d->entry(id);
+    if (!entry)
+        return;
+    const auto go = [this, id, model, then] {
+        Entry one = *d->entry(id);
+        one.instead = model;
+        const bool local = isKind(id, "local");
+        Bench bench;
+        bench.why = !local ? QString() : d->tests.contains(id) || d->searches.contains(id) || d->trials.contains(id)
+                ? tr("This model is busy with made-up tasks already. Try again when that is over.")
+                : d->isLocalBusy() ? tr("Omargo is working with a model on this PC now. Try this again when that is over.") : d->elsewhere(one);
+        if (!bench.why.isEmpty() || !d->ready(one, &bench.why))
+            return then(bench);
+        const ProviderPlaces::Recipe recipe = d->recipe(one);
+        bench.fast = recipe.fast;
+        bench.name = recipe.fast ? tr("%1, fast").arg(d->modelName(one)) : d->modelName(one);
+        bench.setup.make = [this, recipe] { return d->build(recipe); };
+        bench.setup.local = local;
+        if (local) {
+            d->stopLeaving();
+            d->benched = id;
+            bench.hold = std::shared_ptr<void>(nullptr, [this, id, recipe, guard = QPointer<Providers>(this)](void *) {
+                if (!guard)
+                    return;
+                d->benched.clear();
+                d->leaveModel(id, recipe);
+            });
+            // One for each, as compare() has it: it goes with who asked.
+            bench.setup.load = [loader = std::shared_ptr<ModelLoader>(d->loader(one)), context = recipe.profile.context](const auto &done) {
+                loader->load(context, [done](const ModelLoader::Loaded &loaded) {
+                    const QString said = loaded.problem.isEmpty() ? tr("The model couldn't be loaded.") : loaded.problem.simplified().left(200);
+                    done(loaded.onCard, loaded.how == ModelLoader::Loaded::Yes ? QString() : said);
+                });
+            };
+        }
+        then(bench);
+    };
+    if (d->ready(*entry, nullptr) && !entry->busy)
+        return go();
+    entry->waiting << go;
+    // A look that left the key in the keyring isn't enough for this.
+    if (!entry->busy || (d->keySaved(id) && !d->keys.contains(id)))
+        d->look(id, true);
+}
 
 void Providers::compare(const QString &id) {
     const Entry *entry = d->entry(id);
@@ -2420,7 +2485,8 @@ void Providers::test(const QString &id) {
         emit tested(id, false, why);
         return;
     }
-    if (d->ready(*entry, nullptr)) {
+    // Which models there are may be about to come in, and with that which one this is about.
+    if (d->ready(*entry, nullptr) && !entry->busy) {
         d->runTest(id);
         return;
     }

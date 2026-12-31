@@ -17,6 +17,7 @@
 class Apps;
 class Binds;
 class DebugLog;
+class Decider;
 class Engine;
 class Eyes;
 class Hands;
@@ -141,6 +142,8 @@ public:
         int answerWithin = 600;
         // Milliseconds that somebody surely still looks at the question.
         int stillLooking = 45000;
+        // With nothing changing in a window for so long, what is waited for won't come up.
+        int nothingMoves = 5000;
         // Whether bash waits for a key in the terminal of this process.
         std::function<bool(qint64 terminal)> atBashPrompt = Foreground::atBashPrompt;
         // The shell in it that is busy with a command.
@@ -154,6 +157,8 @@ public:
         // Where all of it is written down, when the user wants that.
         DebugLog *debug = nullptr;
         Recorder *recorder = nullptr;
+        // Weighs what Instant doesn't know before the AI does, if the user wants that.
+        Decider *decider = nullptr;
     };
     explicit Assistant(const Parts &parts, QObject *parent = nullptr);
     // A model on the short way is asked also when only one answer is possible, to see

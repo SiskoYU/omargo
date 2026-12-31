@@ -19,6 +19,7 @@
 #include "providers.h"
 #include "reader.h"
 #include "recorder.h"
+#include "fakedecider.h"
 #include "secrets.h"
 #include "settings.h"
 #include "speaker.h"
@@ -142,6 +143,7 @@ public:
     // How long a picture takes.
     int takes = 0;
     bool same = true;
+    std::function<bool()> looksSame; // Or as it is at that moment.
     // Why there is no new picture.
     QString fails;
     // For each look its own, the last one for all after it.
@@ -235,7 +237,7 @@ public:
         found.dialog = letters({200, 60}, {40, 20});
         found.crop = letters({320, 90}, {127, 39});
         found.at = {160, 45};
-        found.same = same;
+        found.same = looksSame ? looksSame() : same;
         found.over = over;
         if (menu && !element.isValid())
             found.menu = menu(point);
@@ -299,6 +301,14 @@ template <typename TheProviders> struct DeskWith {
     Learned learned{directory.path() + "/learned.json"};
     Binds binds{&hyprland};
     Recorder recorder{directory.path() + "/record", 3000}; // Which isn't there, unless records() puts it there.
+    // The small model that is asked first, once a test picks it with weighs().
+    FakeDecider small;
+    Decider decider{&settings, &secrets, small.places()};
+    void weighs(const QMap<QString, QString> &picks, double chance = 0.98) {
+        small.picks(picks, chance);
+        settings.setDecides("gemini");
+        decider.setKey("made-up-key");
+    }
     // Whether bash waits for a key in the terminal.
     bool atBashPrompt = false;
     // The shell that is busy there.
@@ -312,11 +322,13 @@ template <typename TheProviders> struct DeskWith {
               parts.forgottenAfter = forgottenAfter;
               parts.talkingFor = talkingFor;
               parts.stillLooking = stillLooking;
+              parts.nothingMoves = 1500;
               parts.atBashPrompt = [this](qint64) { return atBashPrompt; };
               parts.busyIn = [this](qint64) { return shell; };
               parts.lookEvery = 20;
               parts.debug = &debugLog;
               parts.recorder = &recorder;
+              parts.decider = &decider;
               return parts;
           }()) {
         speaker.follow(&settings);
@@ -344,6 +356,41 @@ template <typename TheProviders> struct DeskWith {
         microphone.play(FakeMicrophone::hiss(0.2) + FakeMicrophone::voice(1) + FakeMicrophone::hiss(0.32));
         QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
         microphone.play(FakeMicrophone::hiss(1.6));
+    }
+    // The same with a Voxtype that has its model loaded while they talk, so it knows what
+    // they have said so far. They stop talking at saysAll().
+    void saysSoFar(const QByteArray &text) {
+        loads(text);
+        settings.setTalking("always");
+        assistant.setIndicated(true);
+        voice.cancel();
+        if (assistant.listening())
+            voice.start(Voice::Always);
+        else
+            assistant.listen(true);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        QFile::remove(directory.path() + "/ready");
+        microphone.play(FakeMicrophone::hiss(0.2) + FakeMicrophone::voice(0.8));
+        QTRY_VERIFY(QFile::exists(directory.path() + "/ready"));
+        QTest::qWait(50);
+        QFile::remove(directory.path() + "/answered");
+        microphone.play(FakeMicrophone::voice(0.4));
+        QTRY_VERIFY(QFile::exists(directory.path() + "/answered"));
+        QTest::qWait(100);
+    }
+    void saysAll(const QByteArray &text) {
+        loads(text);
+        microphone.play(FakeMicrophone::voice(0.4) + FakeMicrophone::hiss(0.32));
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        microphone.play(FakeMicrophone::hiss(1.6));
+    }
+    void loads(const QByteArray &text) {
+        QFile file(directory.path() + "/said");
+        if (file.open(QIODevice::WriteOnly))
+            file.write("{\"ok\":true,\"text\":\"" + text + "\"}\n");
+        program(directory, "transcribe", "case \"$*\" in *whisper.language) echo en,nl ;; *engine) echo whisper ;; *transcribe-worker*) echo READY; touch ready\n"
+                                         "head -c 4 > count; [ -s count ] || exit; head -c $((4 * $(od -An -tu4 count))) > /dev/null; cat said; touch answered ;;\n"
+                                         "*) sed 's/.*\"text\":\"//; s/\"}$//' said ;; esac\n");
     }
     // Something that records the screen, as far as anybody can tell.
     void records() {

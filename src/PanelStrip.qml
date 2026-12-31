@@ -693,8 +693,8 @@ Item {
             readonly property bool fine: current.state === "ready" || current.state === "checking"
             visible: strip.panel.open && !strip.lacksAi && strip.tight < 2
             name: "ai"
-            label: !current.id ? "" : !fine ? current.name : current.leavesPc ? qsTr("Your screen goes to") : qsTr("Your screen stays")
-            words: !current.id ? "" : !fine ? current.status : current.leavesPc ? current.name : qsTr("on this PC, with %1").arg(current.name)
+            label: !current.id ? "" : !fine ? current.name : current.leavesPc || decider.mayLook ? qsTr("Your screen goes to") : qsTr("Your screen stays")
+            words: !current.id ? "" : !fine ? current.status : decider.mayLook ? qsTr("%1 and Google").arg(current.name) : current.leavesPc ? current.name : qsTr("on this PC, with %1").arg(current.name)
             labelInk: fine ? Look.quiet : strip.gold
         }
         // What a key would do right now, or a button that is only a drawing.

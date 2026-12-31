@@ -30,12 +30,15 @@ public:
         Window window; // Invalid: whichever is in front at that moment.
         Foreground::Shell shell; // Valid: until its command ends, and no words.
         qint64 most = 10000;
+        // Ends sooner when nothing that is read there has changed for this long, and it
+        // doesn't say either that it is busy. 0: never.
+        qint64 still = 0;
         bool calm = false; // For minutes or hours, so only now and then.
         // Whether it may read and tell now. Asked again after a while when not.
         std::function<bool()> ready = {};
     };
     struct Sight {
-        enum What { Word, Gone, Ended, TooLate, Closed } what = TooLate;
+        enum What { Word, Gone, Ended, TooLate, Still, Closed } what = TooLate;
         QString word, text; // Which one, and what it was a part of.
         Window window;
         // All that is on show was read by then, and just one thing has this name.
@@ -70,7 +73,8 @@ private:
     Order m_order;
     std::function<void(const Sight &)> m_done;
     QTimer m_rest;
-    QElapsedTimer m_since;
+    QElapsedTimer m_since, m_same;
+    size_t m_shown = 0; // What was read the last time, in short.
     // Goes up with every start and stop: an answer that is late belongs to an older one.
     int m_turn = 0;
     int m_readings = 0, m_without = 0;

@@ -39,6 +39,9 @@ public:
         bool alone = true;
         // The AI wasn't to get the sound when this was said, and so it never does.
         bool staysHere = false;
+        // Which of all they said this is: what they said so far has the same as all of it.
+        int turn = 0;
+        qint64 ended = 0; // The last word, as in now().
     };
     // The chance, 0 to 1, that these 10 ms are speech; samples as Microphone has them.
     using Detector = std::function<float(const qint16 *samples)>;
@@ -82,6 +85,15 @@ public:
     // How long a silence, in milliseconds, means that the user is done, going by
     // what they said until then.
     void setPatience(const std::function<int(const QString &text)> &patience);
+    // The same for who only knows it a moment later: what they said until now is this, and
+    // it is all of it.
+    void hurry(const QString &text, int patience);
+
+    // What was said so far, while they may still be in the middle of it: at a short pause,
+    // and now and then without one. The sound isn't with it, and all of it comes in heard()
+    // once they are done, where the words may have come out differently. Returns whether
+    // more of the same is worth hearing this way. Only with a Voxtype that is quick enough.
+    void setMeanwhile(const std::function<bool(const Said &soFar)> &meanwhile);
 
     // Asked each time before it opens a microphone again that it had lost.
     void setMayOpen(const std::function<bool()> &mayOpen);

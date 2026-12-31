@@ -357,6 +357,11 @@ private slots:
         const Observation seen = lookNow(eyes, request);
         QCOMPARE(seen.region, QRect(0, 500, 2000, 1000));
         QVERIFY2(clock.elapsed() >= 300, qPrintable(QString::number(clock.elapsed())));
+        // Unless it is known that something did, and then it only has to be still.
+        request.moved = true;
+        clock.restart();
+        QVERIFY(lookNow(eyes, request).isValid());
+        QVERIFY2(clock.elapsed() < 300, qPrintable(QString::number(clock.elapsed())));
     }
 
     // To see what is different there has to be something to compare with, and that isn't

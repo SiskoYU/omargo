@@ -38,7 +38,7 @@ public:
         bool isValid() const { return !actions.isEmpty() || !own.isEmpty(); }
     };
 
-    // Only an exact fit counts. Anything with more to it ("open firefox and
+    // Only when all of it is known. Anything with more to it ("open firefox and
     // search for…") is for the AI, so this answers with an invalid command.
     // Models: those of the AI in use, as Providers has them, for "switch to Sol".
     // Without a command bar "hide the bar" is about something else.
@@ -48,6 +48,8 @@ public:
     // opening something: it can be done while the rest still has to be thought
     // about. A window that is there already is gone to. Rest: what comes after it.
     static Command ahead(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr, QString *rest = nullptr);
+    // The same of what somebody has said so far, who goes on talking.
+    static Command meanwhile(const QString &soFar, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr, QString *rest = nullptr);
     // The name in a request that is only to open something: "open the notes".
     static QString named(const QString &request);
     // What to press in "press Save", "click on the Undo button" and "klik op
@@ -121,4 +123,12 @@ public:
     static Closing closing(const QString &said);
     // There is a question in it that takes an answer, and not only "can you open it?"
     static bool wantsToKnow(const QString &said);
+
+private:
+    // What match() is made of: what has to fit to the letter, and what only is about
+    // windows, apps and workspaces, where people may talk around it.
+    static Command plainly(const QString &said, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr, const Binds *binds = nullptr, const QVariantList &models = {}, bool hasBar = false);
+    static Command aboutWindows(const QString &said, Apps &apps, const QList<Window> &windows, const Learned *learned, bool *named = nullptr);
+    static QList<Command> inTurn(const QString &said, Apps &apps, const QList<Window> &windows, const Learned *learned, QString *rest = nullptr);
+    static Command together(QList<Command> all);
 };

@@ -477,6 +477,17 @@ private slots:
         // A new line, which only Ctrl+Enter or a button sends.
         row("enter in a message body", press("Return", mail).focus("document", "Message body"), "go", "step");
         row("enter in a mail on the web", press("Return", window("chrome-outlook.office.com__mail_-Default", "Mail - Outlook")).focus("text area", "Message body, press Alt+F10 to exit"), "go", "step");
+        // Picks the address, and sends nothing yet.
+        const Window webMail = window("chrome-outlook.office.com__mail_-Default", "Mail - Outlook");
+        for (const char *whom : {"To", "Aan", "Cc", "Bcc", "To recipients", "An", "À", "收件人"})
+            row(whom, press("Return", webMail).focus("text area", whom), "go", "step");
+        row("lines in whom it goes to", type("robin@example.org\n", webMail).focus("text area", "To"), "go", "step");
+        for (const char *chat : {"To everyone", "Message to Robin", "To Robin: type a message"})
+            row(chat, press("Return", webMail).focus("text area", chat), "ask", "send");
+        row("to, in a chat", press("Return", slack).focus("text area", "To"), "ask", "send");
+        for (const char *typed : {"robin@example.org", "Hi Robin", "Mail me at robin@example.org"})
+            row(typed, press("Return", webMail).focus("text area", "").typed(typed), "ask", "send");
+        row("ctrl enter in whom it goes to", press("Ctrl+Return", webMail).focus("text area", "To"), "ask", "send");
         row("enter in a Dutch mail", press("Return", gmail).focus("text area", "Berichttekst"), "go", "step");
         row("enter in a German mail", press("Return", mail).focus("text area", "Nachrichtentext"), "go", "step");
         row("enter in a mail without a name", press("Return", mail).focus("document", ""), "go", "step");
@@ -1366,6 +1377,12 @@ private slots:
     void theYesSaysWhatItDoes() {
         const auto yes = [](const Case &step) { return Gate::yesTo(step.judge()); };
         QCOMPARE(yes(click(firefox).on("button", "Send")), QString("Send"));
+        // Enter after an address in a field that nobody knows: a yes is only about the address.
+        const auto after = [&](const QString &typed) { return press("Return", window("chrome-outlook.office.com__mail_-Default", "Mail - Outlook")).focus("text area", "").typed(typed); };
+        QCOMPARE(after("robin@example.org").judge().title, QString("Is this the right address?"));
+        QCOMPARE(after("robin@example.org").judge().detail, QString("Omargo wants to press Enter after “robin@example.org” in Outlook."));
+        QCOMPARE(yes(after("robin@example.org")), QString());
+        QCOMPARE(after("Mail me at robin@example.org").judge().title, QString("Send this?"));
         QCOMPARE(yes(click(firefox).on("button", "Delete")), QString("Delete"));
         QCOMPARE(yes(click(firefox).on("button", "Uninstall")), QString("Uninstall"));
         QCOMPARE(yes(click(firefox).on("button", "Allow access")), QString("Give access"));
