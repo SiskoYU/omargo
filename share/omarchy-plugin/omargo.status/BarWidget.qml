@@ -21,6 +21,7 @@ BarWidget {
 
   property string socket: (Quickshell.env("XDG_RUNTIME_DIR") || "/nonexistent") + "/omargo.sock"
   property bool running: false
+  property bool missing: false
   property bool listening: false
   property bool speaking: false
   property bool talking: false
@@ -33,6 +34,7 @@ BarWidget {
   property bool debugging: false
 
   // Whether anybody can see it. When not, Omargo shows itself that it listens.
+  // Older Omarchy bars do not provide these properties on BarWidget.
   property bool inTraySection: false
   property bool underFullscreen: false
   readonly property bool acceptsUnderFullscreen: true
@@ -52,7 +54,7 @@ BarWidget {
   // looking like the bars of a microphone that is open.
   readonly property bool bars: running && !wantsYou && mood !== "acting" && (listening || talking || mood === "thinking" || mood === "listening")
   readonly property bool ring: !bars && !wantsYou
-  readonly property string about: !running ? "absent"
+  readonly property string about: !running ? (missing ? "missing" : "absent")
     : mood === "paused" ? (listening ? "pausedHearing" : "paused")
     : mood === "confirming" || mood === "problem" ? mood
     : talking ? "talking"
@@ -62,7 +64,8 @@ BarWidget {
     : speaking ? "speaking"
     : listening || mood === "listening" ? "hearing" : "off"
   // What its three buttons do now.
-  readonly property string buttons: !running ? "buttonsAbsent" : listening ? "buttonsHearing" : "buttons"
+  readonly property string buttons: !running ? (missing ? "buttonsMissing" : "buttonsAbsent")
+    : listening ? "buttonsHearing" : "buttons"
 
   function take(line) {
     var now = null
@@ -76,6 +79,7 @@ BarWidget {
     root.nameFirst = now.nameFirst === true
     root.debugging = now.debug === true
     root.level = Math.max(0, Math.min(1, Number(now.level) || 0))
+    root.missing = false
     root.running = true
   }
   function gone() {
@@ -85,14 +89,44 @@ BarWidget {
     root.level = 0
   }
   function tell(command) {
+    // A newer click, including Stop, supersedes an unfinished lookup.
+    locate.pending = ""
     if (link.connected && root.running) {
       link.write(JSON.stringify({ command: command }) + "\n")
       link.flush()
-    } else if (root.bar && command !== "stop") {
-      retry.interval = 1000
-      retry.restart()
-      // An Omargo in ~/.local/bin may not be where the shell looks.
-      root.bar.run("PATH=\"$PATH:$HOME/.local/bin\"; exec omargo " + (command === "listen" ? "listen" : ""))
+    } else if (command !== "stop") {
+      locate.pending = command
+      locate.running = true
+    }
+  }
+
+  // An app installed after the widget should work on the very next click.
+  // The check itself never launches the app or opens the browser.
+  Process {
+    id: locate
+    property string pending: ""
+    command: ["sh", "-c", "PATH=\"$PATH:$HOME/.local/bin\"; command -v omargo >/dev/null"]
+    Component.onCompleted: running = true
+    onExited: function(code) {
+      const wasMissing = root.missing
+      root.missing = !root.running && code !== 0
+      // Check occasionally for an app started outside the widget, even if it
+      // was installed after the bar loaded. A click always checks right away.
+      if (root.missing) retry.interval = 60000
+      else if (wasMissing) retry.interval = 1000
+      const action = pending
+      pending = ""
+      if (!action) return
+      if (root.running && link.connected) {
+        root.tell(action)
+      } else if (root.missing) {
+        Qt.openUrlExternally("https://github.com/SiskoYU/omargo#install")
+      } else if (root.bar) {
+        root.bar.run(action === "listen"
+          ? "PATH=\"$PATH:$HOME/.local/bin\"; exec omargo listen"
+          : "PATH=\"$PATH:$HOME/.local/bin\"; exec omargo")
+        retry.interval = 1000
+      }
     }
   }
 
@@ -129,6 +163,8 @@ BarWidget {
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
+  // Keep the dots with the glyph even on a wide vertical bar.
+  readonly property real dotInset: Math.max(0, Math.round(((root.vertical ? root.barSize : width) - Style.bar.iconSize) / 2) - 3)
 
   BarIconButton {
     id: button
@@ -141,6 +177,7 @@ BarWidget {
     active: root.wantsYou
     activeColor: root.mood === "paused" ? Commons.Color.accent : (root.bar ? root.bar.urgent : Commons.Color.urgent)
     tooltipText: strings.t(root.about) + "\n" + strings.t(root.buttons) + (root.debugging ? "\n" + strings.t("debugging") : "")
+    onTooltipHoveredChanged: if (tooltipHovered && !root.running) locate.running = true
     onPressed: function(which) {
       if (which === Qt.RightButton) root.tell("toggle")
       else if (which === Qt.MiddleButton) root.tell("stop")
@@ -150,15 +187,15 @@ BarWidget {
 
   Rectangle {
     z: 1
-    visible: root.debugging
+    visible: root.debugging || (!root.running && root.missing)
     anchors.right: parent.right
     anchors.top: parent.verticalCenter
     anchors.topMargin: -Math.round(Style.bar.iconSize / 2) - 1
-    anchors.rightMargin: Math.max(0, Math.round((root.width - Style.bar.iconSize) / 2) - 3)
+    anchors.rightMargin: root.dotInset
     width: Math.max(4, Math.round(Style.bar.iconSize / 3))
     height: width
     radius: width / 2
-    color: root.bar ? root.bar.urgent : Commons.Color.urgent
+    color: root.debugging ? (root.bar ? root.bar.urgent : Commons.Color.urgent) : Commons.Color.accent
   }
 
   // The microphone is open, which has to be seen also while there are no bars to tell it.
@@ -168,7 +205,7 @@ BarWidget {
     anchors.right: parent.right
     anchors.bottom: parent.verticalCenter
     anchors.bottomMargin: -Math.round(Style.bar.iconSize / 2) - 1
-    anchors.rightMargin: Math.max(0, Math.round((root.width - Style.bar.iconSize) / 2) - 3)
+    anchors.rightMargin: root.dotInset
     width: Math.max(4, Math.round(Style.bar.iconSize / 3))
     height: width
     radius: width / 2
@@ -196,8 +233,8 @@ BarWidget {
       running: root.mood === "acting" && Style.duration(1) > 0
       loops: Animation.Infinite
       onStopped: logo.breath = 1
-      NumberAnimation { target: logo; property: "breath"; to: 0.45; duration: 600; easing.type: Easing.InOutSine }
-      NumberAnimation { target: logo; property: "breath"; to: 1; duration: 600; easing.type: Easing.InOutSine }
+      NumberAnimation { target: logo; property: "breath"; to: 0.45; duration: Style.duration(600); easing.type: Easing.InOutSine }
+      NumberAnimation { target: logo; property: "breath"; to: 1; duration: Style.duration(600); easing.type: Easing.InOutSine }
     }
 
     Shape {
@@ -257,8 +294,8 @@ BarWidget {
       running: wave.moves && !root.speaking
       loops: Animation.Infinite
       onStopped: wave.phase = 0
-      NumberAnimation { target: wave; property: "phase"; from: 0; to: 1; duration: wave.busy ? 1000 : 1400 }
-      PauseAnimation { duration: wave.busy ? 0 : 2200 }
+      NumberAnimation { target: wave; property: "phase"; from: 0; to: 1; duration: Style.duration(wave.busy ? 1000 : 1400) }
+      PauseAnimation { duration: Style.duration(wave.busy ? 0 : 2200) }
     }
 
     Repeater {

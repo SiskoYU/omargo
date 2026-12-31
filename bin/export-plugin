@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Export just the files Omarchy needs, without the app's Git history."""
+import json
+import re
+import shutil
+import struct
+import sys
+from pathlib import Path
+
+if len(sys.argv) != 2:
+    sys.exit("Usage: bin/export-plugin <new or empty folder>")
+
+root = Path(__file__).resolve().parents[1]
+widget = root / "share/omarchy-plugin/omargo.status"
+listing = root / "packaging/omarchy-plugin"
+out = Path(sys.argv[1])
+if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
+    sys.exit(f"Refusing to overwrite {out}")
+
+files = [widget / "manifest.json", widget / "BarWidget.qml", root / "LICENSE",
+         listing / "README.md", listing / "preview.gif"]
+catalogs = sorted((widget / "i18n").glob("*.json"))
+for path in files + catalogs:
+    if path.resolve() != path or not path.is_file() or not path.stat().st_size:
+        sys.exit(f"Expected a non-empty regular file at {path}")
+
+manifest = json.loads((widget / "manifest.json").read_text())
+if manifest.get("id") != "omargo.status" or manifest.get("entryPoints") != {"barWidget": "BarWidget.qml"}:
+    sys.exit("Unexpected widget ID or entry point")
+preview = listing / "preview.gif"
+with preview.open("rb") as stream:
+    header = stream.read(10)
+if len(header) != 10 or header[:6] not in (b"GIF87a", b"GIF89a"):
+    sys.exit("Expected a GIF preview")
+width, height = struct.unpack("<HH", header[6:])
+if not 0 < width * height <= 40_000_000 or preview.stat().st_size > 50_000_000:
+    sys.exit("Marketplace previews must fit within 40 megapixels and 50 MB")
+if widget / "i18n/en.json" not in catalogs:
+    sys.exit("Missing English translations")
+for path in catalogs:
+    if not re.fullmatch(r"[a-z]{2,3}(-[a-zA-Z0-9]+)*\.json", path.name) or not isinstance(
+            json.loads(path.read_text()), dict):
+        sys.exit(f"Invalid translation catalog: {path}")
+
+(out / "i18n").mkdir(parents=True)
+for path in files:
+    shutil.copyfile(path, out / path.name)
+for path in catalogs:
+    shutil.copyfile(path, out / "i18n" / path.name)

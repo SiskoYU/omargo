@@ -1,0 +1,30 @@
+#!/bin/bash
+# Render the real widget with simulated status messages. The private runtime
+# directory keeps it away from the live Omargo socket and the running shell.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+source_dir="$PWD/packaging/omarchy-plugin"
+shell="${OMARCHY_PATH:-/usr/share/omarchy}/shell"
+mkdir "$work/config" "$work/frames"
+for item in "$shell"/*; do
+    [[ ${item##*/} == shell.qml ]] || ln -s "$item" "$work/config/"
+done
+cp "$source_dir/preview.qml" "$work/config/shell.qml"
+
+export WIDGET="file://$PWD/share/omarchy-plugin/omargo.status/BarWidget.qml"
+export LOGO="file://$PWD/share/omargo.svg"
+export FRAMES="$work/frames"
+export HOME="$work" XDG_RUNTIME_DIR="$work" XDG_CONFIG_HOME="$work/.config" XDG_CACHE_HOME="$work/.cache"
+unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE
+export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+if ! timeout 60 quickshell -p "$work/config" --no-color >"$work/log" 2>&1 || [[ ! -s $FRAMES/169.png ]]; then
+    cat "$work/log" >&2
+    exit 1
+fi
+
+ffmpeg -v error -framerate 20 -i "$FRAMES/%03d.png" -filter_complex \
+    '[0:v]split[x][y];[x]palettegen=stats_mode=full[p];[y][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle' \
+    -loop 0 "$work/preview.gif"
+mv "$work/preview.gif" "$source_dir/preview.gif"

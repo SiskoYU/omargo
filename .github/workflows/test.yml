@@ -19,8 +19,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Install git for the checkout
-        run: pacman -Syu --noconfirm --needed git
+      - name: Install git for checkout and jq for the plugin sync test
+        run: pacman -Syu --noconfirm --needed git jq
 
       - uses: actions/checkout@v4
 
@@ -40,6 +40,9 @@ jobs:
           chown -R tester .
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
+
+      - name: Test plugin export and updates offline
+        run: su tester -c tests/plugin-sync
 
       - name: Build
         run: su tester -c bin/build

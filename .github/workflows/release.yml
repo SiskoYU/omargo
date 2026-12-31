@@ -58,3 +58,30 @@ jobs:
           (cd packaging && sha256sum "omargo-$version.tar.gz" ./*.pkg.tar.zst > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Omargo $version" --generate-notes \
             "packaging/omargo-$version.tar.gz" packaging/*.pkg.tar.zst packaging/SHA256SUMS
+
+  plugin:
+    name: Sync the Omarchy bar widget
+    needs: release
+    if: github.repository == 'SiskoYU/omargo'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency: omargo-omarchy-plugin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Update the plugin repository when enabled
+        env:
+          # A fine-grained token with Contents write access to the plugin repo only.
+          GH_TOKEN: ${{ secrets.OMARGO_PLUGIN_TOKEN }}
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: "!gh auth git-credential"
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "Widget sync is disabled. OMARGO_PLUGIN_TOKEN is unset."
+            exit 0
+          fi
+          bin/sync-plugin https://github.com/SiskoYU/omargo-omarchy-plugin.git "$GITHUB_REF_NAME"

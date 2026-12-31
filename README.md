@@ -139,7 +139,7 @@ omargo toggle | listen | talk | talk-end | ask "…" | stop | settings | status 
 
 `bin/build` compiles Omargo and `bin/test` runs the full headless test suite. Build the nested-Hyprland live tools in `tests/live` with `-DOMARGO_LIVE_TOOLS=ON`.
 
-To cut a release, bump the version in `CMakeLists.txt` and `packaging/PKGBUILD` and push a tag such as `v0.2.0`.
+To cut a release, bump the version in `CMakeLists.txt` and `packaging/PKGBUILD` and push a tag such as `v0.2.0`. The bar widget has [its own release guide](docs/omarchy-plugin.md).
 
 ## Credits & license
 

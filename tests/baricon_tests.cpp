@@ -128,23 +128,36 @@ private slots:
             return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
         };
         const QString icon = QString::fromUtf8(read("BarWidget.qml"));
-        const QJsonObject texts = QJsonDocument::fromJson(read("i18n/en.json")).object();
+        const QJsonObject english = QJsonDocument::fromJson(read("i18n/en.json")).object();
+        const QJsonObject dutch = QJsonDocument::fromJson(read("i18n/nl.json")).object();
+        QCOMPARE(dutch.keys(), english.keys());
         QVERIFY(icon.contains("tooltipText: strings.t(root.about) + \"\\n\" + strings.t(root.buttons)"));
         // Each word that either can be has its text.
         const qsizetype from = icon.indexOf("readonly property string about:"), to = icon.indexOf("function take(");
         QVERIFY(from > 0 && to > from);
         static const QRegularExpression quoted("[?:] \"(\\w+)\"");
-        QStringList used;
+        // The widget also uses the mood and microphone obstacle as keys.
+        QStringList used{"confirming", "problem", "taken", "gone", "debugging"};
         for (auto found = quoted.globalMatch(icon.mid(from, to - from)); found.hasNext();)
             used << found.next().captured(1);
         QVERIFY2(used.contains("off") && used.contains("hearing") && used.contains("buttons") && used.contains("buttonsAbsent"), qPrintable(used.join(' ')));
+        QVERIFY(used.contains("missing") && used.contains("buttonsMissing"));
         for (const QString &word : std::as_const(used)) {
-            const QString text = texts.value(word).toString();
-            QVERIFY2(!text.isEmpty(), qPrintable(word));
-            QCOMPARE(text.contains("click"), word.startsWith("buttons"));
+            const QString text = english.value(word).toString();
+            QVERIFY2(!text.trimmed().isEmpty(), qPrintable(word));
+            QVERIFY2(!dutch.value(word).toString().trimmed().isEmpty(), qPrintable(word));
+            QCOMPARE(text.contains("click", Qt::CaseInsensitive), word.startsWith("buttons"));
         }
-        for (const char *what : {"Click to ", "right-click to ", "middle-click to "})
-            QVERIFY(texts.value("buttons").toString().contains(what) && texts.value("buttonsHearing").toString().contains(what));
+        for (const char *key : {"buttons", "buttonsHearing"}) {
+            for (const char *what : {"Click to ", "right-click to ", "middle-click to "})
+                QVERIFY(english.value(key).toString().contains(what));
+            for (const char *what : {"Klik om ", "rechtsklik om ", "middenklik om "})
+                QVERIFY(dutch.value(key).toString().contains(what));
+        }
+        for (const QJsonObject &texts : {english, dutch}) {
+            QVERIFY(texts.value("buttonsMissing").toString().contains("GitHub"));
+            QVERIFY(texts.value("missing") != texts.value("absent"));
+        }
     }
 
 private:

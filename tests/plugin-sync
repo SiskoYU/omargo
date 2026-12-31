@@ -1,0 +1,50 @@
+#!/bin/bash
+set -euo pipefail
+
+# Exercise the same scripts CI uses, in a copy with only file:// Git access.
+cd "$(dirname "$0")/.."
+work="$(mktemp -d)"
+trap 'rm -rf "${work:?}"' EXIT
+export HOME="$work" GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
+mkdir -p "$work"/{bin,share,packaging}
+cp bin/{export,sync}-plugin "$work/bin/"
+cp -r share/omarchy-plugin "$work/share/"
+cp -r packaging/omarchy-plugin "$work/packaging/"
+cp LICENSE "$work/"
+cd "$work"
+repo="$work/plugin.git"
+git init --quiet --bare -b main "$repo"
+widget=share/omarchy-plugin/omargo.status
+touch "$widget/notes.txt" packaging/omarchy-plugin/notes.txt
+cp "$widget/i18n/en.json" "$widget/i18n/zz.json"
+bin/sync-plugin "$repo" v0.1.1
+git clone --quiet "$repo" client
+diff -u <(cd "$widget" && printf '%s\n' BarWidget.qml LICENSE README.md i18n/*.json manifest.json preview.gif | LC_ALL=C sort) \
+    <(git -C client ls-files)
+cmp "$widget/BarWidget.qml" client/BarWidget.qml
+cmp packaging/omarchy-plugin/preview.gif client/preview.gif
+bin/sync-plugin "$repo" v0.1.2
+[[ $(git -C "$repo" rev-list --count main) == 1 ]]
+
+# A widget release must update existing installs with a normal fast-forward.
+echo '// widget change' >> "$widget/BarWidget.qml"
+mv "$widget/i18n/zz.json" "$widget/i18n/xx.json"
+bin/sync-plugin "$repo" v0.1.3
+git -C client pull --quiet --ff-only
+cmp "$widget/BarWidget.qml" client/BarWidget.qml
+[[ -f client/i18n/xx.json && ! -e client/i18n/zz.json ]]
+
+# Retrying an older release cannot undo a newer publication.
+echo '// stale' >> "$widget/BarWidget.qml"
+bin/sync-plugin "$repo" v0.1.2
+[[ $(git -C "$repo" rev-list --count main) == 2 ]]
+touch client/keep.md
+git -C client add keep.md
+git -C client -c user.name=Tester -c user.email=test@example.invalid commit -qm 'Unrelated file'
+git -C client push -q
+if bin/sync-plugin "$repo" v0.1.4 2>"$work/error"; then exit 1; fi
+grep -q 'unrelated files' "$work/error"
+ln -s en.json "$widget/i18n/xy.json"
+if bin/sync-plugin "$repo" v0.1.4 2>"$work/error"; then exit 1; fi
+grep -q 'regular file' "$work/error"
+echo "Plugin sync checks passed."

@@ -1,0 +1,23 @@
+{
+  "missing": "Omargo is niet geïnstalleerd",
+  "absent": "Omargo is niet gestart",
+  "off": "De microfoon van Omargo staat uit",
+  "hearing": "Omargo luistert",
+  "named": "Zeg eerst ‘Omargo’ en geef dan je opdracht",
+  "speaking": "Omargo hoort je",
+  "thinking": "Omargo denkt na",
+  "acting": "Omargo is bezig",
+  "confirming": "Omargo wacht op je bevestiging",
+  "paused": "Omargo is gepauzeerd. Klik op ‘Go on’ om verder te gaan.",
+  "pausedHearing": "Omargo is gepauzeerd. Zeg ‘Ga door’ om verder te gaan.",
+  "problem": "Omargo heeft je aandacht nodig",
+  "talking": "Omargo praat",
+  "taken": "Een andere app gebruikt de microfoon",
+  "muted": "Omargo hoort je niet. Staat de microfoon aan?",
+  "gone": "Omargo wacht op een microfoon",
+  "buttons": "Klik om te praten, rechtsklik om te typen, middenklik om te stoppen",
+  "buttonsHearing": "Klik om te stoppen met luisteren, rechtsklik om te typen, middenklik om te stoppen",
+  "buttonsAbsent": "Klik om Omargo te starten en te praten, rechtsklik om te typen",
+  "buttonsMissing": "Klik voor de installatiehandleiding op GitHub",
+  "debugging": "Het debuglogboek staat aan. Omargo legt de activiteit op deze pc vast."
+}

@@ -1,0 +1,57 @@
+#!/bin/bash
+set -euo pipefail
+
+# Give this a local bare repository for an offline rehearsal. The release
+# workflow supplies the plugin repository URL and its credentials separately.
+if [[ $# != 2 || ! $2 =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
+    echo "Usage: bin/sync-plugin <plugin repository> <release tag>" >&2
+    exit 2
+fi
+target="$1"
+tag="$2"
+if [[ $target != https://github.com/SiskoYU/omargo-omarchy-plugin.git ]]; then
+    target="$(realpath -e -- "$target")"
+    [[ $(git -C "$target" rev-parse --is-bare-repository) == true ]] || exit 1
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "${work:?}"' EXIT
+"$(dirname "$0")/export-plugin" "$work"
+cd "$work"
+
+# Start with only the exported files on disk. Keep the previous commit as
+# parent, so removed translations go away and plugin updates fast-forward.
+git init -q -b main
+git remote add origin "$target"
+git fetch --quiet --no-tags origin
+if git show-ref --verify --quiet refs/remotes/origin/main; then
+    git update-ref HEAD refs/remotes/origin/main
+    if ! git show HEAD:manifest.json | jq -e '.id == "omargo.status"' >/dev/null; then
+        echo "This is not an omargo.status repository." >&2
+        exit 1
+    fi
+    previous="$(git log -1 --format=%s)"
+    if [[ $previous =~ ^Widget\ from\ Omargo\ (v[0-9.]+)$ ]]; then
+        last="${BASH_REMATCH[1]}"
+        if [[ $(printf '%s\n' "$tag" "$last" | sort -V | tail -1) != "$tag" ]]; then
+            echo "Skipping $tag. The plugin already tracks $last."
+            exit 0
+        fi
+    fi
+elif [[ -n $(git for-each-ref refs/remotes/origin) ]]; then
+    echo "Expected an empty repository or a main branch." >&2
+    exit 1
+fi
+
+git add --force --all
+if ! git diff --cached --quiet --no-renames --diff-filter=D -- . ':(exclude,glob)i18n/*.json'; then
+    echo "Refusing to delete unrelated files from the plugin repository." >&2
+    exit 1
+fi
+if git diff --cached --quiet; then
+    echo "Widget unchanged."
+    exit 0
+fi
+git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+    commit --quiet -m "Widget from Omargo $tag"
+git push origin HEAD:refs/heads/main
