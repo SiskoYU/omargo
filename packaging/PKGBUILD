@@ -2,7 +2,7 @@
 # installs the release of this version, once there is one. CI reads the
 # dependencies from here too, so this is the one list of what Omargo needs.
 pkgname=omargo
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="Ask your desktop: an assistant for Hyprland that points things out or does them, with the AI you choose"
 arch=(x86_64 aarch64)
@@ -33,10 +33,13 @@ build() {
 
 check() {
   # Away from the desktop it is built on, as in bin/test.
-  local away="$(mktemp -d)"
+  local away status=0
+  away="$(mktemp -d)" || return 1
   env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DBUS_SESSION_BUS_ADDRESS \
     -u QT_QPA_PLATFORMTHEME XDG_RUNTIME_DIR="$away" QT_QPA_PLATFORM=offscreen \
-    dbus-run-session -- ctest --test-dir build --output-on-failure --no-tests=error
+    dbus-run-session -- ctest --test-dir build --output-on-failure --no-tests=error -j4 || status=$?
+  rm -rf "${away:?}"
+  return "$status"
 }
 
 package() {
