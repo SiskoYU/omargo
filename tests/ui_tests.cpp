@@ -170,18 +170,29 @@ struct Ui {
     QString standing(const QString &ai) const { return item(inSettings("header-" + ai), "standing")->property("text").toString(); }
     static QPoint middle(const QQuickItem *of) { return of->mapToScene(QPointF(of->width() / 2, of->height() / 2)).toPoint(); }
     static void click(QQuickItem *on) {
+        // The page may still be on its way to it.
+        const bool there = QTest::qWaitFor([&] { return on->isVisible() && QRect({}, on->window()->size()).contains(middle(on)); });
         const QPoint at = middle(on);
-        if (!on->isVisible() || !QRect({}, on->window()->size()).contains(at))
+        if (!there)
             QTest::qFail(qPrintable(on->objectName() + " isn't there to click on"), __FILE__, __LINE__);
         QTest::mouseClick(on->window(), Qt::LeftButton, {}, at);
     }
     // On a page that scrolls: the page follows the keyboard, once it has
     // taken the shape it is getting.
     static void reach(QQuickItem *on) {
-        QTest::qWait(250);
+        standsStill(on);
         on->forceActiveFocus();
-        QTest::qWait(250);
+        standsStill(on);
         click(on);
+    }
+    // For a while, for on a slow machine a single picture can take a quarter of a second.
+    static void standsStill(const QQuickItem *one) {
+        QPoint at = middle(one);
+        for (int same = 0, waited = 0; same < 5 && waited < 100; ++waited) {
+            QTest::qWait(50);
+            same = middle(one) == at ? same + 1 : 0;
+            at = middle(one);
+        }
     }
     // Fields take what is typed as an input method or a keyboard would send it.
     static void type(QQuickWindow *into, const QString &text) {
@@ -6484,7 +6495,7 @@ private slots:
         // What came under it slides into view.
         const auto inView = [&](QQuickItem *one) { return QRectF({}, ui.settingsWindow()->size()).contains(one->mapRectToScene(one->boundingRect())); };
         QTRY_VERIFY(inView(key) && inView(status) && inView(ui.inSettings("decides")));
-        QTest::qWait(300);
+        Ui::standsStill(key);
         if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
             ui.settingsWindow()->grabWindow().save(path + "/small-model.png");
         QVERIFY(!ui.inSettings("removeDecidesKey")->isVisible());
@@ -6533,7 +6544,7 @@ private slots:
         QTRY_VERIFY(ui.inSettings("testDecides")->isEnabled());
         QVERIFY(status->property("text").toString().contains("keyring"));
         // The page glides to what has the keyboard.
-        QTest::qWait(300);
+        Ui::standsStill(ui.inSettings("testDecides"));
         Ui::click(ui.inSettings("testDecides"));
         QVERIFY(ui.fakes.decider.testing);
         ui.fakes.decider.testing = false;

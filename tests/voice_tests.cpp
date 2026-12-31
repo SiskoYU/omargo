@@ -150,7 +150,8 @@ private slots:
         studio.microphone.play(::voice(1));
         QTRY_VERIFY(studio.isLoaded());
         QTRY_VERIFY(!voice.findChildren<QProcess *>().isEmpty());
-        studio.microphone.play(hiss(1.5));
+        // Long enough for it to be over as well when the text takes longer than all of this.
+        studio.microphone.play(hiss(2));
         if (!always)
             voice.finish();
         QTRY_COMPARE(heard.size(), 1);
