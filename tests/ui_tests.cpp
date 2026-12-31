@@ -477,6 +477,12 @@ private slots:
         QTest::keyClick(ui.panel(), Qt::Key_Comma, Qt::ControlModifier);
         QCOMPARE(ui.taken(), QStringList{"hide"});
         QTRY_VERIFY(ui.settingsWindow() && ui.settingsWindow()->isVisible());
+        // "Close this window": only when it is this one.
+        emit ui.assistant.ownWindowDone("Something else");
+        QTest::qWait(50);
+        QVERIFY(ui.settingsWindow() && ui.settingsWindow()->isVisible());
+        emit ui.assistant.ownWindowDone(ui.settingsWindow()->title());
+        QTRY_VERIFY(!ui.settingsWindow());
     }
 
     void talking() {

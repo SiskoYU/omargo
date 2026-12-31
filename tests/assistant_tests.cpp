@@ -1976,6 +1976,26 @@ private slots:
         QVERIFY2(!log.contains("editor") && !log.contains("Notes"), qPrintable(log));
     }
 
+    // To find out whether the AI can begin sooner. Not a word of it, for it may be about dinner.
+    void howLongTheyWereSilentIsLogged() {
+        Desk desk(45, true);
+        desk.debugLog.set(true);
+        desk.listens();
+        const qint64 now = Voice::now();
+        emit desk.voice.heard({"Anna told me about her operation yesterday", {}, now - 5000, true, false, 1, now - 800, 310, 800, {{640, 300, 1800}, {410, -1, 0}}});
+        QTRY_VERIFY(desk.logged().contains("timed the silences"));
+        QVERIFY2(desk.logged().contains("timed the silences: text after 310 of 800 ms; they went on after 640 ms (text after 300 of 1800), 410 ms (no text yet)\n"), qPrintable(desk.logged()));
+        // Before the wait was over they weren't done after all.
+        emit desk.voice.heard({"last week", {}, now + 200, true, false, 2, now + 900, 290, 800, {}});
+        QTRY_VERIFY(desk.logged().contains("timed the silences: text after 290 of 800 ms; began 1000 ms after the one before\n"));
+        QVERIFY(!desk.logged().contains("Anna") && !desk.logged().contains("week"));
+        // With the shortcut they say themselves when they are done.
+        desk.assistant.startListening();
+        emit desk.voice.heard({"Open the letter", {}, now + 9000, true, false, 3, now + 9900});
+        QTRY_COMPARE(desk.logged().count("heard something of"), 3);
+        QCOMPARE(desk.logged().count("timed the silences"), 2);
+    }
+
     void whatWasNotForItIsNotLogged() {
         Desk desk(45, true);
         desk.debugLog.set(true);
@@ -3239,6 +3259,63 @@ private slots:
         QCOMPARE(desk.apps.launched.size(), 2);
     }
 
+    // Each part as soon as they have said it, and none of them twice.
+    void goesOnWhileTheyStillTalk() {
+        Desk desk;
+        desk.install("Obsidian");
+        desk.install("Pinta");
+        desk.saysSoFar("Go to workspace 3 and");
+        QCOMPARE(wentTo(desk, "o.workspaces.focus(3)"), 1);
+        QVERIFY(desk.apps.launched.isEmpty());
+        // Nothing new in it.
+        desk.saysMore("Go to workspace 3 and open Obs");
+        QVERIFY(desk.apps.launched.isEmpty());
+        desk.saysMore("Go to workspace 3 and open Obsidian and open");
+        QCOMPARE(desk.apps.launched, QStringList{"obsidian.desktop"});
+        // It is there by now, and still the one they meant.
+        desk.desktop.tell("openwindow>>9,3,obsidian,Notes");
+        desk.saysMore("Go to workspace 3 and open Obsidian and open Pinta and draw a house");
+        QCOMPARE(desk.apps.launched, (QStringList{"obsidian.desktop", "pinta.desktop"}));
+        QVERIFY(desk.assistant.request().isEmpty() && desk.ai.sent.isEmpty());
+        desk.saysAll("Go to workspace 3 and open Obsidian and open Pinta and draw a house with a red roof.");
+        desk.desktop.tell("openwindow>>10,3,pinta,Drawing");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QVERIFY2(desk.ai.sent[0].contains("(Omargo has already done this part itself: Workspace 3, opening Obsidian, opening Pinta."), qPrintable(desk.ai.sent[0]));
+        QCOMPARE(desk.apps.launched.size(), 2);
+        QCOMPARE(wentTo(desk, "o.workspaces.focus(3)"), 1);
+    }
+
+    // It was heard as something else at first, or they changed their mind.
+    void goesOnOnlyWithWhatItBegan() {
+        for (const char *more : {"Go to workspace 10 and open Obsidian and write", "Go to workspace 3 and open Obsidian and no, wait"}) {
+            Desk desk;
+            desk.install("Obsidian");
+            desk.saysSoFar("Go to workspace 3");
+            QCOMPARE(wentTo(desk, "o.workspaces.focus(3)"), 1);
+            desk.saysMore(more);
+            QVERIFY2(desk.apps.launched.isEmpty() && wentTo(desk, "o.workspaces.focus(10)") == 0, more);
+        }
+    }
+
+    // Its settings are a window like any other to them. Its steps aren't.
+    void closesItsOwnSettings() {
+        for (const QByteArray &title : {QByteArray("Omargo settings"), QByteArray("Omargo task")}) {
+            Desk desk;
+            for (const char *what : {"j/clients", "j/activewindow"})
+                desk.desktop.answers[what].replace("\"class\":\"browser\",\"title\":\"Page\"", "\"class\":\"omargo\",\"title\":\"" + title + "\"");
+            QSignalSpy done(&desk.assistant, &Assistant::ownWindowDone);
+            desk.assistant.ask("close this window");
+            const bool isSettings = title.endsWith("settings");
+            QTRY_COMPARE(desk.assistant.state(), QString(isSettings ? "done" : "problem"));
+            QCOMPARE(done.size(), isSettings ? 1 : 0);
+            if (isSettings)
+                QCOMPARE(done[0][0].toString(), QString::fromUtf8(title));
+            QVERIFY(desk.ai.sent.isEmpty());
+            for (const QByteArray &line : desk.desktop.received())
+                QVERIFY(!line.contains("window.close"));
+        }
+    }
+
     // The Gate looks at the window it goes to, and not at the one they are in.
     void whatIsPrivateIsNotBegunWith() {
         for (const bool isPrivate : {false, true}) {
@@ -3369,6 +3446,101 @@ private slots:
         QTRY_COMPARE(desk.apps.launched, QStringList{"obsidian.desktop"});
         QCOMPARE(desk.small.bodies.size(), 1);
         QVERIFY(desk.ai.sent.isEmpty());
+    }
+
+    // The first of it that the rules don't know, while they are still at the rest.
+    void theFirstOfItIsWeighedWhileTheyTalk_data() {
+        QTest::addColumn<QByteArray>("before");
+        QTest::addColumn<QString>("did");
+        QTest::newRow("at once") << QByteArray() << "Opening Obsidian";
+        QTest::newRow("after what the rules know") << QByteArray("Go to workspace 3 and ") << "Workspace 3, opening Obsidian";
+    }
+    void theFirstOfItIsWeighedWhileTheyTalk() {
+        QFETCH(QByteArray, before);
+        QFETCH(QString, did);
+        Desk desk;
+        desk.install("Obsidian");
+        desk.debugLog.set(true);
+        desk.weighs({{"kind", "open_app"}, {"app", "Obsidian"}});
+        desk.saysSoFar(before + "get the notes thing up and write");
+        QTRY_COMPARE(desk.apps.launched, QStringList{"obsidian.desktop"});
+        QCOMPARE(desk.small.bodies.size(), 1);
+        const QString told = desk.small.bodies[0].value("input").toString();
+        QVERIFY2(told.contains("[\"get the notes thing up\"]"), qPrintable(told));
+        QVERIFY(desk.assistant.request().isEmpty() && desk.ai.sent.isEmpty());
+        QVERIFY2(desk.logged().contains("weighed the first of it while they still talk: Opening Obsidian (98%), after"), qPrintable(desk.logged()));
+        desk.desktop.tell("openwindow>>9,1,obsidian,Notes");
+        desk.saysAll(before + "get the notes thing up and write down that it rains.");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QVERIFY2(desk.ai.sent[0].contains("(Omargo has already done this part itself: " + did + '.'), qPrintable(desk.ai.sent[0]));
+        QCOMPARE(desk.apps.launched.size(), 1);
+        QCOMPARE(wentTo(desk, "o.workspaces.focus(3)"), before.isEmpty() ? 0 : 1);
+        QCOMPARE(desk.small.bodies.size(), 1);
+    }
+
+    void thenThatMayBeAllOfIt() {
+        Desk desk;
+        desk.install("Obsidian");
+        desk.weighs({{"kind", "open_app"}, {"app", "Obsidian"}});
+        desk.saysSoFar("Get the notes thing up and");
+        QTRY_COMPARE(desk.apps.launched.size(), 1);
+        desk.saysAll("Get the notes thing up.");
+        QTRY_COMPARE(desk.assistant.answer(), QString("Opening Obsidian"));
+        QTest::qWait(100);
+        QCOMPARE(desk.apps.launched.size(), 1);
+        QVERIFY(desk.ai.sent.isEmpty());
+        // Heard as something else in the end, the AI is told what was done.
+        desk.saysSoFar("Get the notes thing up and");
+        QTRY_COMPARE(desk.apps.launched.size(), 2);
+        desk.saysAll("Get the boats to sing now and write that down.");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QVERIFY2(desk.ai.sent[0].contains("While they were still talking, Omargo already did this itself: Opening Obsidian."), qPrintable(desk.ai.sent[0]));
+        QCOMPARE(desk.apps.launched.size(), 2);
+    }
+
+    // Closing something waits until they are done, and so does what isn't sure.
+    void notAllThatIsWeighedIsBegun_data() {
+        QTest::addColumn<QString>("kind");
+        QTest::addColumn<double>("chance");
+        QTest::newRow("something else") << "something_else" << 0.98;
+        QTest::newRow("not sure") << "open_app" << 0.5;
+        QTest::newRow("closing") << "close_window" << 0.98;
+        QTest::newRow("moving") << "move_window" << 0.98;
+    }
+    void notAllThatIsWeighedIsBegun() {
+        QFETCH(QString, kind);
+        QFETCH(double, chance);
+        Desk desk;
+        desk.install("Obsidian");
+        desk.weighs({{"kind", kind}, {"app", "Obsidian"}, {"window", "w1"}, {"workspace", "3"}}, chance);
+        desk.saysSoFar("Get the notes thing up and write");
+        QTRY_COMPARE(desk.small.bodies.size(), 1);
+        QTest::qWait(150);
+        const qsizetype asked = desk.desktop.received().size();
+        // The same part isn't asked about again.
+        desk.saysMore("Get the notes thing up and write down that it rains");
+        QCOMPARE(desk.small.bodies.size(), 1);
+        for (const QByteArray &line : desk.desktop.received().mid(asked))
+            QVERIFY2(!line.contains("close") && !line.contains("move"), line);
+        QVERIFY(desk.apps.launched.isEmpty() && desk.ai.sent.isEmpty());
+    }
+
+    // At a silence there are two things to ask it: about the first part, and about all.
+    void bothAreWeighedAtASilence() {
+        Desk desk;
+        desk.weighs({{"kind", "something_else"}});
+        desk.saysSoFar("Well");
+        desk.saysAll("");
+        QTRY_COMPARE(desk.assistant.state(), QString("hearing"));
+        const qsizetype before = desk.small.bodies.size();
+        desk.loads("Get the notes thing up, and write that it rains.");
+        desk.microphone.play(FakeMicrophone::hiss(0.2) + FakeMicrophone::voice(0.8) + FakeMicrophone::hiss(0.4));
+        QTRY_COMPARE(desk.small.bodies.size(), before + 2);
+        QVERIFY(desk.small.bodies[before].value("input").toString().contains("[\"Get the notes thing up\"]"));
+        QVERIFY(desk.small.bodies[before + 1].value("input").toString().contains("that it rains"));
+        desk.microphone.play(FakeMicrophone::hiss(1.6));
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QVERIFY(desk.ai.sent[0].startsWith("Get the notes thing up, and write that it rains."));
     }
 
     void closingStillAsks() {

@@ -77,6 +77,11 @@ QtObject {
     readonly property Connections requests: Connections {
         target: assistant
         function onSettingsRequested() { main.openSettings(); }
+        function onOwnWindowDone(title) {
+            for (const one of [main.settingsWindow, main.welcome])
+                if (one?.title === title)
+                    one.close();
+        }
     }
 
     function openSettings() {

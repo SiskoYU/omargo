@@ -88,8 +88,9 @@ Optional, and off until you turn it on in **Settings → AI**. It works beside a
 | **Key from** | [Google AI Studio](https://aistudio.google.com/apikey) | [TypeSafe console](https://console.typesafe.ai/keys) |
 | **Endpoint** | `generativelanguage.googleapis.com` | `api.typesafe.ai` |
 
-- **What it gets:** What you said or typed (up to 120 characters), the names of the apps in your launcher, and the names of the open apps with their workspaces. No window titles, no private apps, and no pictures unless you turn on the [quick look](#quick-look-at-the-screen). While Omargo listens it also gets what you say to somebody else, as your AI does.
+- **What it gets:** What you said or typed (up to 120 characters), or the first part of a longer request while you still talk. Also the names of the apps in your launcher, and the names of the open apps with their workspaces. No window titles, no private apps, and no pictures unless you turn on the [quick look](#quick-look-at-the-screen). While Omargo listens it also gets what you say to somebody else, as your AI does.
 - **What it can do:** Pick from a list: open an app, go to a workspace or window, move a window to a workspace, or close one. Closing asks first if you have that turned on. Below 75% certainty (90% for closing), or without an answer within a second, your AI handles the request.
+- **While you still talk:** It only opens an app or goes somewhere, such as at *"get my notes up and write down that…"*. Everything else waits until you are done.
 - **Testing the key:** **Test** asks for a made-up workspace, with nothing of yours in it, and shows how long the answer took. It also runs when you save a key.
 
 Measured on 31 December 2026 from a PC in Europe, one try each, with 94 made-up requests in English and Dutch, 60 apps and five open windows. 43 were one simple thing (Omargo knew two of those by itself), and 51 were for the AI, such as *"Open a new tab in Firefox"*:

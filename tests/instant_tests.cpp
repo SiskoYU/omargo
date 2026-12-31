@@ -223,6 +223,12 @@ private slots:
         row("the unarchiver", "unarchiver.desktop");
         row("unarchiver", "unarchiver.desktop");
         row("btop", "btop.desktop");
+        // What people call them, whichever they have.
+        row("Excel", "calc.desktop");
+        row("microsoft excel", "calc.desktop");
+        row("Xcel", "calc.desktop");
+        row("Word", "writer.desktop");
+        row("PowerPoint", "");
         // Two that fit, words that fit anything, and nothing at all.
         row("libreoffice", "");
         row("writer", "writer.desktop");
@@ -876,6 +882,10 @@ private slots:
         row("Go to workspace 3 and open the browser and", "focus workspace:3");
         row("Open the browser and", "");
         row("Open the browser and go to", "");
+        row("Open the browser and go to the news of", "");
+        row("Open the browser, go to the news and", "open com.example.Chrome.desktop");
+        row("Open the browser and open Telegram and", "open com.example.Chrome.desktop, open org.telegram.desktop.desktop");
+        row("Open the browser and go to example.com and", "open https://example.com");
         // It is open, and what comes next tells whether they want one more.
         row("Open Files and", "");
         row("Open Files and open Telegram and", "open folio.desktop, open org.telegram.desktop.desktop");
@@ -887,6 +897,15 @@ private slots:
         row("Open Telegram", "");
         row("Open Telegram and", "open org.telegram.desktop.desktop");
         row("Open Telegram, dan", "open org.telegram.desktop.desktop");
+        // The first of it and then the next, with what they want done there after that.
+        row("Go to workspace 4, open Excel, and in column", "focus workspace:4, open calc.desktop");
+        row("Open Excel and put these names in column A", "open calc.desktop");
+        // Two words that came out as one.
+        row("Go to workspace 4 and OpenXcel and then", "focus workspace:4, open calc.desktop");
+        row("OpenTelegram and", "open org.telegram.desktop.desktop");
+        // A comma where they took a breath.
+        row("Go to workspace 4 and Open, Excel there. Okay, so in column", "focus workspace:4, open calc.desktop");
+        row("OpenAir and", "");
         for (const char *more : {"Go to", "Go to workspace", "Close this window", "Close this window and", "Move this window to workspace 2", "Move this window to workspace 2 and", "Volume up",
                                  "In workspace 2, what is", "In workspace 2", "And", "", "Go to example.com", "If you go to workspace 3 and", "What is on workspace 3",
                                  "Go to the workspace to", "Switch to the workspace for...", "Go to workspace too"})
@@ -898,6 +917,51 @@ private slots:
         fillDesktop();
         Apps apps({m_mine, m_shared});
         QCOMPARE(shown(Instant::meanwhile(soFar, apps, {window("0x1", "org.example.Editor", "Letter", 0), window("0x2", "folio", "Pictures", 1)})), begins);
+    }
+
+    void theFirstPart_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<QString>("first");
+        QTest::addColumn<QString>("after");
+        const auto row = [](const char *said, const char *first, const char *after) { QTest::newRow(said) << QString::fromUtf8(said) << QString::fromUtf8(first) << QString::fromUtf8(after); };
+        row("Get the notes up and write", "Get the notes up", "write");
+        row("Okay, so get the notes up. Then write that it rains.", "get the notes up", "write that it rains.");
+        row("Get the notes up and", "Get the notes up", "…");
+        row("Get the notes up, and then", "Get the notes up", "…");
+        row("Get the notes up, ", "Get the notes up", "…");
+        row("Zet de notities klaar en dan", "Zet de notities klaar", "…");
+        row("Get the notes up", "", "");
+        row("Get the notes up.", "", "");
+        row("", "", "");
+    }
+    void theFirstPart() {
+        QFETCH(QString, said);
+        QFETCH(QString, first);
+        QFETCH(QString, after);
+        QString rest;
+        QCOMPARE(Instant::firstPart(said, &rest), first);
+        QCOMPARE(rest, after);
+    }
+
+    void whatMayFollowWhileTheyTalk() {
+        fillDesktop();
+        Apps apps({m_mine, m_shared});
+        const auto one = [](Action::Type type, const QString &what) {
+            Action action;
+            action.type = type;
+            (type == Action::Open ? action.text : action.window) = what;
+            return Instant::Command{{action}, "This", {}};
+        };
+        const Instant::Command place = one(Action::Focus, "workspace:3"), telegram = one(Action::Open, "org.telegram.desktop.desktop"), files = one(Action::Open, "folio.desktop");
+        const QList<Window> windows{window("0x2", "folio", "Pictures", 1)};
+        QCOMPARE(shown(Instant::followedBy({}, telegram, apps, windows)), QString("open org.telegram.desktop.desktop"));
+        QCOMPARE(shown(Instant::followedBy(place, telegram, apps, windows)), QString("focus workspace:3, open org.telegram.desktop.desktop"));
+        QCOMPARE(Instant::followedBy(place, telegram, apps, windows).say, QString("This, this"));
+        // It is open, where an app comes up isn't known, and the rest can be missed.
+        QVERIFY(!Instant::followedBy({}, files, apps, windows).isValid());
+        QVERIFY(!Instant::followedBy(telegram, place, apps, windows).isValid());
+        QVERIFY(!Instant::followedBy({}, one(Action::CloseWindow, "0x2"), apps, windows).isValid());
+        QVERIFY(!Instant::followedBy(place, {}, apps, windows).isValid());
     }
 
     void listeningAllTheTimeIsASetting_data() {

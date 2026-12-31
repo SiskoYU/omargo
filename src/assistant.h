@@ -274,6 +274,8 @@ signals:
     // A click just happened at pointer: show a ripple.
     void pressed();
     void settingsRequested();
+    // They asked to close the window of Omargo's own that they are in.
+    void ownWindowDone(const QString &title);
 
 private:
     struct Private;

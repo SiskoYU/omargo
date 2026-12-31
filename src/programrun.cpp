@@ -224,6 +224,10 @@ void ProgramRun::cleanUpAfterBefore() {
 }
 
 void ProgramRun::leaveTheCleaning() {
+    // Another program than Omargo that is made of this doesn't know what that is, and would
+    // start itself for it, over and over.
+    if (QCoreApplication::arguments().value(1) == "clean-up")
+        return;
     const QByteArray owner = whoIs(getpid());
     const QStringList all = folders();
     for (const QString &folder : all)

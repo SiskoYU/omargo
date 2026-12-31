@@ -165,6 +165,9 @@ struct Voice::Private {
         bool staysHere = false; // As in Said.
         int turn = 0;
         qint64 ended = 0;
+        int last = 0; // The frame of that.
+        int written = -1; // As in Pause.
+        QList<Pause> pauses; // Before this one.
         int voiced = 0; // How much was said since; a little is only a breath.
         int patience = usualPatience;
         bool loaded = false; // Written down by a Worker,
@@ -252,6 +255,7 @@ struct Voice::Private {
     QList<qint16> samples; // Of what is being said, or just before it.
     int frames = 0; // In samples.
     int first = -1, last = -1, voiced = 0; // Of the frames with speech in them.
+    QList<Pause> pauses; // In what is being said.
     quint32 lately = 0; // The last ten frames, a bit for each with speech.
     int silent = 0; // Without any sound at all, in frames.
     bool begun = false, anything = false;
@@ -515,6 +519,7 @@ void Voice::Private::forget() {
     ++turn;
     waiting.clear();
     samples.clear();
+    pauses.clear();
     frames = voiced = 0;
     first = last = -1;
     lately = 0;
@@ -593,6 +598,7 @@ void Voice::Private::frame(const qint16 *now) {
         if (!clips.isEmpty() && !clips.last()->closed && ++clips.last()->voiced >= 5) {
             // They weren't done, but what they said until then may be something to begin with.
             Clip *guess = clips.takeLast();
+            pauses << Pause{(frames - guess->last) * (1000 / perSecond), guess->written, guess->done ? guess->patience : 0};
             if (!early && guess->process && guess->loaded && meanwhile && goesOnLooking)
                 early = guess;
             else
@@ -653,6 +659,7 @@ Voice::Private::Clip *Voice::Private::cut() {
     clip->samples = samples.mid(from() * small, (to() - from()) * small);
     clip->began = Voice::now() - (frames - std::max(0, first)) * 10;
     clip->ended = Voice::now() - (frames - std::max(0, last)) * 10;
+    clip->last = std::max(0, last);
     clip->alone = played < 0;
     clip->staysHere = staysHere;
     clip->turn = turn;
@@ -667,6 +674,7 @@ void Voice::Private::close(bool andListening) {
         clips << cut();
     Clip *clip = clips.last();
     clip->closed = true;
+    clip->pauses = std::exchange(pauses, {});
     // The model that is loaded is for this, and would go with the rest.
     const Worker kept = guessed ? Worker() : std::exchange(worker, {});
     if (andListening)
@@ -968,11 +976,12 @@ void Voice::Private::transcribed(Clip *clip) {
 
 void Voice::Private::wroteDown(Clip *clip) {
     clip->done = true;
-    if (patience && !clip->text.isEmpty())
-        clip->patience = patience(clip->text);
+    clip->written = clip->closed ? int(Voice::now() - clip->ended) : (frames - clip->last) * (1000 / perSecond);
     // A pause in the middle of it is as good a moment as any.
     if (!clip->closed && clip == clips.last() && !clip->text.isEmpty() && meanwhile && goesOnLooking && quick && loads)
         goesOnLooking = meanwhile({clip->text, {}, clip->began, clip->alone, true, clip->turn});
+    if (patience && !clip->text.isEmpty())
+        clip->patience = patience(clip->text);
     goOn();
     deliver();
 }
@@ -1008,6 +1017,6 @@ void Voice::Private::deliver() {
             continue;
         if (written && (clip->text.isEmpty() || (mode == Always && isMadeUp(clip->text))))
             continue;
-        emit q->heard({clip->text, wav(clip->samples), clip->began, clip->alone, !soundGoes, clip->turn, clip->ended});
+        emit q->heard({clip->text, wav(clip->samples), clip->began, clip->alone, !soundGoes, clip->turn, clip->ended, clip->written, clip->patience, clip->pauses});
     }
 }

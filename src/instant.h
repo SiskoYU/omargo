@@ -50,6 +50,11 @@ public:
     static Command ahead(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr, QString *rest = nullptr);
     // The same of what somebody has said so far, who goes on talking.
     static Command meanwhile(const QString &soFar, Apps &apps, const QList<Window> &windows, const Learned *learned = nullptr, QString *rest = nullptr);
+    // The first thing they say, or nothing for as long as nothing comes after it. After:
+    // what does.
+    static QString firstPart(const QString &said, QString *after = nullptr);
+    // The two of them in turn, when the next may be done while they still talk as well.
+    static Command followedBy(const Command &first, const Command &next, Apps &apps, const QList<Window> &windows);
     // The name in a request that is only to open something: "open the notes".
     static QString named(const QString &request);
     // What to press in "press Save", "click on the Undo button" and "klik op

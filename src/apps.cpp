@@ -159,6 +159,7 @@ struct Alias {
     const char *mimeType; // The app the user chose for this comes first…
     const char *category; // …then the only one of this kind…
     const char *names; // …then the first of these that is there.
+    const char *itself = ""; // The app that really is called this comes before all of them.
 };
 
 const Alias aliases[] = {
@@ -175,6 +176,13 @@ const Alias aliases[] = {
     {"whatsapp web", "", "", "whatsapp"},
     {"system monitor|activity monitor|task manager|taakbeheer|systeemmonitor", "", "Monitor", "btop|activity"},
     {"camera|webcam", "", "", "camera|cheese|snapshot"},
+    // What people call them whichever they have, and what a speech model makes of that.
+    {"excel|microsoft excel|ms excel|exel|xcel|xl", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "",
+     "libreoffice calc|onlyoffice|onlyoffice desktop editors|wps spreadsheets|gnumeric", "microsoft excel|excel"},
+    {"word|microsoft word|ms word", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "",
+     "libreoffice writer|onlyoffice|onlyoffice desktop editors|wps writer|abiword", "microsoft word|word"},
+    {"powerpoint|power point|microsoft powerpoint|ms powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "",
+     "libreoffice impress|onlyoffice|onlyoffice desktop editors|wps presentation", "microsoft powerpoint|powerpoint"},
 };
 
 // Words that fit half the apps there are: "open image" isn't Disk Image Writer.
@@ -435,6 +443,9 @@ App Apps::find(const QString &name) {
             return only(identified);
 
         if (alias) {
+            for (const QString &own : QString::fromUtf8(alias->itself).split('|', Qt::SkipEmptyParts))
+                if (const auto found = named(evened(own)); !found.isEmpty())
+                    return only(found);
             if (*alias->mimeType)
                 if (const App app = usedFor(alias->mimeType); app.isValid())
                     return app;

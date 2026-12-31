@@ -30,6 +30,13 @@ public:
         Held, // One thing is said, from start() to finish().
         Always, // Everything that is said, one after the other, until cancel().
     };
+    // A silence after which they turned out to go on. In milliseconds after the last word
+    // before it.
+    struct Pause {
+        int lasted = 0;
+        int written = -1; // When the text until there was known, or -1 when it wasn't yet.
+        int patience = 0; // How long it would have waited, going by that text.
+    };
     struct Said {
         QString text; // Empty when only the sound is there.
         QByteArray sound; // As a WAV file.
@@ -42,6 +49,9 @@ public:
         // Which of all they said this is: what they said so far has the same as all of it.
         int turn = 0;
         qint64 ended = 0; // The last word, as in now().
+        // As in Pause, of the silence at the end, and those before it. Only with Always.
+        int written = -1, patience = 0;
+        QList<Pause> pauses = {};
     };
     // The chance, 0 to 1, that these 10 ms are speech; samples as Microphone has them.
     using Detector = std::function<float(const qint16 *samples)>;

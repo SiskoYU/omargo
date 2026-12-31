@@ -378,6 +378,14 @@ template <typename TheProviders> struct DeskWith {
         QTRY_VERIFY(QFile::exists(directory.path() + "/answered"));
         QTest::qWait(100);
     }
+    // And they talk on, so this is what they have said by now.
+    void saysMore(const QByteArray &text) {
+        loads(text);
+        QFile::remove(directory.path() + "/answered");
+        microphone.play(FakeMicrophone::voice(1));
+        QTRY_VERIFY(QFile::exists(directory.path() + "/answered"));
+        QTest::qWait(100);
+    }
     void saysAll(const QByteArray &text) {
         loads(text);
         microphone.play(FakeMicrophone::voice(0.4) + FakeMicrophone::hiss(0.32));

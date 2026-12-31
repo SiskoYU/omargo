@@ -884,6 +884,70 @@ private slots:
         QTRY_COMPARE(heard.size(), 2);
     }
 
+    // For the debug log: whether the AI could begin already in a silence, or they go on after it.
+    void knowsHowLongTheSilencesWere() {
+        Studio studio;
+        studio.script("echo >> times\nwhile [ -e slow ]; do sleep 0.02; done\necho 'Open the'\n");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        int waits = 1700;
+        QStringList asked;
+        voice.setPatience([&](const QString &text) {
+            asked << text;
+            return waits;
+        });
+        QSignalSpy heard(&voice, &Voice::heard);
+        const auto near = [](int one, int other) { return qAbs(one - other) <= 60; };
+        voice.start(Voice::Always);
+        // Too short to be one.
+        studio.microphone.play(hiss(0.2) + ::voice(1) + hiss(0.2) + ::voice(1) + hiss(0.4));
+        QTRY_COMPARE(asked.size(), 1);
+        studio.microphone.play(hiss(0.5));
+        // They go on before there is a text.
+        write(studio.path("slow"), "");
+        studio.microphone.play(::voice(1) + hiss(0.6));
+        QTRY_COMPARE(studio.times(), 2);
+        studio.microphone.play(::voice(1));
+        QFile::remove(studio.path("slow"));
+        waits = 800;
+        studio.microphone.play(hiss(0.5));
+        QTRY_COMPARE(asked.size(), 2);
+        QCOMPARE(heard.size(), 0);
+        studio.microphone.play(hiss(0.5));
+        QTRY_COMPARE(heard.size(), 1);
+        const Voice::Said what = said(heard);
+        QCOMPARE(what.pauses.size(), 2);
+        const Voice::Pause first = what.pauses.first(), second = what.pauses.last();
+        QVERIFY2(near(first.lasted, 950) && near(first.written, 400) && first.patience == 1700, qPrintable(QString("%1 %2 %3").arg(first.lasted).arg(first.written).arg(first.patience)));
+        QVERIFY2(near(second.lasted, 650) && second.written == -1 && second.patience == 0, qPrintable(QString("%1 %2 %3").arg(second.lasted).arg(second.written).arg(second.patience)));
+        QVERIFY2(near(what.written, 500) && what.patience == 800, qPrintable(QString("%1 %2").arg(what.written).arg(what.patience)));
+
+        // The next thing they say begins anew.
+        studio.microphone.play(hiss(0.5) + ::voice(1) + hiss(0.4));
+        QTRY_COMPARE(asked.size(), 3);
+        studio.microphone.play(hiss(0.6));
+        QTRY_COMPARE(heard.size(), 2);
+        QVERIFY(said(heard, 1).pauses.isEmpty() && near(said(heard, 1).written, 400));
+        // And so it does after something that was dropped halfway.
+        studio.microphone.play(hiss(0.5) + ::voice(1) + hiss(0.4));
+        QTRY_COMPARE(asked.size(), 4);
+        studio.microphone.play(::voice(1));
+        voice.cancel();
+        voice.start(Voice::Always);
+        studio.microphone.play(hiss(0.5) + ::voice(1) + hiss(0.4));
+        QTRY_COMPARE(asked.size(), 5);
+        studio.microphone.play(hiss(0.6));
+        QTRY_COMPARE(heard.size(), 3);
+        QVERIFY(said(heard, 2).pauses.isEmpty());
+
+        // With the shortcut held down there is nothing to wait for.
+        voice.cancel();
+        voice.start();
+        studio.microphone.play(hiss(0.2) + ::voice(1) + hiss(0.9) + ::voice(1) + hiss(0.3));
+        voice.finish();
+        QTRY_COMPARE(heard.size(), 4);
+        QVERIFY(said(heard, 3).pauses.isEmpty());
+    }
+
     // The model comes in when they are quiet already, between the two moments to begin at.
     void aModelThatIsReadyInAPauseIsUsedInIt() {
         Studio studio;

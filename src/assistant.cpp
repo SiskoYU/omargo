@@ -403,7 +403,7 @@ struct Assistant::Private : QObject {
     QList<qint64> strays; // When.
     // When something was heard at a question that was no answer to it.
     qint64 chatter = 0;
-    qint64 askedAt = 0, spokeUntil = 0, waitsUntil = 0;
+    qint64 askedAt = 0, spokeUntil = 0, waitsUntil = 0, heardUntil = 0;
     // What it said was taken out of what the microphone hears.
     bool echoless = false;
     // Where the user was when they asked, which is where the panel comes up.
@@ -1201,7 +1201,8 @@ struct Assistant::Private : QObject {
         unheard.clear();
     }
     // What was done while they still talked: opening something and going somewhere, which
-    // is what most of it begins with. Nothing else, for they may still say "no, wait".
+    // is what most of it begins with. One after the other, as soon as they have said it.
+    // Nothing else, for they may still say "no, wait".
     struct Early {
         QList<Action> steps;
         QString say;
@@ -1211,13 +1212,36 @@ struct Assistant::Private : QObject {
         QList<Window> windows, before;
         QList<Monitor> monitors;
         QElapsedTimer since;
+        bool failed = false; // Then the rest waits until they are done.
+        // What the last of the steps was asked with, when only the small model knew that.
+        QString weighed = {};
         bool isValid() const { return !steps.isEmpty(); }
         // What they turned out to say starts with it. Then that part is over.
         bool leads(const QList<Action> &all) const {
             return isValid() && all.size() >= steps.size()
                 && std::equal(steps.begin(), steps.end(), all.begin(), [](const Action &one, const Action &other) { return one.type == other.type && one.text == other.text && one.window == other.window; });
         }
+        // The same when the rules know all but the last of it: whether that is what they
+        // turned out to say. Rest: what comes after it, or all that the rules don't know.
+        bool leads(const QList<Action> &known, QString *rest) const {
+            if (weighed.isEmpty() || known.size() + 1 != steps.size() || !leads(known + QList<Action>{steps.last()}))
+                return false;
+            QString after;
+            const QString part = Instant::firstPart(*rest + ", …", &after);
+            if (Labels::words(part) != Labels::words(weighed))
+                return false;
+            *rest = after.remove(QRegularExpression(",? ?…$"));
+            return true;
+        }
     } early;
+    // What the small model makes of the first thing they say that the rules don't know.
+    struct Weighed {
+        int turn = -1;
+        QString part;
+        Instant::Command command;
+        bool asked = false;
+        QString then; // All of it, to be weighed once this is answered.
+    } ofIt;
     // Returns whether to go on telling it what they have said so far.
     bool beginsAlready(const Voice::Said &what) {
         const bool held = !voicePhase.isEmpty();
@@ -1225,21 +1249,37 @@ struct Assistant::Private : QObject {
         bool known = true;
         if (early.turn != what.turn)
             early = {};
-        if (running || early.isValid() || !undone.isEmpty() || lookingOver == Mending || parts.hyprland->locked(&known) || !known || (!held && q->m_nameFirst && !Instant::isAddressed(what.text))
+        if (running || early.failed || !early.weighed.isEmpty() || !undone.isEmpty() || lookingOver == Mending || parts.hyprland->locked(&known) || !known || (!held && q->m_nameFirst && !Instant::isAddressed(what.text))
             || (!held && q->m_wantsKeyboard && q->m_draft) || (parts.speaker && parts.speaker->speaking()) || isOwnVoice(what))
             return false;
         const auto windows = parts.hyprland->knownWindows();
         if (!windows || leftSidebar || (!windows->isEmpty() && isSidebar(windows->first())))
             return false;
+        // Whoever has said this much without anything to begin with tells something else.
+        constexpr int enough = 80;
+        const qsizetype begun = early.steps.size();
         QString rest;
-        const Instant::Command first = Instant::meanwhile(what.text, *parts.apps, *windows, parts.learned, &rest);
-        // Whoever has said this much without it tells something else.
+        // With the windows as they were when it began, for what it opened is there by now.
+        Instant::Command first = Instant::meanwhile(what.text, *parts.apps, begun > 0 ? early.windows : *windows, parts.learned, &rest);
         if (!first.isValid())
-            return what.text.size() < 80;
+            rest = what.text;
+        // It was heard wrong at first.
+        if (begun > 0 && !early.leads(first.actions))
+            return rest.size() < enough;
+        QString weighed;
+        if (first.actions.size() == begun) {
+            // Nothing new in it that the rules know.
+            QString after;
+            weighed = Instant::firstPart(rest, &after);
+            first = Instant::followedBy(first, weighedEarly(weighed, what, *windows), *parts.apps, *windows);
+            if (!first.isValid())
+                return rest.size() < enough;
+            rest = after;
+        }
         if (Instant::beginsWithNo(rest) || !isForUs(first, {what.text, {}, true, !held, what.alone}))
             return false;
         const Window front = !windows->isEmpty() && windows->first().onScreen ? windows->first() : Window();
-        for (const Action &action : first.actions) {
+        for (const Action &action : first.actions.mid(begun)) {
             Gate::Step step;
             step.action = action;
             const bool isWindow = !action.window.isEmpty() && !action.window.startsWith("workspace:");
@@ -1247,10 +1287,49 @@ struct Assistant::Private : QObject {
             if ((isWindow && !step.window.isValid()) || verdictOn(step, front).answer != Gate::Go)
                 return false;
         }
-        early = {first.actions, first.say, what.turn, 0, *windows, {}, {}, {}};
-        jot(DebugLog::Omargo, QStringLiteral("begins while they still talk: %1"), {first.say});
-        doEarly(0);
-        return false;
+        jot(DebugLog::Omargo, begun > 0 ? QStringLiteral("goes on while they still talk: %1") : QStringLiteral("begins while they still talk: %1"), {first.say});
+        if (begun == 0)
+            early = {first.actions, first.say, what.turn, 0, *windows, {}, {}, {}, false};
+        early.steps = first.actions;
+        early.say = first.say;
+        early.weighed = weighed;
+        // Otherwise it gets there by itself.
+        if (early.made == begun)
+            doEarly(begun);
+        if (early.failed || !weighed.isEmpty())
+            return false;
+        weighedEarly(Instant::firstPart(rest), what, *windows);
+        return rest.size() < enough;
+    }
+    // What the small model makes of this part, or nothing for as long as it doesn't know.
+    // Then it is begun with once it does.
+    Instant::Command weighedEarly(const QString &part, const Voice::Said &what, const QList<Window> &windows) {
+        if (part.isEmpty() || !parts.decider)
+            return {};
+        if (ofIt.turn == what.turn && Labels::words(ofIt.part) == Labels::words(part))
+            return ofIt.command;
+        if (!parts.decider->isFor(part) || !isForUs({}, {what.text, {}, true, voicePhase.isEmpty(), what.alone}))
+            return {};
+        ofIt = {what.turn, part, {}, true, {}};
+        const auto here = std::make_shared<bool>(true);
+        parts.decider->ask(part, *parts.apps, mayBeTold(windows), [this, part, what, here](const Decider::Answer &answer) {
+            // They are done by now, or it was asked something else since.
+            if (ofIt.turn != what.turn || ofIt.part != part)
+                return;
+            if (answer.why.isEmpty()) {
+                ofIt = {};
+                return;
+            }
+            ofIt.asked = false;
+            jot(DebugLog::Omargo, QStringLiteral("weighed the first of it while they still talk: %1"), {answer.why});
+            ofIt.command = answer.command;
+            if (!*here && ofIt.command.isValid() && parts.voice->listening())
+                beginsAlready(what);
+            if (const QString all = std::exchange(ofIt.then, {}); !all.isEmpty())
+                weighed(all);
+        });
+        *here = false;
+        return ofIt.command;
     }
     void doEarly(qsizetype which) {
         const Action action = early.steps.value(which);
@@ -1265,6 +1344,8 @@ struct Assistant::Private : QObject {
         if (!ok) {
             // It is tried again with the rest, and then they hear what is wrong with it.
             early.steps.resize(which);
+            early.weighed.clear();
+            early.failed = true;
             return;
         }
         early.made = int(which) + 1;
@@ -1277,6 +1358,7 @@ struct Assistant::Private : QObject {
 
     void listenTo(const Voice::Said &what) {
         const QScopedValueRollback now(hearing, true);
+        ofIt = {};
         // Of something else that they said, and that came to nothing.
         if (early.turn != what.turn)
             early = {};
@@ -1343,7 +1425,7 @@ struct Assistant::Private : QObject {
             jot(DebugLog::Omargo, QStringLiteral("was doing nothing at that mark"));
     }
     // Before anybody knows whether it was meant for Omargo, so not what it was.
-    void noteHeard(const Voice::Said &what, bool held) const {
+    void noteHeard(const Voice::Said &what, bool held) {
         if (!isLogged() || parts.hyprland->locked())
             return;
         if (!held && isOwnVoice(what)) {
@@ -1357,7 +1439,23 @@ struct Assistant::Private : QObject {
                                    .arg(word.isEmpty() ? QStringLiteral("something of %1 letters").arg(what.text.size()) : "“" + word + "”",
                                         held ? "with the shortcut held down" : "with the microphone open", what.alone ? "nothing else playing" : "with other sound playing", base)
                                    .arg(Voice::now() - what.ended));
+        if (!held)
+            noteSilences(what);
         noteWrong(what.text);
+    }
+    // How often they go on after a silence in which the AI could have begun already. Only
+    // figures, for it isn't known here who it was for.
+    void noteSilences(const Voice::Said &what) {
+        const auto one = [](int written, int patience) {
+            return written < 0 ? QStringLiteral("no text yet") : QStringLiteral("text after %1 of %2").arg(written).arg(patience);
+        };
+        QStringList before;
+        for (const Voice::Pause &pause : what.pauses)
+            before << QStringLiteral("%1 ms (%2)").arg(pause.lasted).arg(one(pause.written, pause.patience));
+        const qint64 between = what.began - std::exchange(heardUntil, what.ended);
+        jot(DebugLog::Omargo, QStringLiteral("timed the silences: %1 ms").arg(one(what.written, what.patience))
+                                  + (before.isEmpty() ? QString() : QStringLiteral("; they went on after ") + before.join(", "))
+                                  + (between < 0 || between > 5000 ? QString() : QStringLiteral("; began %1 ms after the one before").arg(between)));
     }
     void heardNothing(const QString &message) {
         jot(DebugLog::Omargo, QStringLiteral("couldn't hear it: %1"), {message});
@@ -1461,7 +1559,7 @@ struct Assistant::Private : QObject {
 
     // How long a silence means that they are done. A word that needs no more is
     // acted on at once, and somebody in the middle of a sentence gets time.
-    int patience(const QString &text) const {
+    int patience(const QString &text) {
         // Except for a yes to a question, which may turn out to be "yes, but".
         if (const Instant::Word word = Instant::word(text); word != Instant::Word::None)
             return base == "confirming" && (word == Instant::Word::Yes || word == Instant::Word::GoOn) ? 800 : 350;
@@ -1476,7 +1574,7 @@ struct Assistant::Private : QObject {
     // Asks the small model while it is still waited whether they go on, so its answer is
     // there by then. When that comes in time and it is one plain thing, they are heard
     // sooner. Returns whether that is known now.
-    bool weighed(const QString &text) const {
+    bool weighed(const QString &text) {
         bool known = true;
         if (running || early.isValid() || !parts.decider || !parts.decider->isFor(text) || parts.hyprland->locked(&known) || !known || (voicePhase.isEmpty() && q->m_nameFirst && !Instant::isAddressed(text))
             || (parts.speaker && parts.speaker->speaking()) || (q->m_wantsKeyboard && q->m_draft))
@@ -1484,6 +1582,11 @@ struct Assistant::Private : QObject {
         const auto windows = parts.hyprland->knownWindows();
         if (!windows)
             return false;
+        // It answers one at a time, and that takes a tenth of a second.
+        if (ofIt.asked) {
+            ofIt.then = text;
+            return false;
+        }
         bool now = false;
         const auto here = std::make_shared<bool>(true);
         parts.decider->ask(text, *parts.apps, mayBeTold(*windows), [this, text, here, &now](const Decider::Answer &answer) {
@@ -2167,6 +2270,7 @@ struct Assistant::Private : QObject {
         Early done = hearing ? std::exchange(early, {}) : Early();
         if (done.made < done.steps.size()) {
             done.steps.resize(done.made);
+            done.weighed.clear();
             QStringList all;
             for (const Action &step : std::as_const(done.steps))
                 all << Tools::inWords(step, seen);
@@ -2214,7 +2318,20 @@ struct Assistant::Private : QObject {
         if (!reach())
             return;
         QString rest;
-        if (const Instant::Command first = Instant::ahead(text, *parts.apps, windows, parts.learned, &rest); first.isValid() && isForUs(first, all.last())) {
+        Instant::Command first = Instant::ahead(text, *parts.apps, windows, parts.learned, &rest);
+        if (!first.isValid())
+            rest = text;
+        if (done.leads(first.actions, &rest)) {
+            first = {done.steps, done.say, {}};
+            if (rest.isEmpty()) {
+                certain();
+                writeDown();
+                noteEarly(done);
+                did(done.say);
+                return;
+            }
+        }
+        if (first.isValid() && isForUs(first, all.last())) {
             call.steps = first.actions;
             call.next = done.leads(first.actions) ? done.steps.size() : 0;
             call.rest = rest;
@@ -2370,7 +2487,8 @@ struct Assistant::Private : QObject {
                 names << name;
         }
         const QStringList kinds = OwnSettings::kindsOf(parts.providers->current().value("models").toList());
-        return names << (kinds.size() > mostModels ? QStringList() : kinds) << "Omargo";
+        // "Open Excel" came out as "OpenXcel" and "Open Xcelter", whatever they have for it.
+        return names << (kinds.size() > mostModels ? QStringList() : kinds) << "Excel" << "Omargo";
     }
 
     // What there is to do for it without the AI.
@@ -4276,6 +4394,13 @@ struct Assistant::Private : QObject {
             if (command.own == "settings")
                 emit q->settingsRequested();
             q->hide();
+            return;
+        }
+        // Its settings are theirs to close as well, and no button is pressed for it.
+        if (const Window own = command.actions.size() == 1 && command.actions[0].type == Action::CloseWindow ? byAddress(command.actions[0].window, parts.hyprland->knownWindows().value_or(QList<Window>())) : Window();
+            own.appClass == "omargo" && !isSidebar(own)) {
+            emit q->ownWindowDone(own.title);
+            did(command.say);
             return;
         }
         call = {};

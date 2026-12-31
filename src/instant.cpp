@@ -419,7 +419,9 @@ QString withoutStart(const QString &request) {
         "|thank you(?: very much| so much)?|omargo|let's|let us|(?:can|could|shall) we|i want to|i'd like to|go ahead and|go (?:and|to)(?= (?:open|start|launch|close)\\b)"
         "|hoi|hé|hee|ja|nou|dus|en|dan|nu|ook|even|goed|heel goed|mooi|prima|top|bedankt|dank je(?: wel)?|laten we|(?:kunnen|zullen) we|ik wil(?: graag)?)(?![\\w'])[\\s,.!-]*)+",
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
-    const QString said = request.simplified().replace(QChar(0x2019), '\'');
+    // "Open, Excel there": a short breath before a name.
+    static const QRegularExpression breath("\\b(open|start|launch), (?=\\w)", QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    const QString said = request.simplified().replace(QChar(0x2019), '\'').replace(breath, "\\1 ");
     const auto match = before.match(said);
     return match.hasMatch() && match.capturedLength() < said.size() ? said.mid(match.capturedLength()) : said;
 }
@@ -535,16 +537,56 @@ Instant::Command Instant::ahead(const QString &request, Apps &apps, const QList<
     return command;
 }
 
+// Whatever comes after something that is opened would be about where that was, and it may
+// take seconds to come up. So nothing does, except for one more to open.
+static bool mayFollow(const QList<Instant::Command> &all) {
+    const auto opens = [](const Instant::Command &command) { return command.actions.last().type == Action::Open; };
+    for (qsizetype i = 1; i < all.size(); ++i)
+        if (opens(all[i - 1]) && !(opens(all[i]) && all[i].actions.size() == 1 && !Apps::isAddress(all[i].actions[0].text)))
+            return false;
+    return true;
+}
+
+// Between one thing and the next: "open the browser, and then", "go there. Now".
+static const QRegularExpression &between() {
+    static const QRegularExpression all("(?:\\s*[,;]|[.!?])\\s+(?:(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+)?(?=\\S)|\\s+(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+(?=\\S)",
+                                        QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    return all;
+}
+
+// After "and" comes something, even though nobody knows what.
+static QString goingOn(const QString &soFar) {
+    static const QRegularExpression more("(?:[,;]|[,;]?\\s*\\b(?:and then|and|then|en dan|en daarna|en|dan|daarna))[\\s.…]*$", QRegularExpression::CaseInsensitiveOption);
+    const auto open = more.match(soFar);
+    return withoutStart(open.hasMatch() ? soFar.left(open.capturedStart()).trimmed() + ", …" : soFar);
+}
+
+QString Instant::firstPart(const QString &said, QString *after) {
+    const QString all = goingOn(said);
+    const auto stop = between().match(all);
+    if (after)
+        *after = stop.hasMatch() ? all.mid(stop.capturedEnd()) : QString();
+    return stop.hasMatch() ? all.left(stop.capturedStart()) : QString();
+}
+
+Instant::Command Instant::followedBy(const Command &first, const Command &next, Apps &apps, const QList<Window> &windows) {
+    if (next.actions.size() != 1 || (next.actions[0].type != Action::Open && next.actions[0].type != Action::Focus))
+        return {};
+    // One more of what is open already may not be what they want.
+    if (next.actions[0].type == Action::Open && windowOf(apps.find(next.actions[0].text), windows).isValid())
+        return {};
+    if (!first.isValid())
+        return next;
+    return mayFollow({first, next}) ? together({first, next}) : Command();
+}
+
 Instant::Command Instant::meanwhile(const QString &soFar, Apps &apps, const QList<Window> &windows, const Learned *learned, QString *rest) {
     // "Go to the workspace to the right" isn't about the second one.
     static const QRegularExpression goesOn("\\b(?:work[ -]?(?:space|place)|werk[ -]?(?:ruimte|plek|blad)) (?:to|too|for|fore|won)[\\s.,;…!?]*$", QRegularExpression::CaseInsensitiveOption);
     if (goesOn.match(soFar).hasMatch())
         return {};
-    // After "and" comes something, even though nobody knows what.
-    static const QRegularExpression more("(?:[,;]|\\b(?:and|then|en|dan|daarna))[\\s.…]*$", QRegularExpression::CaseInsensitiveOption);
-    const auto open = more.match(soFar);
     QString left;
-    QList<Command> known = inTurn(withoutStart(open.hasMatch() ? soFar.left(open.capturedStart()) + ", …" : soFar), apps, windows, learned, &left);
+    QList<Command> known = inTurn(goingOn(soFar), apps, windows, learned, &left);
     if (rest)
         *rest = left;
     if (known.isEmpty())
@@ -556,10 +598,10 @@ Instant::Command Instant::meanwhile(const QString &soFar, Apps &apps, const QLis
             const Action &action = command.actions.last();
             return action.type == Action::Open ? apps.find(action.text) : App();
         };
+        // With the next thing said to its end, it is no page.
         const App browser = apps.find("browser");
-        for (qsizetype i = 0; i < known.size(); ++i)
-            if (browser.isValid() && opened(known[i]).id == browser.id)
-                known = known.first(i);
+        if (browser.isValid() && opened(known.last()).id == browser.id && !between().match(left).hasMatch())
+            known.removeLast();
         if (known.isEmpty() || (known.size() == 1 && known[0].actions.size() == 1 && opened(known[0]).isValid() && windowOf(opened(known[0]), windows).isValid()))
             return {};
         return together(known);
@@ -590,16 +632,6 @@ Instant::Command Instant::match(const QString &request, Apps &apps, const QList<
     return all.isEmpty() ? Command() : together(all);
 }
 
-// Whatever comes after something that is opened would be about where that was, and it may
-// take seconds to come up. So nothing does, except for one more to open.
-static bool mayFollow(const QList<Instant::Command> &all) {
-    const auto opens = [](const Instant::Command &command) { return command.actions.last().type == Action::Open; };
-    for (qsizetype i = 1; i < all.size(); ++i)
-        if (opens(all[i - 1]) && !(opens(all[i]) && all[i].actions.size() == 1 && !Apps::isAddress(all[i].actions[0].text)))
-            return false;
-    return true;
-}
-
 Instant::Command Instant::together(QList<Command> all) {
     Command whole = all.takeFirst();
     for (const Command &one : std::as_const(all)) {
@@ -611,9 +643,17 @@ Instant::Command Instant::together(QList<Command> all) {
     return whole;
 }
 
+// "OpenFirefox". Spoken it is two words, while "OpenShot" is an app by that name.
+static QString apart(const QString &said, Apps &apps) {
+    static const QRegularExpression glued("^([Oo]pen|[Ss]tart)(\\p{Lu}\\p{L}{2,}.*)$", QRegularExpression::UseUnicodePropertiesOption);
+    const auto match = glued.match(said);
+    return match.hasMatch() && !apps.find(said).isValid() ? match.captured(1) + ' ' + match.captured(2) : said;
+}
+
 // What is asked of windows, apps and workspaces, by someone who talks: loosely() has been
 // over it. Named: which window it is about doesn't depend on which has the focus.
-Instant::Command Instant::aboutWindows(const QString &said, Apps &apps, const QList<Window> &windows, const Learned *learned, bool *named) {
+Instant::Command Instant::aboutWindows(const QString &heard, Apps &apps, const QList<Window> &windows, const Learned *learned, bool *named) {
+    const QString said = apart(heard, apps);
     static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
     if (named)
         *named = false;
@@ -686,8 +726,7 @@ Instant::Command Instant::aboutWindows(const QString &said, Apps &apps, const QL
 // known. Rest: what is left after that. Without it all has to be known, or nothing is.
 QList<Instant::Command> Instant::inTurn(const QString &said, Apps &apps, const QList<Window> &windows, const Learned *learned, QString *rest) {
     static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
-    static const QRegularExpression between("(?:\\s*[,;]|[.!?])\\s+(?:(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+)?(?=\\S)|\\s+(?:and then|and|then|en dan|en daarna|en|dan|daarna)\\s+(?=\\S)", loose),
-        there("\\s+(?:there|daar)$", loose);
+    static const QRegularExpression there("\\s+(?:there|daar)$", loose);
     QList<Command> all;
     if (rest)
         rest->clear();
@@ -697,7 +736,7 @@ QList<Instant::Command> Instant::inTurn(const QString &said, Apps &apps, const Q
         qsizetype end = at, next = at;
         bool named = false;
         for (int longer = 0; longer < 2 && !one.isValid() && next < said.size(); ++longer) {
-            const auto stop = between.match(said, next);
+            const auto stop = between().match(said, next);
             end = stop.hasMatch() ? stop.capturedStart() : said.size();
             next = stop.hasMatch() ? stop.capturedEnd() : said.size();
             QString part = loosely(said.mid(at, end - at));

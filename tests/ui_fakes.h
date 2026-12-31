@@ -198,6 +198,7 @@ signals:
     void awaitedChanged();
     void pressed();
     void settingsRequested();
+    void ownWindowDone(const QString &title);
 };
 
 class FakeProviders : public QObject {
