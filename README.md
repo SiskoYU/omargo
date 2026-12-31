@@ -18,8 +18,8 @@
 On Omarchy or Arch Linux, install the package from [the latest release](https://github.com/SiskoYU/omargo/releases/latest):
 
 ```bash
-curl -LO https://github.com/SiskoYU/omargo/releases/download/v0.1.1/omargo-0.1.1-1-x86_64.pkg.tar.zst
-sudo pacman -U omargo-0.1.1-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/SiskoYU/omargo/releases/download/v0.1.2/omargo-0.1.2-1-x86_64.pkg.tar.zst
+sudo pacman -U omargo-0.1.2-1-x86_64.pkg.tar.zst
 ```
 
 Start **Omargo** from your app launcher. On first run, a five-page walkthrough covers the essentials and lets you choose your AI. Turn on **Start when you log in** (during setup or in **Settings → General**) so the global shortcut works right away after a reboot.
