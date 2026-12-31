@@ -1838,6 +1838,35 @@ private slots:
         QVERIFY(!ui.inCard("ollama", "fast")->isVisible());
     }
 
+    // Voxtype has one model for everything, and Omargo may have a better one of its own.
+    void aBetterSpeechModel() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        ui.settingsWindow()->setProperty("section", 1);
+        QTRY_VERIFY(ui.inSettings("speechModel"));
+        QQuickItem *model = ui.inSettings("speechModel"), *get = ui.inSettings("fetchModel");
+        QCOMPARE(model->property("text").toString(), QString("As set in Voxtype"));
+        QVERIFY(!get->isVisible());
+        const auto about = [&] { return aboutOf(get); };
+        QVERIFY2(about().contains("Whisper Small makes fewer mistakes"), qPrintable(about()));
+        ui.settings.setSpeechModel("small");
+        ui.fakes.voice.becomes("missing");
+        QTRY_VERIFY(get->isVisible());
+        QCOMPARE(model->property("text").toString(), QString("Whisper Small"));
+        QVERIFY2(about().contains("Hugging Face: 488 MB"), qPrintable(about()));
+        Ui::reach(get);
+        QTRY_COMPARE(ui.fakes.voice.fetched, 1);
+        QTRY_VERIFY(!get->isVisible());
+        QVERIFY2(about().startsWith("Downloading 488 MB"), qPrintable(about()));
+        ui.fakes.voice.becomes("missing", "Voxtype couldn't download it.");
+        QTRY_VERIFY(get->isVisible());
+        QCOMPARE(get->property("text").toString(), QString("Try again"));
+        QCOMPARE(about(), QString("Voxtype couldn't download it."));
+        ui.fakes.voice.becomes("here");
+        QTRY_VERIFY(!get->isVisible());
+        QVERIFY2(about().contains("your dictation keeps its own"), qPrintable(about()));
+    }
+
     void speechLanguageAndRepair() {
         Ui ui;
         QVERIFY(ui.openSettings());
@@ -4157,7 +4186,7 @@ private slots:
         QQuickWindow *window = ui.settingsWindow();
         window->setProperty("section", 1);
         QTRY_VERIFY(ui.inSettings("moreSettings"));
-        const QStringList lesser{"view", "confirm", "asksToClose", "cookies", "checks", "speed", "speechLanguage", "browsers", "startAtLogin", "keepLog", "instructions"};
+        const QStringList lesser{"view", "confirm", "asksToClose", "cookies", "checks", "startsEarly", "speed", "speechLanguage", "speechModel", "browsers", "startAtLogin", "keepLog", "instructions"};
         const auto there = [&] { return std::count_if(lesser.begin(), lesser.end(), [&](const QString &name) { return ui.inSettings(name)->isVisible(); }); };
         const auto resize = [&](int width, int height) {
             window->resize(width, height);
@@ -4292,8 +4321,8 @@ private slots:
         // Everything there is to set, at every size.
         for (const char *name : {"noticeButton", "tryTyping", "choice-compact", "choice-bar", "choice-off", "barDetails", "showsLevels", "showsModel", "showsNext", "showsRequest",
                                  "barIcon", "previewSidebar", "sidebar", "shortcutKeys", "changeShortcut", "choice-held", "speaks", "voice", "choice-screen", "choice-window",
-                                 "choice-risky", "choice-always", "asksToClose", "choice-refuse", "choice-accept", "choice-ask", "checks", "choice-calm", "choice-balanced", "choice-fast",
-                                 "speechLanguage", "browsers", "startAtLogin", "keepLog", "instructions"}) {
+                                 "choice-risky", "choice-always", "asksToClose", "choice-refuse", "choice-accept", "choice-ask", "checks", "startsEarly", "choice-calm", "choice-balanced", "choice-fast",
+                                 "speechLanguage", "speechModel", "browsers", "startAtLogin", "keepLog", "instructions"}) {
             QQuickItem *one = ui.inSettings(name);
             QVERIFY2(one && one->isVisible() && one->width() > 20, name);
             one->forceActiveFocus(Qt::TabFocusReason);
@@ -4360,7 +4389,8 @@ private slots:
         };
         const auto beside = [&](const char *one, const char *other) { return row(one)->y() == row(other)->y() && row(one)->x() < row(other)->x(); };
         QTest::qWait(250);
-        QVERIFY(!ui.inSettings("talking")->isVisible() && !ui.inSettings("speaks")->isVisible() && !ui.inSettings("speechLanguage")->isVisible());
+        for (const char *spoken : {"talking", "speaks", "speechLanguage", "speechModel", "startsEarly"})
+            QVERIFY2(!ui.inSettings(spoken)->isVisible(), spoken);
         QVERIFY(aboutOf(ui.inSettings("changeShortcut")).startsWith("Opens Omargo from anywhere"));
         QVERIFY(beside("startAtLogin", "keepLog"));
         QCOMPARE(row("instructions")->width(), ui.inSettings("presentation")->width());

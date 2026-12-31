@@ -24,6 +24,10 @@ class Voice : public QObject {
     // records, "muted" when the microphone gives no sound at all, "gone" when
     // there is none to open and it keeps trying, or empty.
     Q_PROPERTY(QString obstacle READ obstacle NOTIFY obstacleChanged)
+    // About the model of setModel(): "here", "missing", "fetching", or empty when there is
+    // none or nobody knows yet. And why it couldn't be fetched, for the user.
+    Q_PROPERTY(QString modelState READ modelState NOTIFY modelChanged)
+    Q_PROPERTY(QString modelTrouble READ modelTrouble NOTIFY modelChanged)
 
 public:
     enum Mode {
@@ -52,6 +56,8 @@ public:
         // As in Pause, of the silence at the end, and those before it. Only with Always.
         int written = -1, patience = 0;
         QList<Pause> pauses = {};
+        // Of what they said so far: they are silent, so this may be all of it.
+        bool quiet = false;
     };
     // The chance, 0 to 1, that these 10 ms are speech; samples as Microphone has them.
     using Detector = std::function<float(const qint16 *samples)>;
@@ -72,6 +78,15 @@ public:
     // one among them. Of those few English needs no telling.
     void expectLanguage(const QString &code);
     QString expectedLanguage() const;
+    // Which of the models() writes it down, or empty for the one that the user has Voxtype use
+    // for everything. As long as this one isn't on this PC, that one does it as well.
+    void setModel(const QString &name);
+    QString modelState() const;
+    QString modelTrouble() const;
+    // Has Voxtype download it, which leaves the user's own choice there alone.
+    Q_INVOKABLE void fetchModel();
+    // To choose from: {id, name, size, note}.
+    Q_INVOKABLE static QVariantList models();
     // Names they may well say now, such as that of an open app: Voxtype's small
     // models write those down as ordinary words. A few, for with many of them it
     // makes words out of noise.
@@ -132,6 +147,7 @@ signals:
     void speakingChanged();
     void levelChanged();
     void obstacleChanged();
+    void modelChanged();
     void heard(const Voice::Said &said);
     // After Held also when there was nothing but silence. With Always it means
     // that listening is over.

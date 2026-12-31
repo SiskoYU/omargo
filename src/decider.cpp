@@ -213,7 +213,12 @@ void Decider::ask(const QString &said, Apps &apps, const QList<Window> &windows,
             if (reply.ok() && apps) {
                 m_restsFor = 0;
                 setTrouble({});
-                Answer found = read(reply.body.value("answers").toObject(), *apps, windows);
+                const QJsonObject answers = reply.body.value("answers").toObject();
+                Answer found = read(answers, *apps, windows);
+                const Pick order = picked(answers, "order");
+                found.isOrder = order.what == "order" && order.sure >= surer;
+                if (found.isOrder)
+                    found.why += QStringLiteral(", and surely for Omargo (%1%)").arg(qRound(order.sure * 100));
                 found.why = QStringLiteral("%1, after %2 ms").arg(found.why).arg(took);
                 answer(found);
                 return;
@@ -388,6 +393,9 @@ QJsonObject Decider::questions(Apps &apps, const QList<Window> &windows) {
                              {"something_else", "Anything else: a question, a website, a file, a tab, more than one thing or window, work inside an app, something said to somebody else or about another time, something not to do, or not clear"}})},
             {"workspace", choice("Which workspace do they want to go to, or to send a window to?", workspace)}};
     // Google takes 2 to 255 choices, and turns all of it down when one of them has fewer.
+    questions["order"] = choice("Is this the user telling the assistant of this PC to do something on it?",
+                                {{"order", "Yes, it is an instruction to the assistant: to do something in an app or on a website, or with a file, a mail, a message, a text, a drawing, a table, a window or a setting"},
+                                 {"talk", "No, or it may well be something else: said to somebody else in the room or in a call, about something in the room, a story, a thought, a remark, from a video, or words that make no sense"}});
     if (app.size() > 1)
         questions["app"] = choice("Which app do they want to open? They may say what it is for, or its name may be written down wrong.", app);
     if (window.size() > 1)

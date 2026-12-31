@@ -569,6 +569,14 @@ QString Instant::firstPart(const QString &said, QString *after) {
     return stop.hasMatch() ? all.left(stop.capturedStart()) : QString();
 }
 
+QString Instant::finished(const QString &soFar) {
+    const QString all = goingOn(soFar);
+    qsizetype end = 0;
+    for (auto stops = between().globalMatch(all); stops.hasNext();)
+        end = stops.next().capturedStart();
+    return all.left(end).trimmed();
+}
+
 Instant::Command Instant::followedBy(const Command &first, const Command &next, Apps &apps, const QList<Window> &windows) {
     if (next.actions.size() != 1 || (next.actions[0].type != Action::Open && next.actions[0].type != Action::Focus))
         return {};

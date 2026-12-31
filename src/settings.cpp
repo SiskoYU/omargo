@@ -25,6 +25,7 @@ const QJsonObject &defaults() {
         {"speed", "balanced"},
         {"asksToClose", true},
         {"checks", true},
+        {"startsEarly", true},
         {"instructions", ""},
         // Password managers and key tools. Whatever is in them is nobody's
         // business, least of all a model's.
@@ -33,6 +34,7 @@ const QJsonObject &defaults() {
                                    "dashlane", "pinentry-qt", "gcr-prompter", "polkit-gnome-authentication-agent-1"}},
         {"cookies", ""},
         {"speechLanguage", ""},
+        {"speechModel", ""},
         {"decides", ""},
         {"glances", false},
         {"talking", "always"},

@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QList>
@@ -203,6 +204,8 @@ struct Voice::Private {
     std::unique_ptr<Work> workOn(const QByteArray &sound, bool withoutCard = false);
     QProcess *childProcess(int descriptor = -1);
     QStringList toldAbout(bool few) const;
+    QStringList onThisPc() const;
+    QStringList byOwnModel() const;
     void load();
     void unload();
     bool give(Clip *clip);
@@ -217,6 +220,9 @@ struct Voice::Private {
     static void end(QProcess *process);
     void openAgain();
     void askLanguages();
+    void askModels();
+    // Empty when it is up to Voxtype.
+    QString ownModel() const { return modelIsHere ? model : QString(); }
     // Whether to go by the language of the time before. Between a few languages
     // English is what it hears by itself, and told that it is English it makes that
     // of the others too.
@@ -242,6 +248,9 @@ struct Voice::Private {
     std::function<QStringList()> names;
     std::function<bool(const Said &)> meanwhile;
     bool loads = false; // This Voxtype can be asked to load the model beforehand.
+    QString model, modelTrouble;
+    bool modelIsHere = false, modelIsKnown = false;
+    QProcess *fetches = nullptr;
     Worker worker;
     Clip *early = nullptr; // What was said so far, for meanwhile only.
     bool goesOnLooking = true, quick = true;
@@ -379,6 +388,81 @@ void Voice::expectLanguage(const QString &code) { d->expected = codeOnly(code); 
 
 QString Voice::expectedLanguage() const { return d->expected; }
 
+QVariantList Voice::models() {
+    const auto one = [](const char *id, const char *name, const char *size, const QString &note) { return QVariantMap{{"id", id}, {"name", name}, {"size", size}, {"note", note.arg(size)}}; };
+    return {one("small", "Whisper Small", "488 MB", tr("Fewer mistakes, %1")), one("large-v3-turbo", "Whisper Large v3 Turbo", "1.6 GB", tr("For a fast graphics card, %1"))};
+}
+
+void Voice::setModel(const QString &name) {
+    const QVariantList all = models();
+    const bool known = std::any_of(all.begin(), all.end(), [&](const QVariant &one) { return one.toMap().value("id") == name; });
+    if (d->model == (known ? name : QString()))
+        return;
+    d->model = known ? name : QString();
+    d->modelIsHere = d->modelIsKnown = false;
+    d->modelTrouble.clear();
+    if (d->fetches)
+        Private::end(std::exchange(d->fetches, nullptr));
+    d->askModels();
+    emit modelChanged();
+}
+
+QString Voice::modelState() const {
+    return d->model.isEmpty() ? QString() : d->fetches ? "fetching" : !d->modelIsKnown ? QString() : d->modelIsHere ? "here" : "missing";
+}
+
+QString Voice::modelTrouble() const { return d->modelTrouble; }
+
+void Voice::fetchModel() {
+    if (d->model.isEmpty() || d->fetches || !d->canWrite())
+        return;
+    QProcess *process = d->fetches = d->childProcess();
+    d->modelTrouble.clear();
+    const auto ended = [this, process](bool ok) {
+        if (d->fetches != process)
+            return;
+        d->fetches = nullptr;
+        process->deleteLater();
+        if (!ok)
+            d->modelTrouble = tr("Voxtype couldn't download it. Is this PC online, and is there room on the disk?");
+        d->askModels();
+        emit modelChanged();
+    };
+    connect(process, &QProcess::finished, this, [ended](int code, QProcess::ExitStatus status) { ended(code == 0 && status == QProcess::NormalExit); });
+    connect(process, &QProcess::errorOccurred, this, [ended](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            ended(false);
+    });
+    // It keeps to itself how far it is, and nobody reads that here.
+    process->setStandardOutputFile(QProcess::nullDevice());
+    process->setStandardErrorFile(QProcess::nullDevice());
+    process->start(d->transcriberProgram, {"setup", "--download", "--model", d->model, "--no-post-install", "--quiet"});
+    emit modelChanged();
+}
+
+// The user may have taken it away again, or Voxtype keeps it elsewhere by now.
+void Voice::Private::askModels() {
+    if (model.isEmpty() || !canWrite())
+        return;
+    QProcess *process = new QProcess(q);
+    connect(process, &QProcess::finished, q, [this, process, which = model](int code) {
+        const QJsonObject engines = QJsonDocument::fromJson(process->readAllStandardOutput()).object().value("engines").toObject();
+        process->deleteLater();
+        if (which != model)
+            return;
+        const QJsonArray all = engines.value("whisper").toObject().value("models").toArray();
+        const bool here = code == 0 && std::any_of(all.begin(), all.end(), [&](const QJsonValue &one) { return one["name"] == which && one["installed"].toBool(); });
+        if (std::exchange(modelIsKnown, true) && here == modelIsHere)
+            return;
+        modelIsHere = here;
+        // The engine it has for everything may be one that can't be loaded beforehand.
+        loads = loads || here;
+        emit q->modelChanged();
+    });
+    connect(process, &QProcess::errorOccurred, process, &QObject::deleteLater);
+    process->start(transcriberProgram, {"info", "models", "--json"});
+}
+
 QVariantList Voice::languages() {
     QMap<QString, QVariant> byName;
     for (const char *code : {"ar", "bg", "ca", "cs", "da", "de", "el", "en", "es", "et", "fa", "fi", "fr",
@@ -439,11 +523,12 @@ void Voice::Private::askLanguages() {
     loads = false;
     quick = true;
     connect(engine, &QProcess::finished, q, [this, engine](int code) {
-        loads = code == 0 && engine->readAllStandardOutput().trimmed() == "whisper";
+        loads = !ownModel().isEmpty() || (code == 0 && engine->readAllStandardOutput().trimmed() == "whisper");
         engine->deleteLater();
     });
     connect(engine, &QProcess::errorOccurred, engine, &QObject::deleteLater);
     engine->start(transcriberProgram, {"config", "get", "engine"});
+    askModels();
 }
 
 void Voice::finish() {
@@ -605,8 +690,11 @@ void Voice::Private::frame(const qint16 *now) {
                 drop(guess);
         }
         load();
-        if (voiced - looked >= lookEvery)
+        if (voiced - looked >= lookEvery) {
             lookAhead();
+            // That took the model along, and this may have been their last word.
+            load();
+        }
     }
 
     // 25 times a second is enough to see.
@@ -727,7 +815,7 @@ QStringList Voice::Private::toldAbout(bool few) const {
         before << known.join(", ") + '.';
     if (!before.isEmpty())
         arguments << "--initial-prompt" << before.join(' ');
-    return arguments;
+    return arguments + byOwnModel();
 }
 
 // Somebody talks: whatever they turn out to say, the model is needed for it. A sentence
@@ -841,11 +929,17 @@ void Voice::Private::transcribe(Clip *clip) {
     // The first time after an update takes seconds, since the graphics card's
     // programs are built again; more than a minute is a hang.
     QTimer::singleShot(60000, process, &QProcess::kill);
-    // The model is the user's own choice in voxtype. The source is not: what
-    // they say here stays on this PC, even if their dictation doesn't.
-    const QStringList arguments = QStringList{"--quiet", "--source", "local"} + toldAbout(clip->samples.size() < fewWords);
-    work->start(transcriberProgram, arguments);
+    work->start(transcriberProgram, onThisPc() + toldAbout(clip->samples.size() < fewWords));
 }
+
+// The model is the user's own choice, here or in voxtype. The source is not: what
+// they say here stays on this PC, even if their dictation doesn't.
+QStringList Voice::Private::onThisPc() const {
+    const QStringList arguments{"--quiet", "--source", "local"};
+    return ownModel().isEmpty() ? arguments : arguments + QStringList{"--engine", "whisper"};
+}
+
+QStringList Voice::Private::byOwnModel() const { return ownModel().isEmpty() ? QStringList() : QStringList{"--model", ownModel()}; }
 
 std::unique_ptr<Voice::Private::Work> Voice::Private::workOn(const QByteArray &sound, bool withoutCard) {
     // A file without a name, in memory: nobody can come across it, and it is
@@ -916,7 +1010,7 @@ void Voice::hearAgain(const QByteArray &sound, const QString &language, const QS
         });
         // Somebody waits for an answer to what they said.
         QTimer::singleShot(10000, process, &QProcess::kill);
-        QStringList arguments{"--quiet", "--source", "local"};
+        QStringList arguments = d->onThisPc() + d->byOwnModel();
         if (!language.isEmpty())
             arguments << "--language" << language;
         if (guesses)
@@ -978,8 +1072,11 @@ void Voice::Private::wroteDown(Clip *clip) {
     clip->done = true;
     clip->written = clip->closed ? int(Voice::now() - clip->ended) : (frames - clip->last) * (1000 / perSecond);
     // A pause in the middle of it is as good a moment as any.
-    if (!clip->closed && clip == clips.last() && !clip->text.isEmpty() && meanwhile && goesOnLooking && quick && loads)
-        goesOnLooking = meanwhile({clip->text, {}, clip->began, clip->alone, true, clip->turn});
+    if (!clip->closed && clip == clips.last() && !clip->text.isEmpty() && meanwhile && goesOnLooking && quick && loads) {
+        Said soFar{clip->text, {}, clip->began, clip->alone, true, clip->turn};
+        soFar.quiet = true;
+        goesOnLooking = meanwhile(soFar);
+    }
     if (patience && !clip->text.isEmpty())
         clip->patience = patience(clip->text);
     goOn();

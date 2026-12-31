@@ -119,7 +119,7 @@ private slots:
         const QJsonObject body = place.server.bodies[0], questions = body["questions"].toObject();
         QVERIFY(body[state].toString().contains("I need something to draw with"));
         QCOMPARE(body["model"].toString(), which == "gemini" ? QString("gemini-decision-2") : QString("jev-preview"));
-        QCOMPARE(questions.keys(), (QStringList{"app", "kind", "window", "workspace"}));
+        QCOMPARE(questions.keys(), (QStringList{"app", "kind", "order", "window", "workspace"}));
         for (const QJsonValue &question : questions)
             QVERIFY(question["type"] == "choice" && !question["instructions"].toString().isEmpty() && question["criteria"].toObject().size() >= 2);
         const QJsonObject apps = questions["app"]["criteria"].toObject();
@@ -279,7 +279,7 @@ private slots:
         QCOMPARE(place.server.bodies.size(), 1);
         // With nothing of theirs in it.
         const QJsonObject asked = place.server.bodies[0].value("questions").toObject();
-        QCOMPARE(asked.keys(), QStringList({"kind", "workspace"}));
+        QCOMPARE(asked.keys(), QStringList({"kind", "order", "workspace"}));
         QCOMPARE(place.server.refused, 0);
         // What came of it is about this key, with this company.
         place.settings.setDecides("jev");

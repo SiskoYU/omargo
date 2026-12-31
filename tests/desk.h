@@ -397,7 +397,7 @@ template <typename TheProviders> struct DeskWith {
         if (file.open(QIODevice::WriteOnly))
             file.write("{\"ok\":true,\"text\":\"" + text + "\"}\n");
         program(directory, "transcribe", "case \"$*\" in *whisper.language) echo en,nl ;; *engine) echo whisper ;; *transcribe-worker*) echo READY; touch ready\n"
-                                         "head -c 4 > count; [ -s count ] || exit; head -c $((4 * $(od -An -tu4 count))) > /dev/null; cat said; touch answered ;;\n"
+                                         "head -c 4 > count.$$; [ -s count.$$ ] || exit; head -c $((4 * $(od -An -tu4 count.$$))) > /dev/null; cat said; touch answered ;;\n"
                                          "*) sed 's/.*\"text\":\"//; s/\"}$//' said ;; esac\n");
     }
     // Something that records the screen, as far as anybody can tell.

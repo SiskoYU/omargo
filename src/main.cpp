@@ -150,6 +150,7 @@ int run(int argc, char *argv[]) {
     Learned learned;
     learned.setEnabled(settings.learns());
     voice.setLanguage(settings.speechLanguage());
+    voice.setModel(settings.speechModel());
     speaker.follow(&settings);
     QObject::connect(&speaker, &Speaker::speakingChanged, &microphone, [&] { microphone.expectSound(speaker.speaking()); });
     Eyes eyes(&hyprland);
@@ -177,6 +178,7 @@ int run(int argc, char *argv[]) {
         history.setEnabled(settings.keepLog());
         learned.setEnabled(settings.learns());
         voice.setLanguage(settings.speechLanguage());
+        voice.setModel(settings.speechModel());
     });
 
     // How Omargo is set up, for the top of a debug log. Nothing of the user's own:

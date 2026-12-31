@@ -24,12 +24,16 @@ class Settings : public QObject {
     // Whether it looks once more at what it made, after the answer, and puts right what
     // isn't. That takes one more question to the AI.
     Q_PROPERTY(bool checks READ checks WRITE setChecks NOTIFY changed)
+    // Whether the AI may begin with the first part of a request while the user still talks.
+    Q_PROPERTY(bool startsEarly READ startsEarly WRITE setStartsEarly NOTIFY changed)
     Q_PROPERTY(QString instructions READ instructions WRITE setInstructions NOTIFY changed)
     // Window classes that are never captured, read or acted on.
     Q_PROPERTY(QStringList privateApps READ privateApps WRITE setPrivateApps NOTIFY changed)
     // What to do when a website asks about cookies: "accept", "refuse", "ask" each
     // time, or empty as long as the user hasn't said.
     Q_PROPERTY(QString cookies READ cookies WRITE setCookies NOTIFY changed)
+    // What turns speech into text, see Voice::models(); empty for what Voxtype is set to.
+    Q_PROPERTY(QString speechModel READ speechModel WRITE setSpeechModel NOTIFY changed)
     // The language the user speaks, such as "nl"; empty for what Voxtype is set to.
     Q_PROPERTY(QString speechLanguage READ speechLanguage WRITE setSpeechLanguage NOTIFY changed)
     // The small model that is asked whether something is one plain thing to do, before the
@@ -90,12 +94,16 @@ public:
     void setAsksToClose(bool value) { set("asksToClose", value); }
     bool checks() const { return value("checks").toBool(); }
     void setChecks(bool value) { set("checks", value); }
+    bool startsEarly() const { return value("startsEarly").toBool(); }
+    void setStartsEarly(bool value) { set("startsEarly", value); }
     QString instructions() const { return text("instructions"); }
     void setInstructions(const QString &value) { set("instructions", value); }
     QStringList privateApps() const;
     void setPrivateApps(const QStringList &value);
     QString cookies() const { return text("cookies"); }
     void setCookies(const QString &value) { set("cookies", value); }
+    QString speechModel() const { return text("speechModel"); }
+    void setSpeechModel(const QString &value) { set("speechModel", value); }
     QString speechLanguage() const { return text("speechLanguage"); }
     void setSpeechLanguage(const QString &value) { set("speechLanguage", value); }
     QString decides() const { return text("decides"); }

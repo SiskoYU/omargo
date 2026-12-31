@@ -14,6 +14,7 @@
 #include "learned.h"
 #include "progress.h"
 #include "settings.h"
+#include "voice.h"
 
 // Stand-ins for what the QML talks to, with the same properties, signals and
 // invokables as the real ones. They do nothing but remember what was asked of
@@ -355,13 +356,26 @@ class FakeVoice : public QObject {
     Q_PROPERTY(bool listening MEMBER listening NOTIFY listeningChanged)
     Q_PROPERTY(bool speaking MEMBER speaking NOTIFY speakingChanged)
     Q_PROPERTY(QString obstacle MEMBER obstacle NOTIFY obstacleChanged)
+    Q_PROPERTY(QString modelState MEMBER modelState NOTIFY modelChanged)
+    Q_PROPERTY(QString modelTrouble MEMBER modelTrouble NOTIFY modelChanged)
     Q_PROPERTY(qreal level MEMBER level NOTIFY levelChanged)
 
 public:
     using QObject::QObject;
     bool available = true, listening = false, speaking = false, writes = true;
-    QString obstacle;
+    QString obstacle, modelState, modelTrouble;
     qreal level = 0;
+    int fetched = 0;
+    Q_INVOKABLE QVariantList models() const { return Voice::models(); }
+    Q_INVOKABLE void fetchModel() {
+        ++fetched;
+        becomes("fetching");
+    }
+    void becomes(const QString &state, const QString &trouble = {}) {
+        modelState = state;
+        modelTrouble = trouble;
+        emit modelChanged();
+    }
     Q_INVOKABLE bool canWrite() const { return writes; }
     Q_INVOKABLE QVariantList languages() const {
         return {QVariantMap{{"id", "nl"}, {"name", "Dutch"}, {"note", "Nederlands"}},
@@ -377,6 +391,7 @@ signals:
     void listeningChanged();
     void speakingChanged();
     void obstacleChanged();
+    void modelChanged();
     void levelChanged();
 };
 

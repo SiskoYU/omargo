@@ -68,7 +68,7 @@ Before you activate any provider that sends data off your PC, Omargo displays a 
 
 ### While you start typing or listening (pre-warming)
 
-To keep responses snappy, Omargo warms up the connection as soon as you type the first character or open the microphone. **Neither your typed text nor any screenshot is sent until you submit a request.**
+To keep responses snappy, Omargo warms up the connection as soon as you type the first character or open the microphone. **Neither your typed text nor any screenshot is sent until you submit a request.** A request you say aloud can begin [before you have finished it](#while-you-still-talk).
 
 | Provider | What happens during pre-warm |
 |---|---|
@@ -76,6 +76,14 @@ To keep responses snappy, Omargo warms up the connection as soon as you type the
 | **Other local servers on this PC** | Sends Omargo's system prompt (including your instructions and shortcuts) with `"Hi"` (`max_tokens: 1`) so the model is loaded and primed |
 | **Remote servers, ChatGPT, and API keys** | Opens the TCP/TLS connection only — no HTTP payload is sent |
 | **Codex, Claude Code, Antigravity, Grok** | Starts the local CLI session with Omargo's system prompt (your instructions, shortcuts, and app names) and tools so it is ready when you submit |
+
+### While you still talk
+
+With a longer spoken request your AI can begin before you have said all of it. It then gets what you have said so far with the screenshot and the rest of [what a request sends](#when-you-send-a-request), and each new part as you say it.
+
+- **When:** After about 40 letters, and once you have gone on to the next part, as in *"open a new mail to Anna and write…"*. Only for what is plainly meant for Omargo: you hold the shortcut down, you say its name, Omargo has already begun with the first part itself, or [quick help](#quick-help-with-simple-requests) is at least 90% certain that it is an instruction.
+- **What waits until you are done:** Sending, deleting, paying, installing, signing in, closing, and changing Omargo's own settings. After *"no, wait"* everything waits. With the shortcut held down every step waits until you let go.
+- **What it costs:** Now and then an extra question to your AI. Turn off **Begin while you still talk** in **Settings → General** if you don't want that. It never happens with a model on this PC.
 
 ## Quick help with simple requests
 
@@ -90,7 +98,7 @@ Optional, and off until you turn it on in **Settings → AI**. It works beside a
 
 - **What it gets:** What you said or typed (up to 120 characters), or the first part of a longer request while you still talk. Also the names of the apps in your launcher, and the names of the open apps with their workspaces. No window titles, no private apps, and no pictures unless you turn on the [quick look](#quick-look-at-the-screen). While Omargo listens it also gets what you say to somebody else, as your AI does.
 - **What it can do:** Pick from a list: open an app, go to a workspace or window, move a window to a workspace, or close one. Closing asks first if you have that turned on. Below 75% certainty (90% for closing), or without an answer within a second, your AI handles the request.
-- **While you still talk:** It only opens an app or goes somewhere, such as at *"get my notes up and write down that…"*. Everything else waits until you are done.
+- **While you still talk:** It opens an app or goes somewhere, such as at *"get my notes up and write down that…"*. For anything else it tells whether your AI [can begin already](#while-you-still-talk).
 - **Testing the key:** **Test** asks for a made-up workspace, with nothing of yours in it, and shows how long the answer took. It also runs when you save a key.
 
 Measured on 31 December 2026 from a PC in Europe, one try each, with 94 made-up requests in English and Dutch, 60 apps and five open windows. 43 were one simple thing (Omargo knew two of those by itself), and 51 were for the AI, such as *"Open a new tab in Firefox"*:

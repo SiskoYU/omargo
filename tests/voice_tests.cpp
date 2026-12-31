@@ -66,7 +66,7 @@ struct Studio {
         write(path("worker"), worker + "\n");
         write(path("engine"), engine + "\n");
         script("if [ \"$2\" = transcribe-worker ]; then echo $$ > worker.pid; echo \"$@\" >> worker.arguments; [ -e unable ] && exit 1; echo READY; touch ready\n"
-               "head -c 4 > count; [ -s count ] || exit; head -c $((4 * $(od -An -tu4 count))) > given.samples; mv given.samples given.floats; echo >> worked\n"
+               "head -c 4 > count.$$; [ -s count.$$ ] || exit; head -c $((4 * $(od -An -tu4 count.$$))) > given.$$; mv given.$$ given.floats; echo >> worked\n"
                "while [ -e slow ]; do sleep 0.02; done; cat worker; exit; fi\n"
                "echo \"$@\" > transcriber.arguments\necho >> times\ncat answer\n");
         QByteArray all = read(transcriber);
@@ -125,6 +125,69 @@ private slots:
         QCOMPARE(failed.size(), 0);
         QVERIFY(read(studio.path("transcriber.arguments")).startsWith("--quiet --source local transcribe /proc/self/fd/"));
         QVERIFY(studio.leftNothing());
+    }
+
+    // One of Omargo's own, next to the one that Voxtype has for everything.
+    void hasAModelOfItsOwn() {
+        Studio studio;
+        studio.loadsFirst("{\"ok\":true,\"text\":\"Open the mail.\"}", "parakeet");
+        const auto has = [&](bool small) {
+            write(studio.path("models"), QByteArray("{\"engines\":{\"whisper\":{\"models\":[{\"name\":\"base\",\"installed\":true},{\"name\":\"small\",\"installed\":") + (small ? "true" : "false") + "}]}}}");
+        };
+        has(false);
+        QByteArray all = read(studio.transcriber);
+        all.replace("if [ \"$1\" = config ]", "if [ \"$1\" = info ]; then cat models; exit; fi\n"
+                                              "if [ \"$1\" = setup ]; then echo \"$@\" >> setup.arguments; [ -e offline ] && exit 1; sed -i 's/false/true/' models; exit; fi\nif [ \"$1\" = config ]");
+        write(studio.transcriber, all);
+        QFile::setPermissions(studio.transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        const auto saysSomething = [&] {
+            const qsizetype before = heard.size();
+            studio.microphone.play(::voice(1) + hiss(0.4));
+            QTest::qWait(150);
+            studio.microphone.play(hiss(2));
+            QTRY_COMPARE(heard.size(), before + 1);
+        };
+        QCOMPARE(voice.modelState(), QString());
+        voice.setModel("nonsense");
+        QCOMPARE(voice.modelState(), QString());
+
+        // Until it is there Voxtype does it as it always did.
+        voice.setModel("small");
+        QTRY_COMPARE(voice.modelState(), QString("missing"));
+        voice.start(Voice::Always);
+        QTest::qWait(100);
+        saysSomething();
+        QVERIFY2(!read(studio.path("transcriber.arguments")).contains("--model"), read(studio.path("transcriber.arguments")).constData());
+
+        write(studio.path("offline"), {});
+        voice.fetchModel();
+        QCOMPARE(voice.modelState(), QString("fetching"));
+        QTRY_VERIFY(!voice.modelTrouble().isEmpty());
+        QCOMPARE(voice.modelState(), QString("missing"));
+        QFile::remove(studio.path("offline"));
+        voice.fetchModel();
+        QVERIFY(voice.modelTrouble().isEmpty());
+        QTRY_COMPARE(voice.modelState(), QString("here"));
+        QCOMPARE(read(studio.path("setup.arguments")), QByteArray("setup --download --model small --no-post-install --quiet\n").repeated(2));
+
+        // This one can be loaded beforehand, whatever Voxtype has for the rest.
+        saysSomething();
+        QVERIFY2(read(studio.path("worker.arguments")).startsWith("--quiet transcribe-worker --model small"), read(studio.path("worker.arguments")).constData());
+        QCOMPARE(said(heard, 1).text, QString("Open the mail."));
+        voice.cancel();
+        write(studio.path("unable"), {});
+        voice.start(Voice::Always);
+        QTest::qWait(100);
+        saysSomething();
+        QVERIFY2(read(studio.path("transcriber.arguments")).startsWith("--quiet --source local --engine whisper --model small transcribe"), read(studio.path("transcriber.arguments")).constData());
+
+        // And back to how it was.
+        voice.setModel({});
+        QCOMPARE(voice.modelState(), QString());
+        saysSomething();
+        QVERIFY(!read(studio.path("transcriber.arguments")).contains("--model"));
     }
 
     // The model is loaded while they talk, so that only the writing down is left.

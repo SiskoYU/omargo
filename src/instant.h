@@ -53,6 +53,8 @@ public:
     // The first thing they say, or nothing for as long as nothing comes after it. After:
     // what does.
     static QString firstPart(const QString &said, QString *after = nullptr);
+    // All that something came after, so without what they may be in the middle of.
+    static QString finished(const QString &soFar);
     // The two of them in turn, when the next may be done while they still talk as well.
     static Command followedBy(const Command &first, const Command &next, Apps &apps, const QList<Window> &windows);
     // The name in a request that is only to open something: "open the notes".

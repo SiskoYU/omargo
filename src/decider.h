@@ -46,6 +46,8 @@ public:
         // Invalid when it is for the AI: it is something else, or not sure enough.
         Instant::Command command;
         QString why; // For the debug log.
+        // Whatever it is about, it plainly is something for the assistant to do.
+        bool isOrder = false;
     };
     using Done = std::function<void(const Answer &answer)>;
     // What it sees on the screen, and all that it needs to know to judge that.

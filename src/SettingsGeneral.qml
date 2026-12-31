@@ -355,6 +355,18 @@ SettingsPage {
         }
     }
     SettingRow {
+        sign: "clock"
+        title: qsTr("Begin while you still talk")
+        about: qsTr("The AI gets the first part of a long request before you have said it all, and begins with that. Sending, deleting, paying and closing wait until you are done. It can take a little more of your plan. Not with a model on this PC.")
+        visible: page.more && voice.available
+        end: OnOff {
+            objectName: "startsEarly"
+            text: qsTr("Begin while you still talk")
+            checked: settings.startsEarly
+            onToggled: settings.startsEarly = checked
+        }
+    }
+    SettingRow {
         sign: "pointer"
         title: qsTr("How fast it moves")
         about: qsTr("The pointer, on its way to what it clicks.")
@@ -382,6 +394,38 @@ SettingsPage {
             Accessible.name: qsTr("The language you talk in") + ", " + text
             onPicked: id => settings.speechLanguage = id
         }
+    }
+    SettingRow {
+        readonly property var chosen: voice.models().find(one => one.id === settings.speechModel)
+        readonly property bool writes: {
+            void voice.available;
+            return voice.canWrite();
+        }
+        sign: "microphone"
+        title: qsTr("How well it understands you")
+        about: voice.modelTrouble !== "" ? voice.modelTrouble
+             : voice.modelState === "fetching" ? qsTr("Downloading %1. You can go on talking: until it is there, Voxtype's own model does it.").arg(chosen ? chosen.size : "")
+             : voice.modelState === "missing" ? qsTr("This one isn't on this PC yet. Voxtype gets it from Hugging Face: %1.").arg(chosen ? chosen.size : "")
+             : settings.speechModel === "small" ? qsTr("Fewer mistakes than Voxtype's usual model, and it still keeps up with you. Only for Omargo: your dictation keeps its own.")
+             : settings.speechModel !== "" ? qsTr("For a fast graphics card. Without one Omargo answers later, and only begins once you have said it all. Only for Omargo: your dictation keeps its own.")
+             : qsTr("With the model that your dictation uses. Whisper Small makes fewer mistakes than the usual one.")
+        visible: page.more && voice.available && writes
+        end: [
+            PushButton {
+                objectName: "fetchModel"
+                visible: voice.modelState === "missing"
+                text: voice.modelTrouble !== "" ? qsTr("Try again") : qsTr("Download")
+                onClicked: voice.fetchModel()
+            },
+            Picker {
+                objectName: "speechModel"
+                Layout.fillWidth: true
+                choices: [{ id: "", name: qsTr("As set in Voxtype") }].concat(voice.models())
+                value: settings.speechModel
+                Accessible.name: qsTr("How well it understands you") + ", " + text
+                onPicked: id => settings.speechModel = id
+            }
+        ]
     }
     SettingRow {
         sign: "globe"
