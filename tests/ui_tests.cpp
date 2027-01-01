@@ -1853,7 +1853,7 @@ private slots:
         QCOMPARE(model->property("text").toString(), QString("As set in Voxtype"));
         QVERIFY(!get->isVisible());
         const auto about = [&] { return aboutOf(get); };
-        QVERIFY2(about().contains("Whisper Small makes fewer mistakes"), qPrintable(about()));
+        QVERIFY2(about().contains("Whisper Small and Parakeet make fewer mistakes"), qPrintable(about()));
         ui.settings.setSpeechModel("small");
         ui.fakes.voice.becomes("missing");
         QTRY_VERIFY(get->isVisible());
@@ -1870,6 +1870,9 @@ private slots:
         ui.fakes.voice.becomes("here");
         QTRY_VERIFY(!get->isVisible());
         QVERIFY2(about().contains("your dictation keeps its own"), qPrintable(about()));
+        ui.settings.setSpeechModel("parakeet-tdt-0.6b-v3-Q8_0.gguf");
+        QTRY_COMPARE(model->property("text").toString(), QString("Parakeet v3"));
+        QVERIFY2(about().contains("needs no graphics card"), qPrintable(about()));
     }
 
     void speechLanguageAndRepair() {

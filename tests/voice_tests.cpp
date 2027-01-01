@@ -192,6 +192,98 @@ private slots:
         QVERIFY(!read(studio.path("transcriber.arguments")).contains("--model"));
     }
 
+    // A model that is quick without a graphics card: as the one they chose, and instead of a
+    // Whisper that finds no room on it.
+    void goesByParakeet_data() {
+        QTest::addColumn<QString>("model");
+        QTest::addColumn<QByteArray>("languages");
+        QTest::addColumn<QByteArray>("there");
+        QTest::addColumn<QByteArray>("card"); // What is wrong with it.
+        QTest::addColumn<bool>("isIt");
+        const QString parakeet = "parakeet-tdt-0.6b-v3-Q8_0.gguf";
+        QTest::newRow("chosen") << parakeet << QByteArray("en, nl") << QByteArray("parakeet") << QByteArray() << true;
+        QTest::newRow("chosen, any language") << parakeet << QByteArray("auto") << QByteArray("parakeet") << QByteArray() << true;
+        QTest::newRow("chosen, a language it doesn't know") << parakeet << QByteArray("en, ja") << QByteArray("parakeet") << QByteArray() << false;
+        QTest::newRow("chosen, not there yet") << parakeet << QByteArray("en, nl") << QByteArray("small") << QByteArray() << false;
+        QTest::newRow("the card does") << "small" << QByteArray("en, nl") << QByteArray("small parakeet") << QByteArray() << false;
+        QTest::newRow("the card is full") << "small" << QByteArray("en, nl") << QByteArray("small parakeet") << QByteArray("full") << true;
+        QTest::newRow("the card is full, any language") << "small" << QByteArray("auto") << QByteArray("small parakeet") << QByteArray("full") << false;
+        QTest::newRow("the card is full, and it isn't there") << "small" << QByteArray("en, nl") << QByteArray("small") << QByteArray("full") << false;
+        QTest::newRow("no card") << "small" << QByteArray("en, nl") << QByteArray("small parakeet") << QByteArray("processor") << true;
+        QTest::newRow("Voxtype's own model") << QString() << QByteArray("en, nl") << QByteArray("small parakeet") << QByteArray("full") << false;
+        QTest::newRow("it breaks down") << parakeet << QByteArray("en, nl") << QByteArray("parakeet") << QByteArray("broken") << false;
+        QTest::newRow("it breaks down on a full card") << "small" << QByteArray("en, nl") << QByteArray("small parakeet") << QByteArray("full broken") << false;
+    }
+    void goesByParakeet() {
+        QFETCH(QString, model);
+        QFETCH(QByteArray, languages);
+        QFETCH(QByteArray, there);
+        QFETCH(QByteArray, card);
+        QFETCH(bool, isIt);
+        Studio studio;
+        studio.loadsFirst();
+        studio.understands(languages);
+        for (const QByteArray &wrong : card.split(' '))
+            write(studio.path(wrong), {});
+        const auto one = [&](const char *name, const char *is) { return QByteArray("[{\"name\":\"") + name + "\",\"installed\":" + (there.contains(is) ? "true" : "false") + "}]"; };
+        write(studio.path("models"), "{\"engines\":{\"whisper\":{\"models\":" + one("small", "small") + "},\"parakeet\":{\"models\":" + one("parakeet-tdt-0.6b-v3-Q8_0.gguf", "parakeet") + "}}}");
+        QByteArray all = read(studio.transcriber);
+        all.replace("if [ \"$1\" = config ]", "if [ \"$1\" = info ]; then cat models; exit; fi\n"
+                                              "if [ \"$5\" = parakeet ]; then echo \"$@ $VK_DRIVER_FILES\" >> parakeet.arguments; cat \"${@: -1}\" > parakeet.wav; [ -e broken ] && exit 1; echo; echo 'Open the door.'; exit; fi\nif [ \"$1\" = config ]");
+        write(studio.transcriber, all);
+        QFile::setPermissions(studio.transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        voice.setModel(model);
+        if (!model.isEmpty())
+            QTRY_VERIFY(!voice.modelState().isEmpty());
+        voice.start(Voice::Always);
+        QTest::qWait(150);
+        for (int i = 0; i < 2; ++i) {
+            studio.microphone.play(::voice(1) + hiss(0.4));
+            QTest::qWait(150);
+            studio.microphone.play(hiss(2));
+            QTRY_COMPARE(heard.size(), i + 1);
+        }
+        QCOMPARE(failed.size(), 0);
+        QCOMPARE(said(heard, 1).text == "Open the door.", isIt);
+        QCOMPARE(voice.way().contains("Parakeet"), isIt);
+        const QByteArray asked = read(studio.path("parakeet.arguments"));
+        if (card.contains("broken"))
+            QCOMPARE(asked.count('\n'), 1); // Once is enough to know.
+        if (!isIt)
+            return;
+        QVERIFY2(asked.startsWith("--quiet --source local --engine parakeet --model parakeet-tdt-0.6b-v3-Q8_0.gguf transcribe /proc/self/fd/") && asked.endsWith(" /dev/null\n"), asked.constData());
+        // It hears more with some quiet around it, and what is kept of what they said is without.
+        QCOMPARE(qRound((Studio::seconds(read(studio.path("parakeet.wav"))) - Studio::seconds(said(heard, 1).sound)) * 10), 6);
+    }
+
+    // It is quick enough to begin with what they said so far.
+    void parakeetListensAlong() {
+        Studio studio;
+        studio.loadsFirst();
+        studio.understands("en, nl");
+        write(studio.path("models"), "{\"engines\":{\"parakeet\":{\"models\":[{\"name\":\"parakeet-tdt-0.6b-v3-Q8_0.gguf\",\"installed\":true}]}}}");
+        QByteArray all = read(studio.transcriber);
+        all.replace("if [ \"$1\" = config ]", "if [ \"$1\" = info ]; then cat models; exit; fi\nif [ \"$5\" = parakeet ]; then echo; echo 'Open the mail and'; exit; fi\nif [ \"$1\" = config ]");
+        write(studio.transcriber, all);
+        QFile::setPermissions(studio.transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QStringList soFar;
+        voice.setMeanwhile([&](const Voice::Said &said) {
+            soFar << said.text;
+            return true;
+        });
+        voice.setModel("parakeet-tdt-0.6b-v3-Q8_0.gguf");
+        QTRY_COMPARE(voice.modelState(), QString("here"));
+        voice.start(Voice::Always);
+        QTest::qWait(100);
+        studio.microphone.play(::voice(3));
+        QTRY_VERIFY(!soFar.isEmpty());
+        QCOMPARE(soFar.first(), QString("Open the mail and"));
+        QVERIFY(!QFile::exists(studio.path("worker.arguments")));
+    }
+
     // The model is loaded while they talk, so that only the writing down is left.
     void loadsTheModelWhileTheyTalk_data() {
         QTest::addColumn<bool>("always");

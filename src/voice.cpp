@@ -53,6 +53,13 @@ constexpr int shortest = 10; // Less speech than that is a cough, or a key.
 constexpr int firstRest = 5, longestRest = 60;
 // Of two slow ones in a row it isn't the card that is still getting ready after an update.
 constexpr int slowEnough = 2;
+// About as good as Whisper Small, and on the processor eight times as quick: 0.6 seconds for a
+// sentence. It knows these languages, hears by itself which, and can't be told anything beforehand.
+const QString parakeet = QStringLiteral("parakeet-tdt-0.6b-v3-Q8_0.gguf");
+const QStringList parakeetKnows{"bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"};
+// Samples. It loses words at the very beginning and end, and with some quiet around them it
+// doesn't: one in nine was wrong without, and one in fifteen with.
+constexpr int quietAround = rate * 3 / 10;
 constexpr int longestHeld = 120 * perSecond, longest = 60 * perSecond;
 // In milliseconds. The longest is also for a text that isn't there yet: until
 // then nobody knows whether they are in the middle of a sentence.
@@ -174,6 +181,7 @@ struct Voice::Private {
         QString text, trouble;
         bool closed = false, done = false, waits = false; // For another one to be done.
         bool withoutCard = false; // The graphics card had no room for it, or there is none.
+        bool byParakeet = false;
         bool failedThere = false; // On the card, a moment ago.
         bool staysHere = false; // As in Said.
         int turn = 0;
@@ -225,6 +233,7 @@ struct Voice::Private {
     void lookAhead();
     void lookedAhead();
     void transcribe(Clip *clip);
+    bool write(Clip *clip); // By a Voxtype of its own. Whether there was room for it.
     void transcribed(Clip *clip);
     void wroteDown(Clip *clip);
     void goOn(); // With what had to wait.
@@ -234,8 +243,17 @@ struct Voice::Private {
     void openAgain();
     void askLanguages();
     void askModels();
-    // Empty when it is up to Voxtype.
-    QString ownModel() const { return modelIsHere ? model : QString(); }
+    // Of Whisper. Empty when it is up to Voxtype.
+    QString ownModel() const { return modelIsHere && model != parakeet ? model : QString(); }
+    // Chosen, or as a stand-in for a Whisper that would have to do without the card.
+    bool goesByParakeet(bool withoutCard) const {
+        if (!parakeetIsHere || parakeetFails || model.isEmpty())
+            return false;
+        const QStringList spoken = language.isEmpty() ? languages : QStringList(language);
+        const bool any = spoken.isEmpty() || spoken == QStringList("auto"), knows = std::all_of(spoken.begin(), spoken.end(), [](const QString &one) { return parakeetKnows.contains(one.section('-', 0, 0)); });
+        return model == parakeet ? any || knows : withoutCard && !any && knows;
+    }
+    bool goesByParakeet() const { return goesByParakeet(!mayUseCard() || cardless); }
     // Whether to go by the language of the time before. Between a few languages
     // English is what it hears by itself, and told that it is English it makes that
     // of the others too.
@@ -282,6 +300,9 @@ struct Voice::Private {
     bool isBetterFromFile(const QProcess &process);
     QString model, modelTrouble;
     bool modelIsHere = false, modelIsKnown = false;
+    bool parakeetIsHere = false;
+    bool parakeetFails = false; // This Voxtype can't run it, or it broke down.
+    bool cardless = false;
     QProcess *fetches = nullptr;
     Worker worker;
     Clip *early = nullptr; // What was said so far, for meanwhile only.
@@ -425,7 +446,8 @@ QString Voice::expectedLanguage() const { return d->expected; }
 
 QVariantList Voice::models() {
     const auto one = [](const char *id, const char *name, const char *size, const QString &note) { return QVariantMap{{"id", id}, {"name", name}, {"size", size}, {"note", note.arg(size)}}; };
-    return {one("small", "Whisper Small", "488 MB", tr("Fewer mistakes, %1")), one("large-v3-turbo", "Whisper Large v3 Turbo", "1.6 GB", tr("For a fast graphics card, %1"))};
+    return {one("small", "Whisper Small", "488 MB", tr("Fewer mistakes, %1")), one("large-v3-turbo", "Whisper Large v3 Turbo", "1.6 GB", tr("For a fast graphics card, %1")),
+            one(qUtf8Printable(parakeet), "Parakeet v3", "740 MB", tr("Quick without a graphics card, %1"))};
 }
 
 void Voice::setModel(const QString &name) {
@@ -487,13 +509,17 @@ void Voice::Private::askModels() {
         process->deleteLater();
         if (which != model)
             return;
-        const QJsonArray all = engines.value("whisper").toObject().value("models").toArray();
-        const bool here = code == 0 && std::any_of(all.begin(), all.end(), [&](const QJsonValue &one) { return one["name"] == which && one["installed"].toBool(); });
+        const auto has = [&](const char *engine, const QString &name) {
+            const QJsonArray all = engines.value(QLatin1String(engine)).toObject().value("models").toArray();
+            return code == 0 && std::any_of(all.begin(), all.end(), [&](const QJsonValue &one) { return one["name"] == name && one["installed"].toBool(); });
+        };
+        parakeetIsHere = has("parakeet", parakeet);
+        const bool here = which == parakeet ? parakeetIsHere : has("whisper", which);
         if (std::exchange(modelIsKnown, true) && here == modelIsHere)
             return;
         modelIsHere = here;
         // The engine it has for everything may be one that can't be loaded beforehand.
-        loads = loads || here;
+        loads = loads || !ownModel().isEmpty();
         emit q->modelChanged();
     });
     connect(process, &QProcess::errorOccurred, process, &QObject::deleteLater);
@@ -721,13 +747,14 @@ void Voice::Private::frame(const qint16 *now) {
             // They weren't done, but what they said until then may be something to begin with.
             Clip *guess = clips.takeLast();
             pauses << Pause{(frames - guess->last) * (1000 / perSecond), guess->written, guess->done ? guess->patience : 0};
-            if (!early && guess->process && guess->loaded && meanwhile && goesOnLooking)
+            if (!early && guess->process && (guess->loaded || guess->byParakeet) && meanwhile && goesOnLooking)
                 early = guess;
             else
                 drop(guess);
         }
         load();
-        if (voiced - looked >= qMax(lookEvery, voiced / lookAgain) && !(busy && busy())) {
+        // On the processor each look keeps most of it busy for half a second.
+        if (voiced - looked >= qMax(goesByParakeet() ? 2 * lookEvery : lookEvery, voiced / lookAgain) && !(busy && busy())) {
             lookAhead();
             // That took the model along, and this may have been their last word.
             load();
@@ -860,7 +887,7 @@ QStringList Voice::Private::toldAbout(bool few) const {
 void Voice::Private::load() {
     if (worker.process && frames % 25 != 0)
         return;
-    if (!loads || suspect || goesFromFile() || !mayUseCard() || slow >= slowEnough || (!worker.process && atWork() >= atOnce) || !canWrite())
+    if (!loads || suspect || goesByParakeet() || goesFromFile() || !mayUseCard() || slow >= slowEnough || (!worker.process && atWork() >= atOnce) || !canWrite())
         return;
     const QStringList told = toldAbout(isFew());
     if (worker.process) {
@@ -902,7 +929,7 @@ void Voice::Private::unload() {
 // To the one that waits with the model loaded. It doesn't matter if that takes a moment
 // longer: the sound waits for it.
 bool Voice::Private::give(Clip *clip) {
-    if (!worker.process || clip->byItself || clip->withoutCard || worker.told != toldAbout(clip->samples.size() < fewWords))
+    if (!worker.process || clip->byItself || clip->withoutCard || goesByParakeet() || worker.told != toldAbout(clip->samples.size() < fewWords))
         return false;
     clip->onCard = worker.ready;
     QProcess *process = clip->process = std::exchange(worker, {}).process;
@@ -936,11 +963,12 @@ bool Voice::Private::give(Clip *clip) {
 
 // While they go on talking.
 void Voice::Private::lookAhead() {
-    if (!meanwhile || !goesOnLooking || !quick || early || !worker.ready || (!clips.isEmpty() && !clips.last()->closed))
+    const bool byParakeet = goesByParakeet() && canWrite() && atWork() < atOnce;
+    if (!meanwhile || !goesOnLooking || !quick || early || !(worker.ready || byParakeet) || (!clips.isEmpty() && !clips.last()->closed))
         return;
     looked = voiced;
     early = cut();
-    if (!give(early))
+    if (byParakeet ? !write(early) : !give(early))
         delete std::exchange(early, nullptr);
 }
 
@@ -963,14 +991,21 @@ void Voice::Private::transcribe(Clip *clip) {
     }
     if (give(clip))
         return;
-    clip->withoutCard = clip->withoutCard || !mayUseCard();
-    const std::unique_ptr<Work> work = workOn(wav(clip->samples), clip->withoutCard);
-    if (!work) {
-        clip->trouble = tr("There was no room in memory for the recording. Close something and try again.");
-        clip->done = true;
-        deliver();
+    if (write(clip))
         return;
-    }
+    clip->trouble = tr("There was no room in memory for the recording. Close something and try again.");
+    clip->done = true;
+    deliver();
+}
+
+bool Voice::Private::write(Clip *clip) {
+    clip->byParakeet = goesByParakeet(clip->withoutCard || !mayUseCard() || cardless);
+    // That one leaves the card to an AI on this PC.
+    clip->withoutCard = clip->withoutCard || !mayUseCard() || clip->byParakeet;
+    const QList<qint16> quiet(clip->byParakeet ? quietAround : 0, 0);
+    const std::unique_ptr<Work> work = workOn(wav(quiet + clip->samples + quiet), clip->withoutCard);
+    if (!work)
+        return false;
     QProcess *process = clip->process = work->process;
     connect(process, &QProcess::finished, q, [this, clip] { transcribed(clip); });
     connect(process, &QProcess::errorOccurred, q, [this, clip](QProcess::ProcessError error) {
@@ -981,7 +1016,8 @@ void Voice::Private::transcribe(Clip *clip) {
     // programs are built again; more than a minute is a hang.
     QTimer::singleShot(60000, process, &QProcess::kill);
     clip->sinceGiven.start();
-    work->start(transcriberProgram, onThisPc() + toldAbout(clip->samples.size() < fewWords));
+    work->start(transcriberProgram, clip->byParakeet ? QStringList{"--quiet", "--source", "local", "--engine", "parakeet", "--model", parakeet} : onThisPc() + toldAbout(clip->samples.size() < fewWords));
+    return true;
 }
 
 // The model is the user's own choice, here or in voxtype. The source is not: what
@@ -1029,7 +1065,7 @@ QProcess *Voice::Private::childProcess(int descriptor) {
 }
 
 QString Voice::way() const {
-    return !d->mayUseCard() ? QStringLiteral("without the graphics card, which had no room or doesn't work with this") : d->goesFromFile() ? QStringLiteral("from a file, which is quicker here than to load the model beforehand") : QString();
+    return d->goesByParakeet() ? QStringLiteral("by Parakeet, which needs no graphics card") : !d->mayUseCard() ? QStringLiteral("without the graphics card, which had no room or doesn't work with this") : d->goesFromFile() ? QStringLiteral("from a file, which is quicker here than to load the model beforehand") : QString();
 }
 
 bool Voice::isShort(const QByteArray &sound) { return sound.size() - wav({}).size() < fewWords * qsizetype(sizeof(qint16)); }
@@ -1115,7 +1151,27 @@ void Voice::Private::transcribed(Clip *clip) {
     // A large model or a game that is loaded as well can leave no room on the graphics card,
     // and each card says so in its own way, or just breaks down. Without the card it takes
     // longer, and it always goes.
-    const bool failed = process->exitCode() != 0 || process->exitStatus() == QProcess::CrashExit, unknown = errors.contains("odel not found");
+    const bool failed = process->exitCode() != 0 || process->exitStatus() == QProcess::CrashExit || process->error() == QProcess::FailedToStart;
+    if (std::exchange(clip->byParakeet, false)) {
+        // What they say is still written down, as if it weren't there.
+        parakeetFails = failed;
+        quick = failed || clip->sinceGiven.elapsed() < longEnough(*clip);
+        if (clip == early) {
+            process->deleteLater();
+            if (failed)
+                clip->text.clear();
+            lookedAhead();
+            goOn();
+            return;
+        }
+        if (failed) {
+            process->deleteLater();
+            clip->withoutCard = clip->failedThere || !mayUseCard();
+            transcribe(clip);
+            return;
+        }
+    }
+    const bool unknown = errors.contains("odel not found");
     if (failed && !unknown && !clip->withoutCard && process->error() != QProcess::FailedToStart) {
         process->deleteLater();
         clip->withoutCard = clip->failedThere = true;
@@ -1156,7 +1212,7 @@ void Voice::Private::cardFailed() {
 void Voice::tryCardAgain() {
     d->cardRests = QDeadlineTimer();
     d->restsFor = d->slow = 0;
-    d->compared = d->suspect = false;
+    d->compared = d->suspect = d->cardless = d->parakeetFails = false;
     d->fromFile = QDeadlineTimer();
 }
 
@@ -1198,6 +1254,7 @@ bool Voice::Private::isBetterFromFile(const QProcess &process) {
     if (!lacksCard(process))
         return false;
     fromFile = QDeadlineTimer(QDeadlineTimer::Forever);
+    cardless = true;
     return true;
 }
 
@@ -1205,7 +1262,7 @@ void Voice::Private::wroteDown(Clip *clip) {
     clip->done = true;
     clip->written = clip->closed ? int(Voice::now() - clip->ended) : (frames - clip->last) * (1000 / perSecond);
     // A pause in the middle of it is as good a moment as any.
-    if (!clip->closed && clip == clips.last() && !clip->text.isEmpty() && meanwhile && goesOnLooking && quick && loads) {
+    if (!clip->closed && clip == clips.last() && !clip->text.isEmpty() && meanwhile && goesOnLooking && quick && (loads || goesByParakeet())) {
         Said soFar{clip->text, {}, clip->began, clip->alone, true, clip->turn};
         soFar.quiet = true;
         goesOnLooking = meanwhile(soFar);
