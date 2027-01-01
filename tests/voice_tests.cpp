@@ -66,11 +66,11 @@ struct Studio {
     void loadsFirst(const QByteArray &worker = "{\"ok\":true,\"text\":\"Open the mail.\",\"language\":\"en\"}", const QByteArray &engine = "whisper") {
         write(path("worker"), worker + "\n");
         write(path("engine"), engine + "\n");
-        script("if [ \"$2\" = transcribe-worker ]; then echo $$ > worker.pid; echo \"$@\" >> worker.arguments; [ -e unable ] && exit 1; [ -e breaks ] && kill -SEGV $$; [ -e processor ] || exec 7>card; echo READY; touch ready\n"
+        script("if [ \"$2\" = transcribe-worker ]; then echo $$ > worker.pid; echo \"$@\" >> worker.arguments; [ -e unable ] && exit 1; [ -e breaks ] && kill -KILL $$; [ -e processor ] || exec 7>card; echo READY; touch ready\n"
                "head -c 4 > count.$$; [ -s count.$$ ] || exit; head -c $((4 * $(od -An -tu4 count.$$))) > given.$$; mv given.$$ given.floats; echo >> worked\n"
-               "while [ -e slow ]; do sleep 0.02; done; [ -e takes ] && sleep $(cat takes); [ -e full ] && kill -SEGV $$; cat worker; exit; fi\n"
+               "while [ -e slow ]; do sleep 0.02; done; [ -e takes ] && sleep $(cat takes); [ -e full ] && kill -KILL $$; cat worker; exit; fi\n"
                "echo \"$@\" > transcriber.arguments\necho >> times\n"
-               "if [ -e full ] && [ \"$VK_DRIVER_FILES\" != /dev/null ]; then echo >> crashed; kill -SEGV $$; fi\ncat answer\n");
+               "if [ -e full ] && [ \"$VK_DRIVER_FILES\" != /dev/null ]; then echo >> crashed; kill -KILL $$; fi\ncat answer\n");
         QByteArray all = read(transcriber);
         all.replace("then cat languages; exit; fi", "then if [ \"$3\" = engine ]; then cat engine; else cat languages; fi; exit; fi");
         write(transcriber, all);
