@@ -171,11 +171,18 @@ void ChatEngine::heat() {
     postQuietly(endpoint(), body, m_options.key);
 }
 
-// Ollama also keeps the place where the user's part begins, as long as little comes after it.
+// Ollama can go back to a few places in what it has read, and one of those is right before the
+// answer. So with an answer that is empty that is at the end of what the next request begins with.
 QJsonObject ChatEngine::opening() const {
     if (!m_native || !isHere() || instructions().isEmpty())
         return {};
-    QJsonObject body = native({QJsonObject{{"role", "system"}, {"content", instructions()}}, QJsonObject{{"role", "user"}, {"content", "Hi"}}});
+    QJsonArray begins = messages();
+    // What they say next goes on in the same message, and some models read the last answer in
+    // another way than those before it.
+    if (!history().isEmpty() && (history().last().fromUser || history().last().calls.isEmpty()))
+        begins.removeLast();
+    begins.append(QJsonObject{{"role", "assistant"}, {"content", ""}});
+    QJsonObject body = native(begins);
     QJsonObject options = body["options"].toObject();
     options["num_predict"] = 1;
     body["options"] = options;

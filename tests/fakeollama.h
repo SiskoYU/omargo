@@ -121,9 +121,10 @@ private:
         } else if (path == "/api/chat") {
             const int context = body["options"]["num_ctx"].toInt();
             const bool loads = body["messages"].toArray().isEmpty();
-            if (const QJsonArray said = body["messages"].toArray(); said.size() == 2 && said[1]["content"] == "Hi" && body["options"]["num_predict"] == 1) {
+            // With an answer that is empty it goes on from there.
+            if (const QJsonValue last = body["messages"].toArray().last(); last["role"] == "assistant" && last["content"] == "" && body["options"]["num_predict"] == 1) {
                 aheads << body;
-                return reply(socket, last("length"));
+                return reply(socket, this->last("length"));
             }
             did << (loads ? "load " + QString::number(context) : "chat");
             if (loads) {

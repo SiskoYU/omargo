@@ -742,7 +742,9 @@ Instant::Command Instant::aboutWindows(const QString &heard, Apps &apps, const Q
             return {};
         // Knows what is no window: a tab, all of them, the other one.
         const Closing wish = closing(said);
-        if (!wish.asked)
+        // How they want it closed is a thing of its own.
+        QString leaving;
+        if (!wish.asked || !withoutLeaving(said, &leaving).isEmpty())
             return {};
         // "That thing in the browser" and "this email" are in a window. A "raam" is as
         // often one in the wall, so that is for the AI as well.
@@ -1088,6 +1090,24 @@ constexpr struct {
 };
 }
 
+// What is left of "yes, just press the Save button please" in turn when the words around it
+// are gone. "And then send it" says what has to come after something that is still to be done,
+// and "yes but" is the beginning of something else: nothing is left of those.
+static QStringList withoutManners(const QString &plain) {
+    static const QString first("(ok|oke|oké|okay|prima|fine|uh|uhm|um|eh|ehm|omargo|hey|hé|yes|yeah|yep|sure|ja|jawel|zeker)");
+    static const QRegularExpression notYet("^(" + first + " )*(and|then|en|dan|maar|but|after|daarna|eerst|first)\\b"),
+        polite("^((" + first + "|please|just|now|nu|even|gewoon|graag|you can|you may|je mag( (het|hem|ze|dat|dit|die|deze))?|go ahead and) )+"),
+        pressing("^((click|press|tap|hit|push|klik|druk|tik|on|op|the button|de knop|maar|even) )+"),
+        after("( (please|now|nu|maar|even|graag|hoor|gerust|thanks|thank you|bedankt|dankjewel|alsjeblieft|alstublieft|omargo))+$"), button("( (button|knop))$");
+    if (notYet.match(plain).hasMatch())
+        return {};
+    const QString asked = QString(plain).remove(polite), meant = QString(asked).remove(pressing);
+    QStringList all;
+    for (const QString &way : {meant, asked, plain})
+        all << way << QString(way).remove(after) << QString(way).remove(after).remove(button);
+    return all;
+}
+
 bool Instant::agrees(const QString &said, const QString &question, const QStringList &buttons) {
     // A question mark makes it a question, and "yes, but" isn't a yes, nor is one
     // that breaks off after that word.
@@ -1145,32 +1165,25 @@ bool Instant::agrees(const QString &said, const QString &question, const QString
     if (yes.match(plain).hasMatch())
         return true;
     // Without a yes in front of it. What is left when the words around it are gone has to be
-    // all of that: "delete the other one" and "don't log in" are something else. "And then
-    // send it" says what has to come after something that is still to be done, and "yes but"
-    // is the beginning of something else.
-    static const QString first("(ok|oke|oké|okay|prima|fine|uh|uhm|um|eh|ehm|omargo|hey|hé|yes|yeah|yep|sure|ja|jawel|zeker)");
-    static const QRegularExpression notYet("^(" + first + " )*(and|then|en|dan|maar|but|after|daarna|eerst|first)\\b"),
-        polite("^((" + first + "|please|just|now|nu|even|gewoon|graag|you can|you may|je mag( (het|hem|ze|dat|dit|die|deze))?|go ahead and) )+"),
-        pressing("^((click|press|tap|hit|push|klik|druk|tik|on|op|the button|de knop|maar|even) )+"),
-        after("( (please|now|nu|maar|even|graag|hoor|gerust|thanks|thank you|bedankt|dankjewel|alsjeblieft|alstublieft|omargo))+$"), button("( (button|knop))$");
-    if (notYet.match(plain).hasMatch())
-        return false;
-    const QString asked = QString(plain).remove(polite), meant = QString(asked).remove(pressing);
-    if (const QRegularExpression deed("^(" + alone.join('|') + ")$"); !alone.isEmpty() && (deed.match(meant).hasMatch() || deed.match(QString(meant).remove(after)).hasMatch()))
-        return true;
+    // all of that: "delete the other one" and "don't log in" are something else.
+    const QStringList ways = withoutManners(plain);
+    const QRegularExpression deed("^(" + alone.join('|') + ")$");
+    return (!alone.isEmpty() && (deed.match(ways.value(0)).hasMatch() || deed.match(ways.value(1)).hasMatch()))
+        || std::any_of(buttons.begin(), buttons.end(), [&said](const QString &name) { return saysButton(said, name); });
+}
+
+bool Instant::saysButton(const QString &said, const QString &name) {
     // The whole name of the button, also without the "now" in front of it: half of
     // "Check in" or "Not now" is something else.
-    static const QRegularExpression now("^(nu|now) ");
-    return std::any_of(buttons.begin(), buttons.end(), [&](const QString &one) {
-        const QString name = wordsOf(one), short_ = QString(name).remove(now);
-        if (name.isEmpty())
-            return false;
-        for (const QString &way : {plain, asked, meant})
-            for (const QString &told : {way, QString(way).remove(after), QString(way).remove(after).remove(button), QString(way).remove(button)})
-                if (told == name || told == short_)
-                    return true;
+    static const QRegularExpression now("^(nu|now) "), button("^((the|de|het) (?=.* (button|knop)$))?(.+?)( (button|knop))?$");
+    const QString called = wordsOf(name), plain = wordsOf(said);
+    if (called.isEmpty() || said.contains('?'))
         return false;
-    });
+    for (const QString &way : QStringList{plain} + withoutManners(plain))
+        for (const QString &told : {way, button.match(way).captured(4)})
+            if (told == called || told == QString(called).remove(now))
+                return true;
+    return false;
 }
 
 Instant::Saving Instant::saving(const QString &said) {
@@ -1202,13 +1215,36 @@ Instant::Saving Instant::saving(const QString &said) {
     return leaves ? Saving::Leave : keeps ? Saving::Save : Saving::Unsaid;
 }
 
-Instant::Saving Instant::savingIn(const QString &said) {
+static QStringList apartFromSaving(const QString &said) {
     static const QRegularExpression between("[,.;:!]+\\s*|\\s+(?:and|but|en|maar)\\s+|\\s+(?=(?:without|zonder)\\b)", QRegularExpression::CaseInsensitiveOption);
-    Saving all = Saving::Unsaid;
-    for (const QString &part : said.split(between, Qt::SkipEmptyParts))
+    return said.split(between, Qt::SkipEmptyParts);
+}
+
+Instant::Saving Instant::savingIn(const QString &said) {
+    // "Gooi maar weg" is one thing, and has a "maar" in it.
+    Saving all = saving(said);
+    if (all != Saving::Unsaid)
+        return all;
+    for (const QString &part : apartFromSaving(said))
         if (const Saving one = saving(part); one != Saving::Unsaid)
             all = one;
     return all;
+}
+
+QString Instant::withoutLeaving(const QString &said, QString *leaving) {
+    const QStringList parts = said.contains('?') ? QStringList() : apartFromSaving(said);
+    if (parts.size() != 2)
+        return {};
+    const bool first = saving(parts[0]) == Saving::Leave;
+    if (first == (saving(parts[1]) == Saving::Leave))
+        return {};
+    *leaving = parts[first ? 0 : 1].trimmed();
+    return parts[first ? 1 : 0].trimmed();
+}
+
+bool Instant::saysWhereToSave(const QString &said) {
+    static const QRegularExpression where("\\b(as|in|to|on|under|als|naar|onder)\\b");
+    return saving(said) == Saving::Save && where.match(wordsOf(said)).hasMatch();
 }
 
 bool Instant::speaksOfSaving(const QString &said) {
@@ -1394,9 +1430,12 @@ Instant::Closing Instant::closing(const QString &said) {
         shutting("\\bshut\\b", loose);
     // "Close Firefox. No, I mean Chromium."
     static const QRegularExpression takesBack("^\\W*((oh|sorry|wait|wacht|ach|oeps|oops|hm+)\\b\\W*)*(no|nope|nee|nein|non)\\W*$", loose);
+    // "Without saving" says how, and doesn't take the closing back.
+    QString leaving;
+    const QString rest = withoutLeaving(said, &leaving);
     Closing wish;
     QString before;
-    const QString all = QString(said).replace(QChar(0x2019), '\'');
+    const QString all = QString(rest.isEmpty() ? said : rest).replace(QChar(0x2019), '\'');
     for (qsizetype at = 0; at < all.size();) {
         const auto between = pause.match(all, at);
         const QString sentence = all.mid(at, between.hasMatch() ? between.capturedStart() - at : -1);

@@ -1336,6 +1336,24 @@ private slots:
         QVERIFY(yes("Clear it", "", "Clear this?") && yes("Run it", "", "Run this command?") && yes("stuur maar", "", "Send this?") && !yes("stuur", "", "Send this?") && yes("Stuur het maar", "", "Send this?"));
     }
 
+    void whatAButtonIsCalledIsAllOfIt() {
+        for (const char *said : {"Don't save", "don’t save", "Press don't save.", "just don't save please", "the Don't Save button", "ok, don't save"})
+            QVERIFY2(Instant::saysButton(said, "Don’t Save"), said);
+        for (const char *said : {"save", "don't save it as a picture", "don't save?", "and then don't save", "but don't save", ""})
+            QVERIFY2(!Instant::saysButton(said, "Don’t Save"), said);
+        QVERIFY(Instant::saysButton("log in", "Now log in") && !Instant::saysButton("not", "Not now") && !Instant::saysButton("anything", "…"));
+        QString how;
+        QCOMPARE(Instant::withoutLeaving("Close the app, and don't save it.", &how) + '/' + how, QString("Close the app/and don't save it"));
+        QCOMPARE(Instant::withoutLeaving("don't save, just close Firefox", &how) + '/' + how, QString("just close Firefox/don't save"));
+        QCOMPARE(Instant::withoutLeaving("sluit de app zonder op te slaan", &how) + '/' + how, QString("sluit de app/zonder op te slaan"));
+        for (const char *said : {"close the app", "don't save", "close it and save it", "close it, don't save, and open Firefox", "can you close it without saving?", "discard it and don't save"})
+            QVERIFY2(Instant::withoutLeaving(said, &how).isEmpty(), said);
+        QCOMPARE(Instant::savingIn("gooi maar weg"), Instant::Saving::Leave);
+        QVERIFY(Instant::closing("close the app without saving").asked && !Instant::closing("don't close the app").asked);
+        QVERIFY(Instant::saysWhereToSave("save it as a picture") && Instant::saysWhereToSave("bewaar het in documenten"));
+        QVERIFY(!Instant::saysWhereToSave("save it") && !Instant::saysWhereToSave("don't save it") && !Instant::saysWhereToSave("put it in the sheet"));
+    }
+
     void knowsWhoWantsToBeSignedIn_data() {
         QTest::addColumn<QString>("said");
         QTest::addColumn<int>("wish");

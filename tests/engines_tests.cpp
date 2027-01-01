@@ -59,6 +59,7 @@ public:
                     take(socket, number, buffer.get());
                 });
                 connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                connect(socket, &QTcpSocket::disconnected, this, [this] { ++gone; });
             }
         });
         listen(QHostAddress::LocalHost);
@@ -70,6 +71,7 @@ public:
 
     QList<Answer> answers;
     QList<Request> requests;
+    int gone = 0; // Connections that the other side has closed.
     int connections = 0;
 
 private:
@@ -1525,7 +1527,7 @@ private slots:
         FakeServer server;
         const auto engine = make(Ollama, server);
         Listener heard(engine.get());
-        server.answers = {loaded(), loaded(), whole(Ollama, stream(Ollama, "Done.")), whole(Ollama, stream(Ollama, "Done.")), loaded(), loaded()};
+        server.answers = {loaded(), loaded(), whole(Ollama, stream(Ollama, "Done.")), whole(Ollama, stream(Ollama, "Done.")), loaded(), loaded(), loaded()};
         engine->reset();
         QTest::qWait(1200);
         // Nobody asked for the model yet.
@@ -1536,7 +1538,8 @@ private slots:
         QCOMPARE(server.requests.at(1).path, "/api/chat");
         QCOMPARE(ahead["options"]["num_predict"].toInt(), 1);
         QCOMPARE(ahead["messages"].toArray().size(), 2);
-        QCOMPARE(ahead["messages"][1]["content"].toString(), "Hi");
+        // That is where it can go back to, so nothing of its own comes before it.
+        QCOMPARE(ahead["messages"][1].toObject(), (QJsonObject{{"role", "assistant"}, {"content", ""}}));
         // It can only go on from what is the same to the letter.
         engine->send({"Go", {picture}});
         QTRY_COMPARE(heard.finished.size(), 1);
@@ -1545,20 +1548,26 @@ private slots:
         QCOMPARE(asked["tools"], ahead["tools"]);
         QCOMPARE(asked["options"]["num_ctx"], ahead["options"]["num_ctx"]);
         QVERIFY(!asked["options"].toObject().contains("num_predict"));
-        // Once is enough, also for what comes after it and for a new conversation.
         engine->reset();
         engine->send({"Go again", {}});
         QTRY_COMPARE(heard.finished.size(), 2);
+        // A long conversation can have pushed it out. If not, it takes no time.
+        engine->reset();
+        QTRY_COMPARE(server.requests.size(), 5);
+        QCOMPARE(server.requests.at(4).body, ahead);
+        // Once is enough.
         engine->reset();
         QTest::qWait(1200);
-        QCOMPARE(server.requests.size(), 4);
+        QCOMPARE(server.requests.size(), 5);
         // Not when it is told something else from now on.
         engine->setUp("You help, in Dutch.", tools);
-        QTRY_COMPARE(server.requests.size(), 5);
-        QCOMPARE(server.requests.at(4).body["messages"][0]["content"].toString(), "You help, in Dutch.");
+        QTRY_COMPARE(server.requests.size(), 6);
+        QCOMPARE(server.requests.at(5).body["messages"][0]["content"].toString(), "You help, in Dutch.");
     }
 
-    void aRequestBreaksOffTheReadingAhead() {
+    // Broken off, there is no place in it to go back to, and the next conversation would have to
+    // begin all over. The request needs the same read, so it loses nothing by going after it.
+    void aRequestGoesAfterTheReadingAhead() {
         FakeServer server;
         const auto engine = make(Ollama, server);
         Listener heard(engine.get());
@@ -1571,13 +1580,84 @@ private slots:
         QTRY_COMPARE(heard.finished.size(), 1);
         QCOMPARE(server.requests.at(2).body["messages"][1]["content"].toString(), "Go");
         QVERIFY(heard.failed.isEmpty());
+        QCOMPARE(server.gone, 0);
         // While the conversation goes on, the model is best left with that.
         QTest::qWait(1200);
         QCOMPARE(server.requests.size(), 3);
-        // The next one begins with the same again, and by then it knows.
+        // What nobody is going to ask any more is broken off.
+        engine->setUp("You help, in Dutch.", tools);
+        engine->send({"Go on", {}});
+        QTRY_COMPARE(server.gone, 1);
+    }
+
+    void readsTheInstructionsAheadAfterAConversationToo() {
+        FakeServer server;
+        const auto engine = make(Ollama, server);
+        Listener heard(engine.get());
+        server.answers = {whole(Ollama, stream(Ollama, {}, {{"", "look", {}}}))};
+        engine->send({"Open the menu", {picture}});
+        QTRY_COMPARE(heard.calls.size(), 1);
+        server.answers = {loaded(400), loaded()};
+        engine->interrupt();
+        QTRY_COMPARE(server.requests.size(), 2);
+        QVERIFY(server.requests.at(1).body["messages"][1]["content"].toString().startsWith("Open the menu"));
+        // They start over while it is at that.
         engine->reset();
-        QTRY_COMPARE(server.requests.size(), 4);
-        QCOMPARE(server.requests.at(3).body["messages"][1]["content"].toString(), "Hi");
+        QTRY_COMPARE(server.requests.size(), 3);
+        QCOMPARE(server.requests.at(2).body["messages"].toArray().size(), 2);
+        QCOMPARE(server.requests.at(2).body["messages"][1]["role"].toString(), QString("assistant"));
+    }
+
+    // The older screens don't fit any more with the next one, and without them nearly all of it
+    // has to be read again. That takes seconds, so it does so before anybody asks.
+    void aFullConversationIsReadAhead_data() {
+        QTest::addColumn<int>("lines");
+        QTest::addColumn<QString>("ends");
+        QTest::newRow("there is room") << 20 << "well";
+        QTest::newRow("the next one doesn't fit") << 300 << "well";
+        QTest::newRow("it is full") << 700 << "well";
+        QTest::newRow("it was stopped") << 20 << "stopped";
+    }
+    void aFullConversationIsReadAhead() {
+        QFETCH(int, lines);
+        QFETCH(QString, ends);
+        FakeServer server;
+        const auto engine = make(Ollama, server);
+        Listener heard(engine.get());
+        const QString screen = "\n<screen>\n" + QString("[12] button \"Save\" at 120,340\n").repeated(lines) + "</screen>";
+        server.answers = {whole(Ollama, stream(Ollama, {}, {{"", "look", {}}}))};
+        if (ends == "well")
+            server.answers << whole(Ollama, stream(Ollama, "It is open."));
+        engine->send({"Open the menu" + screen, {picture}});
+        QTRY_COMPARE(heard.calls.size(), 1);
+        engine->answerTool(heard.calls.first().first().toString(), {"Seen" + screen, {picture}}, true);
+        if (ends == "well") {
+            QTRY_COMPARE(heard.finished.size(), 1);
+        } else {
+            QTRY_COMPARE(server.requests.size(), 2);
+            engine->interrupt();
+        }
+        const bool reads = lines > 100 || ends == "stopped";
+        server.answers = {whole(Ollama, stream(Ollama, "Done."))};
+        if (reads)
+            server.answers.prepend(loaded());
+        QTest::qWait(1300);
+        QCOMPARE(server.requests.size(), reads ? 3 : 2);
+        engine->send({"Now close it" + screen, {picture}});
+        QTRY_COMPARE(heard.finished.size(), ends == "well" ? 2 : 1);
+        if (!reads)
+            return;
+        const QJsonArray ahead = server.requests.at(2).body["messages"].toArray(), asked = server.requests.at(3).body["messages"].toArray();
+        QCOMPARE(server.requests.at(2).body["options"]["num_predict"].toInt(), 1);
+        QCOMPARE(ahead.last().toObject(), (QJsonObject{{"role", "assistant"}, {"content", ""}}));
+        QVERIFY(ahead.size() > 4);
+        // All of it is what the request begins with, to the letter.
+        for (qsizetype i = 0; i < ahead.size() - 1; ++i) {
+            QCOMPARE(asked[i], ahead[i]);
+            QVERIFY(!ahead[i]["content"].toString().contains("[12]") && !ahead[i].toObject().contains("images"));
+        }
+        QVERIFY(ahead[1]["content"].toString().startsWith("Open the menu"));
+        QVERIFY(asked.last()["content"].toString().contains("[12]") && asked.last().toObject().contains("images"));
     }
 
     // Asked before the model was even there, it goes first.

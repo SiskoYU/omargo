@@ -24,6 +24,9 @@ const double likely = 0.7;
 // said more than 0.87, and where it wasn't there yet never more than 0.92: that was both
 // times a video that was still loading.
 const double sureDone = 0.9, sureThere = 0.95;
+// There is nothing left in the picture of what was done in a window that has closed. Of made-up
+// requests the ones that were done got 0.84 and more then, and the others 0.67 at the most.
+const double sureClosed = 0.8;
 // Of 92 made-up screens with something wrong it then sees two thirds, and nearly all of what
 // goes wrong in a spreadsheet. Of 45 where all was right it is wrong about one.
 const double surelyNotDone = 0.3, sureOfPart = 0.8;
@@ -314,6 +317,8 @@ bool Decider::looks() const {
     return mayLook() && !(m_blindFor > 0 && m_blind.isValid() && m_blind.elapsed() < m_blindFor);
 }
 
+static QString asJson(const QString &text) { return QString::fromUtf8(QJsonDocument(QJsonArray{text.simplified().left(600)}).toJson(QJsonDocument::Compact)); }
+
 void Decider::look(const Look &at, int within, const std::function<void(const Seen &)> &done) {
     if (!looks() || at.picture.isEmpty()) {
         done({});
@@ -325,11 +330,10 @@ void Decider::look(const Look &at, int within, const std::function<void(const Se
             done({});
             return;
         }
-        const auto quoted = [](const QString &text) { return QString::fromUtf8(QJsonDocument(QJsonArray{text.simplified().left(600)}).toJson(QJsonDocument::Compact)); };
         const auto question = [](const QString &instructions, const QString &yes, const QString &no) {
             return QJsonObject{{"type", "noul"}, {"instructions", instructions}, {"criteria", QJsonObject{{"true_description", yes}, {"false_description", no}}}};
         };
-        const QString text = "An assistant works on the PC of a user.\n" + (at.before.isEmpty() ? QString() : "Before this the user said: " + quoted(at.before) + '\n') + "The user said: " + quoted(at.said)
+        const QString text = "An assistant works on the PC of a user.\n" + (at.before.isEmpty() ? QString() : "Before this the user said: " + asJson(at.before) + '\n') + "The user said: " + asJson(at.said)
             + "\nWhat it did for that, from first to last: " + at.did.join(", ") + ".\nThe screen now:";
         QJsonObject questions{
             {"done", question("Does the picture show that all of what the user asked for is done, and done right?", "Everything they asked for is there, complete and correct, with nothing wrong, missing, extra or still loading",
@@ -339,7 +343,7 @@ void Decider::look(const Look &at, int within, const std::function<void(const Se
             {"tells", question("Does the user want to be told something in words: an answer, a summary, advice, or whether something is so?", "They have to hear or read something from the assistant itself",
                                "They want something done or shown on the screen, and seeing it there is enough")}};
         for (qsizetype i = 0; i < at.parts.size(); ++i)
-            questions["part" + QString::number(i + 1)] = choice("How is it with this part of what the user asked for: " + quoted(at.parts[i]) + '?',
+            questions["part" + QString::number(i + 1)] = choice("How is it with this part of what the user asked for: " + asJson(at.parts[i]) + '?',
                 {{"right", "The picture shows it: complete, correct and in the right place"},
                  {"wrong", "The picture shows that it went wrong: it is in the wrong place, column, row or field, incomplete, double, or not what they asked for"},
                  {"missing", "The picture shows the place where it should be, and it isn't there"},
@@ -348,11 +352,11 @@ void Decider::look(const Look &at, int within, const std::function<void(const Se
                                QJsonObject{{"type", "image"}, {"data", QString::fromLatin1(at.picture.toBase64())}, {"mime_type", at.mimeType}, {"resolution", "medium"}}};
         const auto since = std::make_shared<QElapsedTimer>();
         since->start();
-        m_requests.postJson(m_places.gemini, {{"model", "gemini-decision-2"}, {"input", input}, {"questions", questions}}, {{"x-goog-api-key", key.toUtf8()}}, within, [this, since, done, parts = at.parts](const JsonAnswer &reply) {
+        m_requests.postJson(m_places.gemini, {{"model", "gemini-decision-2"}, {"input", input}, {"questions", questions}}, {{"x-goog-api-key", key.toUtf8()}}, within, [this, since, done, parts = at.parts, closed = at.closed](const JsonAnswer &reply) {
             if (reply.ok()) {
                 m_blindFor = 0;
                 setTrouble({});
-                Seen seen = saw(reply.body.value("answers").toObject(), parts);
+                Seen seen = saw(reply.body.value("answers").toObject(), parts, closed);
                 seen.why += QStringLiteral(", after %1 ms").arg(since->elapsed());
                 done(seen);
                 return;
@@ -367,26 +371,34 @@ void Decider::look(const Look &at, int within, const std::function<void(const Se
 }
 
 void Decider::pick(const QString &said, const QString &name, const QStringList &controls, const std::function<void(int, const QString &)> &done) {
+    pickFrom(controls, "An assistant works on the PC of a user. The user said: " + asJson(said) + "\nIts plan says that the next click is on: " + asJson(name) + "\nThese controls are on the screen now.",
+             "Which of the controls does the plan mean? Its name can be a little different from what the plan says. Pick one only when it plainly is that one.", done);
+}
+
+void Decider::answers(const QString &said, const QString &asks, const QStringList &buttons, const std::function<void(int, const QString &)> &done) {
+    pickFrom(buttons, "An app on the PC of a user asks them something: " + asJson(asks) + "\nThe user said: " + asJson(said),
+             "Which of these buttons of the app does the user want pressed? Pick one only when what they said is their answer to that question, and plainly means that button. "
+             "When they ask something themselves, want something else done as well, or talk to somebody else, it is none of them.", done);
+}
+
+void Decider::pickFrom(const QStringList &list, const QString &text, const QString &question, const std::function<void(int, const QString &)> &done) {
     // Google takes no more than 255, and with one of them there is nothing to pick.
     constexpr qsizetype most = 250;
-    if (!looks() || controls.isEmpty() || controls.size() > most) {
+    if (!looks() || list.isEmpty() || list.size() > most) {
         done(-1, QStringLiteral("not asked"));
         return;
     }
-    withKey([this, said, name, controls, done](const QString &key) {
+    withKey([this, list, text, question, done](const QString &key) {
         if (key.isEmpty() || !looks()) {
             done(-1, QStringLiteral("not asked"));
             return;
         }
-        QJsonObject list{{none, "None of these, or it isn't clear which"}};
-        for (qsizetype i = 0; i < controls.size(); ++i)
-            list["c" + QString::number(i + 1)] = controls[i].left(120);
-        const auto quoted = [](const QString &text) { return QString::fromUtf8(QJsonDocument(QJsonArray{text.simplified().left(600)}).toJson(QJsonDocument::Compact)); };
-        const QString text = "An assistant works on the PC of a user. The user said: " + quoted(said) + "\nIts plan says that the next click is on: " + quoted(name) + "\nThese controls are on the screen now.";
-        const QJsonObject questions{{"control", choice("Which of the controls does the plan mean? Its name can be a little different from what the plan says. Pick one only when it plainly is that one.", list)}};
+        QJsonObject all{{none, "None of these, or it isn't clear which"}};
+        for (qsizetype i = 0; i < list.size(); ++i)
+            all["c" + QString::number(i + 1)] = list[i].left(120);
         const auto since = std::make_shared<QElapsedTimer>();
         since->start();
-        m_requests.postJson(m_places.gemini, {{"model", "gemini-decision-2"}, {"input", text}, {"questions", questions}}, {{"x-goog-api-key", key.toUtf8()}}, m_places.within, [this, controls, since, done](const JsonAnswer &reply) {
+        m_requests.postJson(m_places.gemini, {{"model", "gemini-decision-2"}, {"input", text}, {"questions", QJsonObject{{"control", choice(question, all)}}}}, {{"x-goog-api-key", key.toUtf8()}}, m_places.within, [this, count = list.size(), since, done](const JsonAnswer &reply) {
             if (!reply.ok()) {
                 noteTrouble(reply);
                 done(-1, reply.status == 0 ? QStringLiteral("no answer after %1 ms").arg(since->elapsed()) : QStringLiteral("error %1").arg(reply.status));
@@ -395,7 +407,7 @@ void Decider::pick(const QString &said, const QString &name, const QStringList &
             setTrouble({});
             const Pick pick = picked(reply.body.value("answers").toObject(), "control");
             const int which = pick.what.startsWith('c') ? pick.what.mid(1).toInt() - 1 : -1;
-            const bool enough = which >= 0 && which < controls.size() && pick.sure >= surer;
+            const bool enough = which >= 0 && which < count && pick.sure >= surer;
             done(enough ? which : -1, QStringLiteral("%1 (%2%), after %3 ms").arg(which < 0 ? QStringLiteral("none of them") : enough ? QStringLiteral("one of them") : QStringLiteral("one of them, which isn't enough")).arg(qRound(pick.sure * 100)).arg(since->elapsed()));
         });
     });
@@ -446,14 +458,14 @@ Decider::Meant Decider::meant(const QJsonObject &answers, QString *why) {
     return enough ? what : Meant::Unsure;
 }
 
-Decider::Seen Decider::saw(const QJsonObject &answers, const QStringList &parts) {
+Decider::Seen Decider::saw(const QJsonObject &answers, const QStringList &parts, bool closed) {
     // Without an answer to one of them it is as unsure as can be.
     const auto chance = [&](const char *question, double otherwise) {
         const double said = answers.value(question).toObject().value("noul").toDouble(-1);
         return said >= 0 && said <= 1 ? said : otherwise;
     };
     const double done = chance("done", 0), there = chance("there", 0), tells = chance("tells", 1);
-    Seen seen{done >= sureDone && tells < 0.5, there >= sureThere,
+    Seen seen{done >= (closed ? sureClosed : sureDone) && tells < 0.5, there >= sureThere,
               QStringLiteral("done %1%, there %2%%3").arg(qRound(done * 100)).arg(qRound(there * 100)).arg(tells < 0.5 ? QString() : QStringLiteral(", and they want to be told something")), {}, {}};
     for (qsizetype i = 0; i < parts.size() && done <= surelyNotDone; ++i) {
         const QJsonObject chances = answers.value("part" + QString::number(i + 1)).toObject().value("probabilities").toObject();

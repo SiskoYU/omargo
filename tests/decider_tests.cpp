@@ -468,6 +468,42 @@ private slots:
         QCOMPARE(place.server.bodies.size(), asked);
     }
 
+    // What an app asks, and what they say to that in words of their own.
+    void picksTheButtonThatIsMeant() {
+        Place place;
+        const QStringList buttons{"Don’t Save", "Cancel", "Save"};
+        const auto picked = [&] {
+            std::optional<int> found;
+            place.decider.answers("I don't \"need\" it", "Save changes to Letter?", buttons, [&found](int which, const QString &) { found = which; });
+            [&] { QTRY_VERIFY(found); }();
+            return *found;
+        };
+        const auto answers = [&](const QString &choice, double chance) {
+            place.server.answers = {{"control", QJsonObject{{"type", "choice"}, {"choice", choice}, {"confidence", 0.5}, {"probabilities", QJsonObject{{choice, chance}}}}}};
+        };
+        answers("c1", 0.97);
+        QCOMPARE(picked(), -1);
+        QVERIFY(place.server.bodies.isEmpty());
+        place.settings.setGlances(true);
+        QCOMPARE(picked(), 0);
+        const QJsonObject body = place.server.bodies.last();
+        QVERIFY2(body["input"].toString().contains("asks them something: [\"Save changes to Letter?\"]\nThe user said: [\"I don't \\\"need\\\" it\"]"), qPrintable(body["input"].toString()));
+        QVERIFY(QJsonDocument(body["questions"].toObject()).toJson().contains("Don’t Save"));
+        answers("c1", 0.8);
+        QCOMPARE(picked(), -1);
+        answers("none", 0.99);
+        QCOMPARE(picked(), -1);
+    }
+
+    // There is nothing left to see of what was done in a window that has closed.
+    void isSureSoonerOfWhatHasClosed() {
+        const auto sees = [](double done, bool closed) {
+            return Decider::saw({{"done", QJsonObject{{"noul", done}}}, {"tells", QJsonObject{{"noul", 0.0}}}, {"there", QJsonObject{{"noul", 1.0}}}}, {}, closed).done;
+        };
+        QVERIFY(sees(0.95, false) && !sees(0.85, false));
+        QVERIFY(sees(0.85, true) && !sees(0.7, true));
+    }
+
     // Only once the user turned that on as well, and only one of them can.
     void looksAtTheScreen() {
         Place place;

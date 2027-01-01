@@ -141,6 +141,17 @@ public:
         answers["j/clients"].chop(1);
         answers["j/clients"] += "," + window + "]";
     }
+    void removeWindow(const QByteArray &address) {
+        {
+            QMutexLocker locker(&lock);
+            QJsonArray windows = QJsonDocument::fromJson(answers["j/clients"]).array();
+            for (qsizetype i = windows.size() - 1; i >= 0; --i)
+                if (windows.at(i)["address"].toString().toUtf8() == address)
+                    windows.removeAt(i);
+            answers["j/clients"] = QJsonDocument(windows).toJson();
+        }
+        tell("closewindow>>" + address.mid(2));
+    }
     QJsonObject front() const {
         for (const QJsonValue &window : QJsonDocument::fromJson(answers["j/clients"]).array())
             if (window.toObject().value("focusHistoryID").toInt() == 0)

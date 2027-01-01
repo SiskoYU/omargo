@@ -128,7 +128,7 @@ protected:
     bool knowsTool(const QString &name) const;
     // Posts something nobody waits for, to have the server get ready.
     QNetworkReply *postQuietly(const QUrl &url, const QJsonObject &body, const QString &secret);
-    // What every conversation begins with, as a request of its own, for a server that remembers
+    // What the next request begins with, as a request of its own, for a server that remembers
     // what it has read and hasn't had this yet. Empty where that is no use.
     virtual QJsonObject opening() const { return {}; }
     // Has it read that while nobody waits for it.
@@ -183,11 +183,14 @@ private:
     void trimPictures();
     // All but the newest screen. Says whether there was any other.
     bool leaveOutOldScreens();
+    // Whether the next request, with a screen like the last one, is too long with all of these.
+    bool isNearlyFull() const;
     static bool isTooLong(const ServerError &error);
     void trimTurns();
     void comeBack();
     static qsizetype listIn(const QString &text);
     static void leaveOutList(QString *text);
+    static void leaveOut(Message *shown);
     Trouble networkTrouble() const;
     // How long the server asks to wait, or -1.
     int retryAfter() const;
@@ -238,6 +241,8 @@ private:
     void stopReadingAhead();
     QTimer m_idle;
     QPointer<QNetworkReply> m_ahead;
-    // What it has read that way, to the end, since it was last made ready.
-    QJsonObject m_read;
+    // What it is reading that way, and what it has read to the end since the last request.
+    QJsonObject m_reads, m_read;
+    // The conversation isn't what the server remembers any more.
+    bool m_shortened = false;
 };

@@ -60,6 +60,7 @@ public:
         QByteArray picture;
         QString mimeType;
         QStringList parts; // Of what was said, for when it has to say which of them isn't right.
+        bool closed = false; // The window that the last of it was done in has closed with that.
     };
     struct Seen {
         // Neither when it isn't sure enough, or didn't answer.
@@ -102,6 +103,9 @@ public:
     // Which of these controls the AI means by a name that none of them has exactly, by its
     // place in the list: -1 when it isn't sure.
     void pick(const QString &said, const QString &name, const QStringList &controls, const std::function<void(int which, const QString &why)> &done);
+    // The same for the buttons below a question of an app, when what they said is none of them
+    // in so many words: "throw my edits out" below "Save changes?". Asks: what the app says.
+    void answers(const QString &said, const QString &asks, const QStringList &buttons, const std::function<void(int which, const QString &why)> &done);
 
     // What somebody means by something they say while a task of theirs runs.
     enum class Meant {
@@ -120,7 +124,7 @@ public:
     static QJsonObject questions(Apps &apps, const QList<Window> &windows);
     // What comes of what it picked.
     static Answer read(const QJsonObject &answers, Apps &apps, const QList<Window> &windows);
-    static Seen saw(const QJsonObject &answers, const QStringList &parts = {});
+    static Seen saw(const QJsonObject &answers, const QStringList &parts = {}, bool closed = false);
     // "Put the days in column A, and then a temperature for each in column B" has two parts.
     static QStringList partsOf(const QString &said);
 
@@ -133,6 +137,7 @@ private:
     // What its key is called, in the settings and in the keyring.
     static QString account(const QString &chosen) { return chosen + "-decision"; }
     void withKey(const std::function<void(const QString &key)> &done);
+    void pickFrom(const QStringList &list, const QString &text, const QString &question, const std::function<void(int which, const QString &why)> &done);
     void post(const QString &key, const QString &said, const QStringList &open, const QJsonObject &questions, int within, const JsonRequests::Done &done);
     // Says so when it is about the key or how often it may be asked.
     void noteTrouble(const JsonAnswer &reply);

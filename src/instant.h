@@ -90,6 +90,9 @@ public:
     // or what the button it is about is called, "nu inloggen". Any other word in it, and
     // it is no yes.
     static bool agrees(const QString &said, const QString &question, const QStringList &buttons = {});
+    // What a button is called, and nothing more than the words people put around that: "don't
+    // save", "press the Discard button, please".
+    static bool saysButton(const QString &said, const QString &name);
     // What they say of work that isn't saved: "don't save", "nee, niet opslaan", "gooi maar
     // weg", or "save it", "bewaar het" and "don't throw it away". A question about it is
     // neither, and so is anything with more to it, except how or where to save.
@@ -97,6 +100,11 @@ public:
     static Saving saving(const QString &said);
     // The same in the middle of more: "close the drawing and don't save it". The last counts.
     static Saving savingIn(const QString &said);
+    // What is left of "close the app and don't save" without that, and how they said it. Empty
+    // when there is no such part, or more than one.
+    static QString withoutLeaving(const QString &said, QString *leaving);
+    // "Save it as a picture", which takes more than pressing "Save".
+    static bool saysWhereToSave(const QString &said);
     // "Gooi maar weg" can be about anything in the room, and this can't.
     static bool speaksOfSaving(const QString &said);
     // "I'm sure", once Omargo asked whether they are.

@@ -136,25 +136,60 @@ QNetworkReply *HttpEngine::postQuietly(const QUrl &url, const QJsonObject &body,
 // A model on a PC of the user's own reads for seconds what is the same for every task: the
 // instructions and the tools. A server that keeps what it has read does so once for as long as
 // the model is loaded, and asking it again then takes no time. So it does that while nobody waits.
-// A conversation that goes on is best left as it is: some servers remember only what came last.
+// A conversation that goes on is best left as it is, for the server has just read that. Except
+// where the next request has to leave out the older screens: that changes the conversation near
+// its beginning, and then all of it has to be read again. Better now than while they wait.
 void HttpEngine::readAhead() {
     m_idle.stop();
-    const QJsonObject all = m_history.isEmpty() ? opening() : QJsonObject();
-    if (m_busy || m_ahead || all.isEmpty() || all == m_read)
+    if (m_busy || m_ahead || opening().isEmpty())
+        return;
+    const bool full = isNearlyFull();
+    if (!m_history.isEmpty() && !m_shortened && !full)
+        return;
+    if (full) {
+        // By then there is a newer one than any of these.
+        for (Entry &entry : m_history) {
+            leaveOut(&entry.message);
+            for (Call &call : entry.calls)
+                leaveOut(&call.result);
+        }
+    }
+    const QJsonObject all = opening();
+    if (all == m_read)
         return;
     // The name of a model can have come to stand for one that is somewhere else.
     authorize([this, guard = QPointer<HttpEngine>(this), all](const QString &secret, const QString &problem) {
-        if (!guard || !problem.isEmpty() || m_busy || m_ahead || !m_history.isEmpty() || all != opening())
+        if (!guard || !problem.isEmpty() || m_busy || m_ahead || all != opening())
             return;
         QNetworkReply *reply = m_ahead = postQuietly(endpoint(), all, secret);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, all] {
+        m_reads = all;
+        connect(reply, &QNetworkReply::finished, this, [this, reply] {
             if (m_ahead != reply)
                 return;
             m_ahead = nullptr;
-            if (reply->error() == QNetworkReply::NoError)
-                m_read = all;
+            if (reply->error() != QNetworkReply::NoError)
+                return;
+            m_read = m_reads;
+            m_shortened = false;
+            // They started over meanwhile.
+            if (!m_busy && m_read != opening())
+                readAheadSoon();
         });
     });
+}
+
+bool HttpEngine::isNearlyFull() const {
+    const auto shows = [](const Message &message) {
+        return listIn(message.text) >= 0 || !std::all_of(message.pictures.cbegin(), message.pictures.cend(), isLeftOut);
+    };
+    for (auto entry = m_history.crbegin(); entry != m_history.crend(); ++entry) {
+        for (auto call = entry->calls.crbegin(); call != entry->calls.crend(); ++call)
+            if (shows(call->result))
+                return room() > 0 && size() + sizeOf(call->result) > room();
+        if (shows(entry->message))
+            return room() > 0 && size() + sizeOf(entry->message) > room();
+    }
+    return false;
 }
 
 void HttpEngine::readAheadSoon() {
@@ -162,9 +197,12 @@ void HttpEngine::readAheadSoon() {
     m_idle.start(quiet);
 }
 
-// What it has read by then it keeps, and the request begins with the same, so nothing is lost.
+// A request that begins with the same goes after it. It has to be read anyway, and only what was
+// read to the end can be gone back to: broken off, the next conversation begins all over.
 void HttpEngine::stopReadingAhead() {
     m_idle.stop();
+    if (m_ahead && m_reads == opening())
+        return;
     if (QNetworkReply *reply = std::exchange(m_ahead, nullptr))
         reply->abort();
 }
@@ -172,6 +210,9 @@ void HttpEngine::stopReadingAhead() {
 void HttpEngine::send(const Message &message) {
     interrupt();
     stopReadingAhead();
+    // What comes after it can push it out of what the server remembers.
+    m_read = {};
+    m_shortened = false;
     Entry entry;
     entry.fromUser = true;
     entry.message = message;
@@ -298,11 +339,6 @@ void HttpEngine::interrupt() {
     m_history.append(stopped);
     // What was on the screen may be why they stopped, and perhaps it hadn't
     // even left this PC yet. The words are enough to come back to it.
-    const auto leaveOut = [](Message *message) {
-        for (Picture &picture : message->pictures)
-            picture.data.clear();
-        leaveOutList(&message->text);
-    };
     for (qsizetype i = m_turnStart; i < m_history.size(); ++i) {
         leaveOut(&m_history[i].message);
         for (Call &call : m_history[i].calls)
@@ -314,6 +350,8 @@ void HttpEngine::interrupt() {
     letGo(true);
     m_steered.clear();
     m_busy = m_acting = false;
+    m_shortened = true;
+    readAheadSoon();
 }
 
 void HttpEngine::reset() {
@@ -324,6 +362,7 @@ void HttpEngine::reset() {
     m_steered.clear();
     m_shown.clear();
     m_turnStart = 0;
+    m_shortened = false;
     // Only for a model that is still in memory. To load one is for when somebody is about to ask.
     constexpr qint64 stays = 25 * 60 * 1000;
     if ((m_warm.isValid() && m_warm.elapsed() < stays) || (m_said.isValid() && m_said.elapsed() < stays))
@@ -337,20 +376,17 @@ void HttpEngine::reset() {
 // request, so a few go at once, and the requests in between only grow.
 bool HttpEngine::leaveOutOldScreens() {
     bool newer = false, any = false;
-    const auto leaveOut = [&](Message &old) {
+    const auto consider = [&](Message &old) {
         const bool screen = listIn(old.text) >= 0 || !std::all_of(old.pictures.cbegin(), old.pictures.cend(), isLeftOut);
-        if (newer) {
-            for (Picture &picture : old.pictures)
-                picture.data.clear();
-            leaveOutList(&old.text);
-        }
+        if (newer)
+            leaveOut(&old);
         any = any || (newer && screen);
         newer = newer || screen;
     };
     for (auto entry = m_history.rbegin(); entry != m_history.rend(); ++entry) {
         for (auto call = entry->calls.rbegin(); call != entry->calls.rend(); ++call)
-            leaveOut(call->result);
-        leaveOut(entry->message);
+            consider(call->result);
+        consider(entry->message);
     }
     return any;
 }
@@ -393,6 +429,12 @@ void HttpEngine::trimPictures() {
 // user's own words come before it, and may say <screen> as well.
 qsizetype HttpEngine::listIn(const QString &text) {
     return text.endsWith("\n</screen>") ? ('\n' + text).lastIndexOf("\n<screen>\n") : -1;
+}
+
+void HttpEngine::leaveOut(Message *shown) {
+    for (Picture &picture : shown->pictures)
+        picture.data.clear();
+    leaveOutList(&shown->text);
 }
 
 // Its numbers mean nothing once there is a newer one.
@@ -715,6 +757,7 @@ void HttpEngine::finish() {
     m_said.start();
     m_busy = m_acting = false;
     comeBack();
+    readAheadSoon();
     emit turnFinished(m_shown);
 }
 
