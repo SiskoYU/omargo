@@ -88,6 +88,8 @@ class Assistant : public QObject {
     Q_PROPERTY(QVariantList planDone READ planDone NOTIFY planChanged)
     // Something was said while it works, just now, and the AI hears of it.
     Q_PROPERTY(bool heardMore MEMBER m_heardMore NOTIFY heardMoreChanged)
+    // How far it is, for a moment after they asked that. Otherwise empty.
+    Q_PROPERTY(QString howFar MEMBER m_howFar NOTIFY heardMoreChanged)
     // What was done for this task so far. It is kept nowhere.
     Q_PROPERTY(Progress *progress READ progress CONSTANT)
     // No sign of progress for a while: say so, rather than seem stuck.
@@ -287,6 +289,7 @@ private:
     int m_planPart = 0;
     QVariantList m_planDone;
     bool m_heardMore = false;
+    QString m_howFar;
     bool m_docked = false, m_unseen = false;
     bool m_listening = false, m_shown = false, m_nameFirst = false, m_toldToWait = false, m_missesName = false;
     QString m_request, m_answer, m_step, m_waitsFor;

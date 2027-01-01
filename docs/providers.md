@@ -72,9 +72,9 @@ To keep responses snappy, Omargo warms up the connection as soon as you type the
 
 | Provider | What happens during pre-warm |
 |---|---|
-| **Ollama on this PC** | Loads the selected model into memory (`keep_alive: 30m`); no instructions or text sent |
+| **Ollama on this PC** | Loads the selected model into memory (`keep_alive: 30m`) and has it read Omargo's system prompt (including your instructions and shortcuts) with `"Hi"`, so a new task starts seconds sooner. Also shortly after you start over |
 | **Other local servers on this PC** | Sends Omargo's system prompt (including your instructions and shortcuts) with `"Hi"` (`max_tokens: 1`) so the model is loaded and primed |
-| **Remote servers, ChatGPT, and API keys** | Opens the TCP/TLS connection only — no HTTP payload is sent |
+| **Remote servers, ChatGPT, and API keys** | Opens the TCP/TLS connection only — no HTTP payload is sent. With a ChatGPT plan it also renews your sign-in with OpenAI when that has run out |
 | **Codex, Claude Code, Antigravity, Grok** | Starts the local CLI session with Omargo's system prompt (your instructions, shortcuts, and app names) and tools so it is ready when you submit |
 
 ### While you still talk
@@ -87,7 +87,7 @@ With a longer spoken request your AI can begin before you have said all of it. I
 
 ## Quick help with simple requests
 
-Optional, and off until you turn it on in **Settings → AI**. It works beside any AI, and only for requests that Omargo doesn't recognize by itself.
+Optional, and off until you turn it on in **Settings → AI**. It works beside any AI, for requests that Omargo doesn't recognize by itself and for what you say during a task.
 
 | | Gemini Decision | Jev |
 |---|---|---|
@@ -99,6 +99,7 @@ Optional, and off until you turn it on in **Settings → AI**. It works beside a
 - **What it gets:** What you said or typed (up to 120 characters), or the first part of a longer request while you still talk. Also the names of the apps in your launcher, and the names of the open apps with their workspaces. No window titles, no private apps, and no pictures unless you turn on the [quick look](#quick-look-at-the-screen). While Omargo listens it also gets what you say to somebody else, as your AI does.
 - **What it can do:** Pick from a list: open an app, go to a workspace or window, move a window to a workspace, or close one. Closing asks first if you have that turned on. Below 75% certainty (90% for closing), or without an answer within a second, your AI handles the request. It does too when Omargo overheard it and it isn't at least 90% certain that it was meant for Omargo.
 - **While you still talk:** It opens an app or goes somewhere, such as at *"get my notes up and write down that…"*. For anything else it tells whether your AI [can begin already](#while-you-still-talk).
+- **What you say during a task:** It gets the task and what you said, and tells whether that is a correction (*"the temperatures go in column C"*), more work, a stop, a question about how far it is, or something for somebody else. A correction holds the steps that were still lined up, also when it doesn't begin with *"no"*. *"How far are you?"* is answered by Omargo itself, while your AI works on. Below 70% certainty (90% for a stop, for how far it is, and for somebody else), or without an answer within 0.6 seconds, your AI gets it as before. *"Stop"* and *"wait"* never wait for this. In a test on 1 January 2027 with 41 made-up remarks in English and Dutch, Gemini Decision sorted 39 as meant and Jev 38. The rest was left to the AI, and none went wrong.
 - **Testing the key:** **Test** asks for a made-up workspace, with nothing of yours in it, and shows how long the answer took. It also runs when you save a key.
 
 Measured on 31 December 2026 from a PC in Europe, one try each, with 94 made-up requests in English and Dutch, 60 apps and five open windows. 43 were one simple thing (Omargo knew two of those by itself), and 51 were for the AI, such as *"Open a new tab in Firefox"*:

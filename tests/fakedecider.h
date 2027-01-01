@@ -63,6 +63,11 @@ public:
         }
     }
 
+    // What it makes of something that is said during a task, see Decider::Meant.
+    void means(const QString &what, double chance = 0.98) {
+        answers = {{"meant", QJsonObject{{"type", "choice"}, {"choice", what}, {"confidence", 0.5}, {"probabilities", QJsonObject{{what, chance}}}}}};
+    }
+
     // What it makes of a picture, each from 0 to 1.
     void sees(double done, double there = 1, double tells = 0) {
         answers = {};

@@ -401,6 +401,51 @@ void Decider::pick(const QString &said, const QString &name, const QStringList &
     });
 }
 
+void Decider::sort(const QString &task, const QString &said, const std::function<void(Meant, const QString &)> &done) {
+    withKey([this, task, said, done](const QString &key) {
+        if (key.isEmpty()) {
+            done(Meant::Unsure, QStringLiteral("there is no key"));
+            return;
+        }
+        const auto quoted = [](const QString &text) { return QString::fromUtf8(QJsonDocument(QJsonArray{text.simplified().right(600)}).toJson(QJsonDocument::Compact)); };
+        const QString text = "An assistant is at work on the PC of a user, in the middle of a task. The task: " + quoted(task) + "\nWhile it works, this is heard, which may be written down with a wrong word: " + quoted(said);
+        const QJsonObject questions{{"meant", choice("What is meant by what was heard?",
+                                                     {{"stop", "End the whole task now: they don't want it any more, or it has to stop right away. Not when only one thing in it should be different"},
+                                                      {"correct", "The task goes on, but differently: something in it is wrong, was misheard, or should be another one than they said or than the assistant is doing now"},
+                                                      {"add", "Something more to do, now or after this task, or a detail that only adds to it. Nothing that was asked before changes"},
+                                                      {"how_far", "They only ask how far the assistant is, what it is doing now, or whether it is done yet"},
+                                                      {"other", "Any other question or remark to the assistant, or it isn't clear"},
+                                                      {"talk", "Not for the assistant: said to somebody else in the room or on the phone, from a video, or about something that has nothing to do with the PC"}})}};
+        const auto since = std::make_shared<QElapsedTimer>();
+        since->start();
+        const bool google = chosen() == "gemini";
+        const QJsonObject body{{"model", google ? "gemini-decision-2" : "jev-preview"}, {google ? "input" : "state", text}, {"questions", questions}};
+        m_requests.postJson(google ? m_places.gemini : m_places.jev, body, google ? JsonRequests::Headers{{"x-goog-api-key", key.toUtf8()}} : JsonRequests::bearer(key), m_places.soon,
+                            [this, since, done](const JsonAnswer &reply) {
+                                if (!reply.ok()) {
+                                    noteTrouble(reply);
+                                    done(Meant::Unsure, reply.status == 0 ? QStringLiteral("no answer after %1 ms").arg(since->elapsed()) : QStringLiteral("error %1").arg(reply.status));
+                                    return;
+                                }
+                                setTrouble({});
+                                QString why;
+                                const Meant what = meant(reply.body.value("answers").toObject(), &why);
+                                done(what, QStringLiteral("%1, after %2 ms").arg(why).arg(since->elapsed()));
+                            });
+    });
+}
+
+Decider::Meant Decider::meant(const QJsonObject &answers, QString *why) {
+    static const QHash<QString, Meant> all{{"stop", Meant::Stop}, {"correct", Meant::Correct}, {"add", Meant::Add}, {"how_far", Meant::HowFar}, {"talk", Meant::Talk}};
+    const Pick pick = picked(answers, "meant");
+    const Meant what = all.value(pick.what, Meant::Unsure);
+    // To stop for something else throws the work away, and a question that isn't passed on gets no answer.
+    const bool enough = pick.sure >= (what == Meant::Correct || what == Meant::Add ? likely : surer);
+    if (why)
+        *why = QStringLiteral("%1 (%2%)%3").arg(pick.what.isEmpty() ? QStringLiteral("nothing") : pick.what).arg(qRound(pick.sure * 100)).arg(enough || what == Meant::Unsure ? "" : ", which isn't enough");
+    return enough ? what : Meant::Unsure;
+}
+
 Decider::Seen Decider::saw(const QJsonObject &answers, const QStringList &parts) {
     // Without an answer to one of them it is as unsure as can be.
     const auto chance = [&](const char *question, double otherwise) {

@@ -5678,6 +5678,69 @@ private slots:
     }
 
     // A small model that is stuck says the same for as long as it is asked.
+    // Each step changes something, so by itself it seems to get somewhere.
+    void whoGoesRoundInCirclesHearsIt() {
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Open"), Desk::button("Back")};
+        desk.eyes.elements[1].id = 2;
+        // What the steps lead to, one after the other.
+        QByteArray there = "the list";
+        desk.eyes.screen = [&](const Eyes::Request &) {
+            Observation seen = twoWindows(desk.desktop);
+            seen.changed = true;
+            seen.print = there;
+            return seen;
+        };
+        ASKED(desk, "find the page about tea");
+        int step = 0;
+        const auto act = [&](int element, const QByteArray &next) {
+            there = next;
+            const int had = desk.ai.answers.size();
+            desk.ai.act(QByteArray("[{\"do\":\"click\",\"element\":") + QByteArray::number(element) + "}]", "c" + QByteArray::number(++step));
+            if (!QTest::qWaitFor([&] { return desk.ai.answers.size() > had || desk.assistant.state() == "problem"; }, 5000))
+                return QString("no answer");
+            return desk.ai.answers.size() > had ? desk.ai.answers.last().text : QString("stopped");
+        };
+        const QString circles = "going round in circles";
+        // To turn page after page is none.
+        for (int page = 0; page < 6; ++page) {
+            const QString said = act(1, "page " + QByteArray::number(page));
+            QVERIFY2(!said.contains(circles) && !said.contains("in a row"), qPrintable(said));
+        }
+        QVERIFY(!act(2, "the contents").contains(circles));
+        QVERIFY(!act(1, "a page").contains(circles));
+        QVERIFY(!act(2, "the contents").contains(circles));
+        QVERIFY(act(1, "a page").contains(circles));
+        QVERIFY(act(2, "the contents").contains(circles));
+        QVERIFY(act(1, "a page").contains(circles));
+        QVERIFY(act(2, "the contents").contains(circles));
+        QCOMPARE(act(1, "a page"), QString("stopped"));
+        QVERIFY(desk.assistant.problem().value("message").toString().contains("got stuck"));
+        // Another request has nothing to do with that.
+        desk.assistant.ask("open the page once more");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY(!act(1, "a page").contains(circles));
+    }
+
+    // When it can't be told whether it was there before, it is for the AI to say.
+    void theSameStepsOverAndOverAreAskedAbout() {
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Next"), Desk::button("Save")};
+        desk.eyes.elements[1].id = 2;
+        int looked = 0;
+        desk.eyes.screen = [&](const Eyes::Request &) {
+            Observation seen = twoWindows(desk.desktop);
+            seen.print = "moving " + QByteArray::number(++looked);
+            return seen;
+        };
+        ASKED(desk, "save all of these");
+        for (int i = 1; i <= 7; ++i) {
+            desk.ai.act(i % 2 ? R"([{"do":"click","element":1}])" : R"([{"do":"click","element":2}])", QByteArray::number(i));
+            QTRY_COMPARE(desk.ai.answers.size(), i);
+            QVERIFY2(desk.ai.answers.last().text.contains("the same 2 steps three times in a row") == (i == 6), qPrintable(desk.ai.answers.last().text));
+        }
+    }
+
     void whoIsStuckIsStopped_data() {
         QTest::addColumn<QString>("what");
         QTest::addColumn<int>("times"); // Or 0 when it goes on.
@@ -6926,6 +6989,110 @@ private slots:
         QVERIFY(desk.ai.answers[0].text.startsWith("1. key Down: done"));
         QCOMPARE(desk.ai.answers[0].pictures, 1);
         QCOMPARE(desk.assistant.state(), QString("thinking"));
+    }
+
+    // Not everybody begins with "no".
+    void whatIsSaidWhileItWorksIsSorted_data() {
+        QTest::addColumn<QString>("meant");
+        QTest::addColumn<double>("chance");
+        QTest::addColumn<bool>("aloud");
+        QTest::addColumn<bool>("passedOn");
+        QTest::addColumn<QString>("then"); // "on", "held" or "stopped"
+        for (const bool aloud : {false, true}) {
+            const char *how = aloud ? "overheard" : "typed";
+            QTest::addRow("a correction, %s", how) << "correct" << 0.8 << aloud << true << "held";
+            QTest::addRow("more work, %s", how) << "add" << 0.9 << aloud << true << "on";
+            QTest::addRow("how far, %s", how) << "how_far" << 0.95 << aloud << false << "on";
+            QTest::addRow("maybe how far, %s", how) << "how_far" << 0.8 << aloud << true << "on";
+            QTest::addRow("maybe a stop, %s", how) << "stop" << 0.8 << aloud << true << "on";
+            QTest::addRow("another question, %s", how) << "other" << 0.99 << aloud << true << "on";
+            QTest::addRow("no answer, %s", how) << "" << 0.0 << aloud << true << "on";
+        }
+        // In the room "that will do" can be about the soup, so there the AI has a look first.
+        QTest::newRow("a stop, typed") << "stop" << 0.95 << false << false << "stopped";
+        QTest::newRow("a stop, overheard") << "stop" << 0.95 << true << true << "held";
+        QTest::newRow("dinner, typed") << "talk" << 0.95 << false << true << "on";
+        QTest::newRow("dinner, overheard") << "talk" << 0.95 << true << false << "on";
+    }
+    void whatIsSaidWhileItWorksIsSorted() {
+        QFETCH(QString, meant);
+        QFETCH(double, chance);
+        QFETCH(bool, aloud);
+        QFETCH(bool, passedOn);
+        QFETCH(QString, then);
+        Desk desk;
+        desk.listens();
+        ASKED(desk, "put the days in the list");
+        desk.weighs({});
+        desk.small.means(meant, chance);
+        if (meant.isEmpty())
+            desk.small.after = -1;
+        QByteArray steps;
+        for (int i = 0; i < 18; ++i)
+            steps += R"({"do":"key","keys":"Down"},)";
+        desk.ai.act('[' + steps + R"({"do":"key","keys":"End"}])");
+        QTRY_VERIFY(desk.log.contains("key Down"));
+        const qsizetype asked = desk.small.bodies.size();
+        const QByteArray words = "they should go in the other column";
+        if (aloud)
+            desk.says(words);
+        else
+            desk.assistant.ask(words);
+        QTRY_COMPARE(desk.small.bodies.size(), asked + 1);
+        const QString state = desk.small.bodies.last()["input"].toString();
+        QVERIFY2(state.contains("put the days in the list") && state.contains(words), qPrintable(state));
+        if (then == "stopped") {
+            QTRY_VERIFY(!desk.assistant.busy());
+            QVERIFY(desk.ai.steered.isEmpty() && !desk.log.contains("key End"));
+            return;
+        }
+        if (meant == "how_far" && !passedOn) {
+            QTRY_VERIFY2(desk.assistant.property("howFar").toString().contains("not finished yet") || desk.assistant.property("howFar").toString().contains("begun"), qPrintable(desk.assistant.property("howFar").toString()));
+            QCOMPARE(desk.assistant.request(), QString("put the days in the list"));
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(desk.ai.answers.size(), 1, 10000);
+        QCOMPARE(desk.ai.steered.size(), passedOn ? 1 : 0);
+        if (passedOn)
+            QVERIFY(desk.ai.steered[0].startsWith(words));
+        QCOMPARE(desk.log.contains("key End"), then == "on");
+        QCOMPARE(desk.ai.answers[0].text.contains("the user had something to say."), then == "held");
+        QCOMPARE(desk.ai.interrupted, 0);
+        QCOMPARE(desk.assistant.state(), QString("thinking"));
+    }
+
+    void whatIsSortedKeepsItsOrder() {
+        Desk desk;
+        ASKED(desk, "put the days in the list");
+        desk.weighs({});
+        desk.small.means("add");
+        desk.small.after = 150;
+        desk.assistant.ask("first the one with the mondays");
+        desk.assistant.ask("sundays");
+        desk.assistant.ask("then the one with the tuesdays");
+        QTRY_COMPARE(desk.ai.steered.size(), 3);
+        QVERIFY(desk.ai.steered[0].startsWith("first") && desk.ai.steered[1].startsWith("sundays") && desk.ai.steered[2].startsWith("then"));
+        // A stop waits for nothing, and goes for what was still being sorted.
+        desk.assistant.ask("and one for the holidays");
+        desk.assistant.ask("stop");
+        QVERIFY(!desk.assistant.busy());
+        QTest::qWait(400);
+        QVERIFY(!desk.assistant.busy());
+        QCOMPARE(desk.ai.steered.size(), 3);
+        QCOMPARE(desk.ai.sent.size(), 1);
+    }
+
+    // It is a request of its own by then.
+    void whatIsSortedOutlivesTheTask() {
+        Desk desk;
+        ASKED(desk, "put the days in the list");
+        desk.weighs({});
+        desk.small.means("add");
+        desk.small.after = 200;
+        desk.assistant.ask("and make a drawing of the week");
+        emit desk.ai.textDelta("All of them are there.");
+        emit desk.ai.turnFinished({});
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY2(desk.ai.sent[1].contains("and make a drawing of the week"), qPrintable(desk.ai.sent[1]));
     }
 
     // It was only having a look whether that is still there.

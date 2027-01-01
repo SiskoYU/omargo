@@ -39,6 +39,7 @@ class FakeAssistant : public QObject {
     Q_PROPERTY(int planPart MEMBER planPart NOTIFY planChanged)
     Q_PROPERTY(QVariantList planDone MEMBER planDone NOTIFY planChanged)
     Q_PROPERTY(bool heardMore MEMBER heardMore NOTIFY heardMoreChanged)
+    Q_PROPERTY(QString howFar MEMBER howFar NOTIFY heardMoreChanged)
     Q_PROPERTY(Progress *progress READ progressModel CONSTANT)
     Q_PROPERTY(QString request MEMBER request NOTIFY requestChanged)
     Q_PROPERTY(QString answer MEMBER answer NOTIFY answerChanged)
@@ -70,6 +71,7 @@ public:
     int planPart = 0;
     QVariantList planDone;
     bool heardMore = false;
+    QString howFar;
     void follow(const QStringList &parts, int part) {
         plan = parts;
         planPart = part;

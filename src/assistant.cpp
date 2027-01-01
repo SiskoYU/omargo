@@ -1,5 +1,6 @@
 #include "assistant.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDeadlineTimer>
 #include <QDir>
@@ -14,6 +15,7 @@
 #include "accessibility.h"
 #include "apps.h"
 #include "binds.h"
+#include "circles.h"
 #include "compact.h"
 #include "commandline.h"
 #include "debuglog.h"
@@ -53,6 +55,8 @@ constexpr int mostToMend = 16; // For what nobody asked for.
 // A model that is stuck writes the same again and again: so many calls in a row that
 // can't be read, or that it made before and that changed nothing then either.
 constexpr int mostUnread = 4, mostInVain = 5, mostWrongly = 2, mostLooks = 12;
+// So often at exactly the same point, and did exactly the same there.
+constexpr int mostCircles = 4;
 // Nobody says yes to a question that they can't have read or heard yet.
 constexpr int readsIn = 400;
 // So many times in a row was it somebody else who was being talked to, and that
@@ -271,6 +275,7 @@ struct Assistant::Private : QObject {
     int unread = 0, inVain = 0, repeated = 0;
     QSet<QByteArray> triedInVain;
     QByteArray lastCall;
+    Circles circles;
     bool acted = false;
     // The user opened the panel in the middle of a task, to say something. The
     // steps wait for that, and one that was cut off halfway isn't done again.
@@ -288,6 +293,8 @@ struct Assistant::Private : QObject {
         bool alone = true; // As in Voice::Said.
         // What they had in front of them when they said it.
         Window front = {};
+        // For what was said while it was at work: what the small model made of that, if anything.
+        std::optional<Decider::Meant> meant = {};
     };
     // All of it for this task, for doing it once more.
     QList<Part> said;
@@ -578,7 +585,11 @@ struct Assistant::Private : QObject {
         });
         connect(&still, &QTimer::timeout, this, &Private::waitForStillness);
         connect(&keyPause, &QTimer::timeout, this, [this] { pause(); });
-        connect(&heardFor, &QTimer::timeout, this, [this] { set(&Assistant::m_heardMore, false, &Assistant::heardMoreChanged); });
+        connect(&heardFor, &QTimer::timeout, this, [this] {
+            this->q->m_howFar.clear();
+            set(&Assistant::m_heardMore, false, &Assistant::heardMoreChanged);
+            emit this->q->heardMoreChanged();
+        });
         connect(&countdown, &QTimer::timeout, this, [this] {
             // Whoever holds the shortcut down is answering it, and behind the lock nobody
             // can: it is still there when they are back.
@@ -916,6 +927,7 @@ struct Assistant::Private : QObject {
     // A new conversation, which begins with the instructions as they are now.
     void forget() {
         nobodyIsAtIt();
+        forgetSorting();
         if (engine)
             engine->reset();
         instructed.clear();
@@ -1451,7 +1463,7 @@ struct Assistant::Private : QObject {
         certain();
         call.steps = done.steps;
         call.next = done.steps.size();
-        call.heard = said.size();
+        call.heard = heardSoFar();
         call.say = note = done.say;
         call.ahead = call.open = true;
         noteEarly(done);
@@ -2694,7 +2706,7 @@ struct Assistant::Private : QObject {
             call.steps = first.actions;
             call.next = done.leads(first.actions) ? done.steps.size() : 0;
             call.rest = rest;
-            call.heard = said.size();
+            call.heard = heardSoFar();
             call.say = note = first.say;
             call.ahead = call.open = true;
             certain();
@@ -2806,6 +2818,7 @@ struct Assistant::Private : QObject {
         seenAlong = {};
         calls = 0;
         gotSomewhere();
+        circles.clear();
         acted = false;
         interjecting = held = cutShort = serving = outdated = newFront = false;
         queue.clear();
@@ -3873,7 +3886,8 @@ struct Assistant::Private : QObject {
     }
 
     Decider::Look atIt(const Observation &observation) const {
-        const QString own = theirs(said), all = own.isEmpty() ? textOf(said) : own;
+        const QList<Part> heard = said + sorting;
+        const QString own = theirs(heard), all = own.isEmpty() ? textOf(heard) : own;
         return {all, askedBefore == all ? QString() : askedBefore, didFor.mid(qMax<qsizetype>(0, didFor.size() - 20)), observation.encoded, observation.mimeType, {}};
     }
     bool glances() const { return parts.decider && parts.decider->looks() && !didFor.isEmpty() && !textOf(said).trimmed().isEmpty(); }
@@ -3881,9 +3895,10 @@ struct Assistant::Private : QObject {
     // its turn.
     bool mayBeAll() const {
         // Whether that was for Omargo only the AI knows, and it may be at that by now.
-        const bool overheard = said.size() > 1 && std::any_of(said.begin() + 1, said.end(), [](const Part &part) { return part.overheard && !Instant::isAddressed(part.text); });
+        const QList<Part> heard = said + sorting;
+        const bool overheard = heard.size() > 1 && std::any_of(heard.begin() + 1, heard.end(), [](const Part &part) { return part.overheard && !Instant::isAddressed(part.text); });
         return glances() && !overheard && !talk.on && running && lookingOver == NotAtAll && acted && !unsure && !leftIt && !outdated && queue.isEmpty() && voicePhase.isEmpty() && changedOwn.isEmpty() && meanwhile.isEmpty()
-            && deafened.isEmpty() && q->m_marks.isEmpty() && (q->m_plan.isEmpty() || q->m_planPart >= q->m_plan.size() - 1) && !Instant::wantsToKnow(theirs(said));
+            && deafened.isEmpty() && q->m_marks.isEmpty() && (q->m_plan.isEmpty() || q->m_planPart >= q->m_plan.size() - 1) && !Instant::wantsToKnow(theirs(heard));
     }
     // And whether it still is now, with the AI at it.
     bool mayBeDone() const {
@@ -3901,9 +3916,9 @@ struct Assistant::Private : QObject {
         }
         Decider::Look at = atIt(seen);
         at.parts = Decider::partsOf(at.said);
-        parts.decider->look(at, longestLook, guarded([this, calls = this->calls, heard = said.size()](const Decider::Seen &found) {
+        parts.decider->look(at, longestLook, guarded([this, calls = this->calls, heard = heardSoFar()](const Decider::Seen &found) {
             // What they said since is for the AI, which is at it already.
-            const bool same = calls == this->calls && heard == said.size(), still = same && mayBeDone();
+            const bool same = calls == this->calls && heard == heardSoFar(), still = same && mayBeDone();
             jot(DebugLog::Omargo, QStringLiteral("the small model looked whether it is done: ") + found.why + (still ? QString() : QStringLiteral(". But there is more to it by now")));
             if (same)
                 keepDoubts(found);
@@ -3935,10 +3950,10 @@ struct Assistant::Private : QObject {
     int wrongBefore(const QByteArray &typed) { return typed.isEmpty() || notRight.wrong.isEmpty() ? 0 : triedWrongly[typed]++; }
     void keepDoubts(const Decider::Seen &found) {
         notRight = found;
-        doubtedAt = said.size();
+        doubtedAt = heardSoFar();
     }
     static bool isFaulty(const Decider::Seen &found) { return !found.wrong.isEmpty() || !found.missing.isEmpty(); }
-    bool isDoubtful() const { return doubtedAt == said.size() && isFaulty(notRight); }
+    bool isDoubtful() const { return doubtedAt == heardSoFar() && isFaulty(notRight); }
     // When they ask whether it is right, an AI on this PC says yes, also when it was told that it
     // isn't. So the small one looks as well, at what was done before this. It has seen that long
     // before the AI begins its answer. Returns whether it does.
@@ -3989,9 +4004,9 @@ struct Assistant::Private : QObject {
         Decider::Look at = atIt(seen);
         at.parts = Decider::partsOf(at.said);
         const auto given = std::make_shared<bool>(false);
-        parts.decider->look(at, longestLook, guarded([this, id, lines, ok, maybeDone, typed, given, calls = this->calls, heard = said.size()](const Decider::Seen &found) {
+        parts.decider->look(at, longestLook, guarded([this, id, lines, ok, maybeDone, typed, given, calls = this->calls, heard = heardSoFar()](const Decider::Seen &found) {
             jot(DebugLog::Omargo, QStringLiteral("the small model looked whether it is done: ") + found.why);
-            const bool same = calls == this->calls && heard == said.size();
+            const bool same = calls == this->calls && heard == heardSoFar();
             if (same)
                 keepDoubts(found);
             if (!std::exchange(*given, true)) {
@@ -4137,7 +4152,7 @@ struct Assistant::Private : QObject {
                     peek(step, wait, since, asked);
                     return;
                 }
-                parts.decider->look(atIt(observation), 1500, within([this, step, wait, since, heard = said.size()](const Decider::Seen &found) {
+                parts.decider->look(atIt(observation), 1500, within([this, step, wait, since, heard = heardSoFar()](const Decider::Seen &found) {
                     if (wait != waits)
                         return;
                     jot(DebugLog::Omargo, QStringLiteral("the small model looked whether it is there: ") + found.why);
@@ -5268,6 +5283,22 @@ struct Assistant::Private : QObject {
         return all.join('\n').toUtf8();
     }
 
+    // To know this screen by, as far as it can be told from another one. It stays in memory.
+    static QByteArray pointIn(const Observation &seen) {
+        if (!seen.isValid() || seen.print.isEmpty())
+            return {};
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        const auto add = [&hash](const QString &text) { hash.addData((text + QChar(0)).toUtf8()); };
+        hash.addData(seen.print);
+        add(seen.overlay);
+        for (const Window &window : seen.windows)
+            if (window.onScreen)
+                add(window.address + window.title);
+        for (const Element &element : seen.elements)
+            add(element.role + QChar(0) + element.name + QChar(0) + element.value + QStringLiteral(" %1 %2 %3").arg(int(element.checked)).arg(int(element.enabled)).arg(int(element.focused)));
+        return hash.result();
+    }
+
     // Whoever is typing to Omargo right now finishes that first.
     void startWhenFree() {
         if (interjecting || !voicePhase.isEmpty())
@@ -5720,8 +5751,67 @@ struct Assistant::Private : QObject {
     // Somebody who talks while it works has to see that they were heard, or they say it
     // again and again. Not what was said: it may have been for somebody else.
     void sayHeard() {
+        q->m_howFar.clear();
         set(&Assistant::m_heardMore, true, &Assistant::heardMoreChanged);
         heardFor.start(3000);
+    }
+
+    // — What they mean by what they say while it is at work —
+
+    // Only the first word told a correction from more work, and not everybody begins with "no".
+    // A question about how it goes had the AI stop to answer it. The small model hears the
+    // difference in a tenth of a second. Until then nothing is held up, and without an answer
+    // it goes as it always did. In each other's turn, or a later word would overtake an earlier.
+    QList<Part> sorting;
+    // To tell whether they said anything since.
+    qsizetype heardSoFar() const { return said.size() + sorting.size(); }
+    bool isToBeSorted(const Part &part) const {
+        return !part.meant && (!sorting.isEmpty() || !Instant::beginsWithNo(part.text)) && engine && sent && (base == "thinking" || base == "acting") && !talk.on && (!sorting.isEmpty() || (parts.decider && parts.decider->isFor(part.text)));
+    }
+    void sortFirst(const Part &part) {
+        sorting << part;
+        sorting.last().front = inFront();
+        if (sorting.size() == 1)
+            sortNext();
+    }
+    void sortNext() {
+        const auto done = [this, guard = QPointer<Assistant>(q), round = ++sorted](Decider::Meant meant, const QString &why) {
+            // They said stop, and that goes for this as well.
+            if (!guard || round != sorted || sorting.isEmpty())
+                return;
+            jot(DebugLog::Omargo, QStringLiteral("the small model about what was said while it works: ") + why);
+            Part part = sorting.takeFirst();
+            part.meant = meant;
+            // When the task is over by now, what was only overheard has to be for it all the same.
+            if (running || !part.overheard || Instant::isAddressed(part.text) || meant == Decider::Meant::Add || meant == Decider::Meant::Correct)
+                take(part);
+            if (round == sorted && !sorting.isEmpty())
+                sortNext();
+        };
+        const Part &part = sorting.first();
+        if (parts.decider && parts.decider->isFor(part.text))
+            parts.decider->sort(theirs(said).isEmpty() ? textOf(said) : theirs(said), part.text, done);
+        else
+            done(Decider::Meant::Unsure, QStringLiteral("not asked"));
+    }
+    int sorted = 0;
+    void forgetSorting() {
+        sorting.clear();
+        ++sorted;
+    }
+
+    // The AI goes on with its work, for Omargo knows this itself.
+    void sayHowFar(bool aloud) {
+        const int steps = q->m_stepCount;
+        const QString part = q->m_plan.value(q->m_planPart), now = base == "acting" ? q->m_step : QString();
+        const QString far = !part.isEmpty() ? tr("Part %1 of %2, not done yet").arg(q->m_planPart + 1).arg(q->m_plan.size())
+            : steps > 0                     ? (steps == 1 ? tr("One step done, and not finished yet") : tr("%1 steps done, and not finished yet").arg(steps))
+                                            : tr("I have only just begun");
+        q->m_howFar = far;
+        emit q->heardMoreChanged();
+        heardFor.start(5000);
+        if (aloud && parts.speaker && parts.speaker->available() && parts.settings->speaks())
+            parts.speaker->say(far + ". " + (!part.isEmpty() ? part : now));
     }
 
     // Which part of which plan the AI is at, from 1. It says the plan once, and may leave
@@ -7306,7 +7396,7 @@ struct Assistant::Private : QObject {
             // Only what can't be about what has just opened: that may have a voice, a model or
             // a log of its own. With more said since, all of it is for the AI.
             static const QStringList only{"listening", "presentation", "fast_mode"};
-            const bool isAll = ok && !finished.corrected && said.size() == finished.heard;
+            const bool isAll = ok && !finished.corrected && heardSoFar() == finished.heard;
             if (const Instant::Command more = isAll ? known(finished.rest, parts.hyprland->windows()) : Instant::Command(); (more.own == "setting" && only.contains(more.setting)) || more.own == "lock") {
                 jot(DebugLog::Omargo, QStringLiteral("knows the rest without the AI as well: %1").arg(more.setting.isEmpty() ? more.own : more.setting));
                 instantly(more);
@@ -7361,6 +7451,7 @@ struct Assistant::Private : QObject {
             bool same = true;
             if (observation.isValid()) {
                 same = !changed && !observation.changed && isAsBefore(seen, observation);
+                const int times = waits ? 1 : circles.add(pointIn(seen), tried), round = waits ? 0 : circles.round();
                 saw(observation);
                 insisted = all ? QPoint(-1, -1) : insisted;
                 if (same)
@@ -7377,10 +7468,18 @@ struct Assistant::Private : QObject {
                         return;
                     lines << QStringLiteral("You did exactly this before, and nothing changed then either. Do something else, or tell the user what is in the way.");
                 }
+                if (!same && times >= mostCircles) {
+                    stuck();
+                    return;
+                }
+                if (!same && times > 1)
+                    lines << QStringLiteral("You are going round in circles: you were at exactly this point before, did exactly this, and ended up there again. Do something else this time, or tell the user what is in the way.");
+                else if (!same && round > 0)
+                    lines << QStringLiteral("You have now done the same %1 steps three times in a row. Go on with that only if each round gets you further. Otherwise do something else, or tell the user what is in the way.").arg(round);
             } else {
                 lines << "There is no new picture: " + error;
             }
-            const bool known = over == said.size() && !observation.changed;
+            const bool known = over == heardSoFar() && !observation.changed;
             // Where nothing changed, what wasn't right still isn't.
             if (same && observation.isValid() && !waits && !isRoomy() && isDoubtful()) {
                 if (wrongBefore(typed) >= mostWrongly) {
@@ -8353,9 +8452,27 @@ void Assistant::Private::take(const Part &part) {
         begin(all);
         return;
     }
+    if (isToBeSorted(part)) {
+        sortFirst(part);
+        return;
+    }
+    const Decider::Meant meant = part.meant.value_or(Decider::Meant::Unsure);
+    if (meant == Decider::Meant::Talk && aside)
+        return;
+    if (meant == Decider::Meant::HowFar) {
+        setKeyboard(false);
+        sayHowFar(part.spoken);
+        release();
+        return;
+    }
+    // Said into the room, that is for the AI to weigh.
+    if (meant == Decider::Meant::Stop && !aside) {
+        q->stop();
+        return;
+    }
     // What it turns out to be about isn't in the first words any more.
     lesson.clear();
-    const bool corrects = Instant::beginsWithNo(request);
+    const bool corrects = Instant::beginsWithNo(request) || meant == Decider::Meant::Correct || meant == Decider::Meant::Stop;
     if (aside) {
         // The AI hears of it, and the rest goes on as it was: it may be about
         // this, and it may be about dinner. A no costs only a look to be sure, and
@@ -8573,6 +8690,7 @@ void Assistant::stop() {
     d->hush();
     d->silence();
     d->willListen = false;
+    d->forgetSorting();
     // The answer to what they asked stays.
     if (d->lookingOver == Private::Mending) {
         d->leaveItAtThat(QStringLiteral("you stopped it"));

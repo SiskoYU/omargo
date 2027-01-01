@@ -537,10 +537,11 @@ Item {
             name: "line"
             // What always has to be there to read, and all of it.
             readonly property string said: callsFor !== "" ? callsFor : strip.paused ? qsTr("Paused")
+                : assistant.howFar !== "" ? assistant.howFar
                 : assistant.heardMore ? qsTr("I heard you, and take it along")
                 : strip.planned ? qsTr("Now, %1 of %2").arg(assistant.planPart + 1).arg(strip.panel.plan.length)
                 : assistant.slow && strip.panel.state === "acting" ? qsTr("Still working on it…") : qsTr("Now")
-            label: strip.planned && !strip.paused && !assistant.heardMore ? qsTr("%1 · %2").arg(said).arg(assistant.slow && strip.panel.state === "acting" ? qsTr("Still working on it…") : strip.panel.step) : said
+            label: strip.planned && !strip.paused && !assistant.heardMore && assistant.howFar === "" ? qsTr("%1 · %2").arg(said).arg(assistant.slow && strip.panel.state === "acting" ? qsTr("Still working on it…") : strip.panel.step) : said
             // Without a label there is no more room for why than its button already tells.
             words: strip.explains ? qsTr("See below why") : strip.paused && strip.tight >= 6 ? qsTr("Paused") : strip.panel.doing
             sign: strip.paused ? "pause" : "pointer"

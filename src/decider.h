@@ -41,6 +41,7 @@ public:
         QUrl gemini{"https://generativelanguage.googleapis.com/v1beta/decisions"};
         QUrl jev{"https://api.typesafe.ai/v1/systemone"};
         int within = 900; // Milliseconds. After that the AI is sooner done with it.
+        int soon = 600; // For something said in the middle of a task, which waits for it.
     };
     struct Answer {
         // Invalid when it is for the AI: it is something else, or not sure enough.
@@ -101,6 +102,19 @@ public:
     // Which of these controls the AI means by a name that none of them has exactly, by its
     // place in the list: -1 when it isn't sure.
     void pick(const QString &said, const QString &name, const QStringList &controls, const std::function<void(int which, const QString &why)> &done);
+
+    // What somebody means by something they say while a task of theirs runs.
+    enum class Meant {
+        Unsure, // For the AI to find out.
+        Stop, // The task as a whole.
+        Correct, // What is about to be done for it isn't right any more.
+        Add, // To this task, or something for after it.
+        HowFar, // They only want to know how it goes.
+        Talk, // It is for somebody else.
+    };
+    // Task: what they asked for. Answers once, and by then the task may be over.
+    void sort(const QString &task, const QString &said, const std::function<void(Meant meant, const QString &why)> &done);
+    static Meant meant(const QJsonObject &answers, QString *why = nullptr);
 
     // What it has to pick from, by the names of the questions.
     static QJsonObject questions(Apps &apps, const QList<Window> &windows);

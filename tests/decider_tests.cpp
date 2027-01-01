@@ -400,6 +400,31 @@ private slots:
         QCOMPARE(place.ring.asked, 1);
     }
 
+    void sortsWhatIsSaidDuringATask() {
+        Place place;
+        const auto sorted = [&] {
+            std::optional<Decider::Meant> found;
+            place.decider.sort("put the days in \"column\" A", "I meant column B", [&found](Decider::Meant meant, const QString &) { found = meant; });
+            [&] { QTRY_VERIFY(found); }();
+            return *found;
+        };
+        using Meant = Decider::Meant;
+        // To stop for something else throws the work away, so that takes more.
+        for (const auto &[what, chance, meant] : {std::tuple("correct", 0.75, Meant::Correct), {"correct", 0.6, Meant::Unsure}, {"add", 0.75, Meant::Add}, {"stop", 0.95, Meant::Stop}, {"stop", 0.85, Meant::Unsure},
+                                                  {"how_far", 0.95, Meant::HowFar}, {"how_far", 0.85, Meant::Unsure}, {"talk", 0.95, Meant::Talk}, {"talk", 0.85, Meant::Unsure}, {"other", 0.99, Meant::Unsure}, {"", 0.0, Meant::Unsure}}) {
+            place.server.means(what, chance);
+            QCOMPARE(sorted(), meant);
+        }
+        const QJsonObject body = place.server.bodies.last();
+        QVERIFY2(body["input"].toString().contains("[\"put the days in \\\"column\\\" A\"]") && body["input"].toString().contains("[\"I meant column B\"]"), qPrintable(body["input"].toString()));
+        // Nobody waits for it long.
+        place.server.after = -1;
+        QElapsedTimer since;
+        since.start();
+        QCOMPARE(sorted(), Meant::Unsure);
+        QVERIFY(since.elapsed() < 2000);
+    }
+
     // The plan says what to click on, and it is called a little different.
     void picksTheControlThatIsMeant() {
         Place place;
