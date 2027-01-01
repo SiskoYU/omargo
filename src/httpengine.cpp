@@ -208,6 +208,21 @@ void HttpEngine::answerTool(const QString &callId, const Message &result, bool o
         m_next.start(0);
 }
 
+void HttpEngine::leaveAtDone(const QString &words) {
+    // With a call in hand there is more to it than words.
+    if (!m_busy || m_acting || m_aside)
+        return interrupt();
+    Entry last;
+    last.message.text = words;
+    m_history.append(last);
+    m_said.start();
+    if (m_reply)
+        m_warm.invalidate();
+    letGo(true);
+    m_steered.clear();
+    m_busy = false;
+}
+
 void HttpEngine::interrupt() {
     if (!m_busy)
         return;

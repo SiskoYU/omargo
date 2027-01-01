@@ -2208,6 +2208,89 @@ private slots:
         QVERIFY(steps({{"do", "type"}, {"text", table}, {"element", 7}}, &error).isEmpty() && error.contains("click the cell"));
     }
 
+    // "Type this in B1" goes there, and not on where the last text ended.
+    void aTextGoesToTheCellThatIsNamed() {
+        FakeHyprland desktop;
+        Observation seen = twoWindows(desktop);
+        Element font, field, line, sheet;
+        font.id = 21;
+        font.role = field.role = line.role = "text field";
+        font.value = "Sans";
+        font.box = QRect(50, 20, 100, 30);
+        field.id = 22;
+        field.value = "A8";
+        field.box = QRect(50, 60, 100, 30);
+        line.id = 23;
+        line.value = "B2";
+        line.box = QRect(50, 600, 400, 30);
+        sheet.id = 24;
+        sheet.role = "spreadsheet";
+        sheet.name = "Sheet Costs";
+        sheet.box = QRect(50, 100, 500, 400);
+        font.editable = field.editable = line.editable = sheet.editable = sheet.focused = true;
+        // What is under the sheet is something else, whatever is in it.
+        seen.elements = {line, font, field, sheet};
+        QString error;
+        const auto steps = [&](const QByteArray &json) {
+            error.clear();
+            const QList<Action> found = Tools::actions(QJsonObject{{"steps", QJsonDocument::fromJson(json).array()}}, seen, &error);
+            QStringList all;
+            for (const Action &one : found)
+                all << (one.type == Action::Click ? one.hasPosition ? QString("click") : "click " + QString::number(one.element) : one.type == Action::Type_ ? "type " + QString(one.text).replace('\n', '/') : QString("else"));
+            return error.isEmpty() ? all.join(", ") : error;
+        };
+        QCOMPARE(steps(R"([{"do":"type","target":"B1","text":"7\n4\n"}])"), QString("click 22, type B1/, type 7/4/"));
+        QCOMPARE(steps(R"([{"do":"type","target":"cell $B$1","text":"7"}])"), QString("click 22, type B1/, type 7"));
+        QCOMPARE(steps(R"([{"do":"type","target":"B1:B7","text":"7\t4"}])"), QString("click 22, type B1/, type 7\t4"));
+        QCOMPARE(steps(R"([{"do":"type","target":"A1","text":"a"},{"do":"type","target":"B1","text":"b"}])"), QString("click 22, type A1/, type a, click 22, type B1/, type b"));
+        // What was typed there last may not be entered yet, and this would be added to it.
+        QCOMPARE(steps(R"([{"do":"type","target":"A8","text":"7"}])"), QString("click 22, type A8/, type 7"));
+        // A step before it went there.
+        QCOMPARE(steps(R"([{"do":"click","x":120,"y":120,"target":"B1"},{"do":"type","target":"B1","text":"7"}])"), QString("click, type 7"));
+        QCOMPARE(steps(R"([{"do":"click","target":"B1"},{"do":"type","target":"B1","text":"7"}])"), QString("click 22, type B1/, type 7"));
+        QCOMPARE(steps(R"([{"do":"double_click","x":120,"y":120,"target":"B1"},{"do":"type","target":"B1","text":"7"}])"), QString("else, type 7"));
+        QCOMPARE(steps(R"([{"do":"click","x":120,"y":120,"target":"B1"},{"do":"key","keys":"F2"},{"do":"type","target":"B1","text":"7"}])"), QString("click, else, type 7"));
+        QCOMPARE(steps(R"([{"do":"click","x":120,"y":120,"target":"B1"},{"do":"key","keys":"Down"},{"do":"type","target":"B1","text":"7"}])"), QString("click, else, click 22, type B1/, type 7"));
+        // In a window that isn't in the picture yet it would be the wrong sheet.
+        QVERIFY(steps(R"([{"do":"focus","window":"w2"},{"do":"type","target":"B1","text":"7"}])").contains("isn't in the picture yet"));
+        QCOMPARE(steps(R"([{"do":"focus","window":"w1"},{"do":"type","target":"B1","text":"7"}])"), QString("else, click 22, type B1/, type 7"));
+        // A range is selected as a whole.
+        QCOMPARE(steps(R"([{"do":"click","target":"B3:B13"}])"), QString("click 22, type B3:B13/"));
+        // As many things as the range has cells go one in each.
+        QCOMPARE(steps(R"([{"do":"type","target":"B1:B3","text":"pear, plum; fig"}])"), QString("click 22, type B1/, type pear/plum/fig/"));
+        QCOMPARE(steps(R"([{"do":"type","target":"Y9:AA9","text":"pear, plum, fig"}])"), QString("click 22, type Y9/, type pear\tplum\tfig/"));
+        for (const QByteArray target : {"B1", "B1:B4", "B1:C3", "B3:B1"})
+            QVERIFY2(steps("[{\"do\":\"type\",\"target\":\"" + target + "\",\"text\":\"pear, plum, fig\"}]").endsWith("/, type pear, plum, fig"), target);
+        // And these are one thing each, or are over the cells already.
+        QCOMPARE(steps(R"([{"do":"type","target":"B1:B2","text":"1,5"}])"), QString("click 22, type B1/, type 1,5"));
+        QCOMPARE(steps(R"([{"do":"type","target":"B1:B2","text":"pear, ripe\nplum"}])"), QString("click 22, type B1/, type pear, ripe/plum"));
+        // Commas in a formula are no list, and formulas behind commas are one.
+        QCOMPARE(steps(R"json([{"do":"type","target":"B1:B3","text":"=IF(A2>B2, A2, B2)"}])json"), QString("click 22, type B1/, type =IF(A2>B2, A2, B2)"));
+        QCOMPARE(steps(R"([{"do":"type","target":"B1:B2","text":"=A1*2, =A2*2"}])"), QString("click 22, type B1/, type =A1*2/=A2*2/"));
+        // These name no cell.
+        for (const QByteArray target : {"", "the second column", "Total B1 of the year", "b1", "B", "Q3 results"})
+            QCOMPARE(steps("[{\"do\":\"type\",\"target\":\"" + target + "\",\"text\":\"7\"}]"), QString("type 7"));
+        // And this is a place of its own.
+        QCOMPARE(steps(R"([{"do":"type","element":21,"target":"B1","text":"Serif"}])"), QString("click 21, type Serif"));
+        QVERIFY(Tools::describe(seen, {}).contains("with the cell where it begins in `target`, such as B3: it goes there first"));
+        // The tab of a sheet with that name is what they mean then.
+        Element tab = font;
+        tab.id = 25;
+        tab.role = "tab";
+        tab.name = "Q2";
+        tab.editable = false;
+        seen.elements << tab;
+        QVERIFY(!steps(R"([{"do":"click","target":"Q2"}])").contains("type"));
+        QCOMPARE(steps(R"([{"do":"click","target":"Q3"}])"), QString("click 22, type Q3/"));
+        seen.elements.removeLast();
+        // Without that field it stays as it was.
+        seen.elements.removeAt(2);
+        QCOMPARE(steps(R"([{"do":"type","target":"B1","text":"7"}])"), QString("type 7"));
+        QVERIFY(Tools::describe(seen, {}).contains("A cell or range typed in the small field"));
+        seen.elements.removeLast();
+        QCOMPARE(steps(R"([{"do":"type","target":"B1","text":"7"}])"), QString("type 7"));
+    }
+
     void stepsBecomeActions() {
         FakeHyprland desktop;
         const Observation seen = twoWindows(desktop);

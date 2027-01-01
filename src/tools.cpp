@@ -700,6 +700,49 @@ QString Tools::workspaceName(const QString &workspace, int monitor, const QList<
     return workspace + " (of a monitor that isn't connected)";
 }
 
+// A target that says no more than a cell, or a range of them: "B3", "cell B3" or "B3:B13".
+static QString cellsIn(const QString &target, bool onlyTheFirst) {
+    static const QRegularExpression cells("^\\s*(?:cells?|cel|cellen|zelle|cellule|celda)?\\s*\\$?([A-Z]{1,3})\\$?([1-9]\\d{0,6})(?:\\s*:\\s*\\$?([A-Z]{1,3})\\$?([1-9]\\d{0,6}))?\\s*$", QRegularExpression::UseUnicodePropertiesOption);
+    const auto found = cells.match(target);
+    const QString first = found.captured(1) + found.captured(2), last = found.captured(3) + found.captured(4);
+    return last.isEmpty() || onlyTheFirst ? first : first + ':' + last;
+}
+// A range of one column or row, with as many things behind commas as it has cells: each belongs
+// in a cell of its own. "Mon, Tue, Wed" in A1:A3.
+static QString overCells(const QString &words, const QString &range) {
+    static const QRegularExpression ends("^([A-Z]+)(\\d+):([A-Z]+)(\\d+)$"), comma("\\s*[,;]\\s+");
+    const auto found = ends.match(range);
+    if (!found.hasMatch() || words.trimmed().contains('\n') || words.contains('\t'))
+        return words;
+    const auto column = [](const QString &letters) {
+        int number = 0;
+        for (const QChar letter : letters)
+            number = number * 26 + letter.unicode() - 'A' + 1;
+        return number;
+    };
+    const int across = column(found.captured(3)) - column(found.captured(1)) + 1, down = found.captured(4).toInt() - found.captured(2).toInt() + 1;
+    const QStringList each = words.trimmed().split(comma);
+    if (qMin(across, down) != 1 || each.size() < 2 || each.size() != qMax(across, down))
+        return words;
+    // Commas in a formula or between quotes are part of it.
+    const bool formula = each.first().startsWith('=');
+    for (const QString &one : each)
+        if (one.count('(') != one.count(')') || one.count('"') % 2 != 0 || one.startsWith('=') != formula)
+            return words;
+    return each.join(down > 1 ? '\n' : '\t') + '\n';
+}
+// The small field above a sheet that says which cell is selected, and goes to another one when
+// its name is typed there. It has no name of its own that says so, and only what is in it tells.
+static const Element *cellField(const Observation &seen) {
+    const auto sheet = std::find_if(seen.elements.begin(), seen.elements.end(), [](const Element &one) { return one.isSheet(); });
+    if (sheet == seen.elements.end())
+        return nullptr;
+    const auto field = std::find_if(seen.elements.begin(), seen.elements.end(), [&sheet](const Element &one) {
+        return one.editable && one.enabled && !one.isSheet() && !one.password && one.box.bottom() <= sheet->box.top() && !cellsIn(one.value, true).isEmpty();
+    });
+    return field == seen.elements.end() ? nullptr : &*field;
+}
+
 QString Tools::quoted(const QString &words, qsizetype most) { return '"' + clean(words, most).replace('"', '\'') + '"'; }
 
 QString Tools::describe(const Observation &seen, const QStringList &privateApps, bool roomy) {
@@ -780,9 +823,11 @@ QString Tools::describe(const Observation &seen, const QStringList &privateApps,
             lines << inTheList(element, hasPlace ? QStringLiteral(" %1,%2").arg(middle.x()).arg(middle.y()) : QStringLiteral(" (not in this picture)"), roomy);
         }
         if (std::any_of(seen.elements.begin(), seen.elements.end(), [](const Element &element) { return element.isSheet(); }))
-            lines << "In this spreadsheet one type step fills in a whole table, from the selected cell on: a tab between cells, a new line after each row. "
-                     "A cell or range typed in the small field that shows the selected cell, such as B3:B13 and a new line, selects it without the mouse. "
-                     "Say the cell in `target` when you click or drag in the sheet.";
+            lines << "In this spreadsheet one type step fills in a whole table, from the selected cell on: a tab between cells and a new line after each row, as in \"Name\\tAge\\nAda\\t36\\n\". "
+                    + (cellField(seen) ? QStringLiteral("Put a whole column or table in one step, with the cell where it begins in `target`, such as B3: it goes there first, and without that on where the last text ended. "
+                                                        "A click with a cell or range in `target`, such as B3:B13, and no place selects that. Say the cell in `target` as well when you click with a place or drag in the sheet.")
+                                       : QStringLiteral("A cell or range typed in the small field that shows the selected cell, such as B3:B13 and a new line, selects it without the mouse. "
+                                                        "Say the cell in `target` when you click or drag in the sheet."));
         if (!seen.complete)
             lines << QStringLiteral("This list isn't complete%1. What is missing shows only in the picture.")
                          .arg(seen.tooSlow ? ": the app was too slow to tell all of it" : seen.tooMany ? ": the window has more in it than fits here" : "");
@@ -917,7 +962,48 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
 
         bool hasAmount = false;
         action.amount = int(qBound(-1000000.0, numberIn(from, "amount", &hasAmount), 1000000.0));
-        const QString words = from.value("text").toString();
+        QString words = from.value("text").toString();
+        // The AI says in which cell, and leaves the going there to Omargo. Without that the text
+        // would go on where the last one ended, whatever it says.
+        const bool selects = action.type == Action::Click;
+        bool goesToCell = !placed && !from.contains("x") && !from.contains("y") && (selects || (action.type == Action::Type_ && !words.isEmpty()));
+        // Nothing is known yet of a window that only comes to the front in this call.
+        const bool elsewhere = goesToCell && std::any_of(found.begin(), found.end(), [&seen](const Action &one) {
+            return one.type == Action::Open || one.type == Action::CloseWindow || one.type == Action::MoveWindow || one.type == Action::Shortcut || (one.type == Action::Focus && one.window != seen.window.address);
+        });
+        // A sheet can be called "Q2" as well, and then there is a tab with that name to click.
+        if (selects && goesToCell)
+            goesToCell = !elsewhere && !(!found.isEmpty() && found.last().type == Action::Wait && found.last().words.contains(action.target, Qt::CaseInsensitive))
+                && std::none_of(seen.elements.begin(), seen.elements.end(), [&action](const Element &one) { return one.name.compare(action.target.trimmed(), Qt::CaseInsensitive) == 0; });
+        if (const Element *field = goesToCell ? cellField(seen) : nullptr) {
+            if (const QString cell = cellsIn(action.target, !selects); !cell.isEmpty()) {
+                if (elsewhere)
+                    return wrong("which cell is selected there isn't in the picture yet. Go there in the next call, once you see that window.");
+                // Also when it is the selected one by the looks of it: the last text may still be
+                // open there, and this would be added to it. Not after a step of this call that
+                // went to it, or that opened it to add something.
+                auto before = found.crbegin();
+                if (before != found.crend() && before->type == Action::Key && before->keys == QStringList{"F2"})
+                    ++before;
+                const auto names = [&](const Action &one) {
+                    const Element *pressed = one.element > 0 ? seen.known(one.element) : nullptr;
+                    return (one.type == Action::Click || one.type == Action::DoubleClick) && cellsIn(one.hasPosition ? one.target : pressed ? pressed->name : QString(), true) == cell;
+                };
+                const bool isThere = before != found.crend() && (names(*before) || (before->type == Action::Type_ && before->field == field->id && before->text == cell + '\n'));
+                if (!isThere) {
+                    Action click, go;
+                    click.type = Action::Click;
+                    click.element = go.field = field->id;
+                    click.target = go.target = "the field that says which cell is selected";
+                    go.type = Action::Type_;
+                    go.text = cell + '\n';
+                    found << click << go;
+                }
+                if (selects)
+                    continue;
+                words = overCells(words, cellsIn(action.target, false));
+            }
+        }
         bool sheet = false;
         switch (action.type) {
         case Action::Click:

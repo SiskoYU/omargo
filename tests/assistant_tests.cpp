@@ -6353,6 +6353,32 @@ private slots:
             QVERIFY2(log.contains(typed) && log.contains("typed more"), qPrintable(log));
     }
 
+    void aTextGoesToTheCellThatIsNamed() {
+        Desk desk;
+        Element sheet = Desk::field("Sheet Costs"), field = Desk::field("");
+        sheet.role = "spreadsheet";
+        sheet.path = "/1";
+        sheet.focused = true;
+        sheet.id = 2;
+        sheet.box = QRect(1100, 660, 300, 200);
+        field.path = "/2";
+        field.focused = false;
+        field.value = "A8";
+        desk.eyes.elements = {field, sheet};
+        // After Enter in that field the sheet has the keyboard again, as in Calc.
+        desk.eyes.holds = [&desk, field, sheet] {
+            Element there = desk.log.join('|').contains("typed B1") ? sheet : field;
+            there.focused = true;
+            return there;
+        };
+        ASKED(desk, "put a seven in B1");
+        desk.ai.act(R"([{"do":"type","target":"B1","text":"7\n"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        const QString log = desk.log.join('|');
+        QVERIFY2(log.contains(QRegularExpression("left down.*typed B1\n.*typed 7\n", QRegularExpression::DotMatchesEverythingOption)), qPrintable(log + desk.ai.answers[0].text));
+        QVERIFY(desk.ai.answers[0].ok);
+    }
+
     void aCellIsKnownByItsName_data() {
         QTest::addColumn<QByteArray>("target");
         QTest::addColumn<QString>("role");
@@ -9787,6 +9813,10 @@ private slots:
         QTest::newRow("the ai has something to say") << "says" << false << 1;
         QTest::newRow("the ai goes on") << "more" << false << 1;
         QTest::newRow("they said more") << "added" << false << 1;
+        // An AI on this PC only gets the picture once the small one has seen it.
+        QTest::newRow("sure, before an ai on this PC") << "sure here" << true << 1;
+        QTest::newRow("not sure, before an ai on this PC") << "unsure here" << false << 1;
+        QTest::newRow("they said more, before an ai on this PC") << "added here" << false << 1;
         QTest::newRow("a question") << "question" << false << 0;
         QTest::newRow("the first part of the plan") << "first part" << false << 0;
         QTest::newRow("a step that failed") << "failed" << false << 0;
@@ -9798,7 +9828,12 @@ private slots:
         QFETCH(bool, sooner);
         QFETCH(int, looks);
         Desk desk;
-        glances(desk, what == "unsure" ? 0.6 : 0.97, 1, what == "tells" ? 0.9 : 0);
+        if (!what.endsWith("here")) {
+            desk.settings.setConsented("openai", true);
+            desk.providers.choose("openai");
+            desk.settings.setChecks(false);
+        }
+        glances(desk, what.startsWith("unsure") ? 0.6 : 0.97, 1, what == "tells" ? 0.9 : 0);
         if (what == "off")
             desk.settings.setGlances(false);
         // Long enough for what comes in between.
@@ -9814,6 +9849,11 @@ private slots:
             desk.ai.call("act", {{"plan", QJsonArray{"Open the menu", "Pick one"}}, {"part", what == "last part" ? 2 : 1}, {"steps", QJsonArray{QJsonObject{{"do", "click"}, {"element", 1}}}}});
         else
             desk.ai.act(what == "failed" ? R"([{"do":"click","element":99}])" : R"([{"do":"click","element":1}])");
+        if (what == "added here") {
+            QTRY_COMPARE(pictures(desk), 1);
+            QVERIFY(desk.ai.answers.isEmpty());
+            desk.assistant.ask("and the other one too");
+        }
         QTRY_COMPARE(desk.ai.answers.size(), 1);
         if (what == "begun")
             emit desk.ai.textDelta("[done] The me");
@@ -9840,6 +9880,324 @@ private slots:
         QVERIFY2(text.contains("The user said: [\"open the menu\"]\nWhat it did for that, from first to last: Click “"), qPrintable(text));
         // The same picture as the AI has.
         QCOMPARE(QByteArray::fromBase64(body["input"][1]["data"].toString().toLatin1()), QByteArray("a picture"));
+    }
+
+    // An AI on this PC says all too easily that it is done.
+    void hearsWhatIsntRight_data() {
+        QTest::addColumn<QString>("then");
+        QTest::newRow("puts it right") << "right";
+        QTest::newRow("says it is right, twice") << "insists";
+        QTest::newRow("asks them something") << "asks";
+        QTest::newRow("has more to do") << "goes on";
+    }
+    void hearsWhatIsntRight() {
+        QFETCH(QString, then);
+        Desk desk;
+        desk.settings.setConsented("ollama", true);
+        desk.providers.choose("ollama");
+        glances(desk, 0.01);
+        desk.small.judges({"right", "wrong"});
+        desk.small.after = 100;
+        Element second = Desk::field("Degrees");
+        second.id = 2;
+        second.path = "/2";
+        second.focused = false;
+        second.box.translate(0, 60);
+        desk.eyes.elements = {Desk::field("Days"), second};
+        const QString doubt = "“a temperature for each in the second field”";
+        ASKED(desk, "put the days in the first field and then a temperature for each in the second field");
+        desk.ai.act(R"([{"do":"type","element":1,"text":"Monday 12"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        // With the picture, so that it costs no turn.
+        QVERIFY(desk.ai.answers[0].ok && desk.ai.answers[0].pictures == 1);
+        QVERIFY2(desk.ai.answers[0].text.contains("says: this went wrong") && desk.ai.answers[0].text.contains(doubt) && !desk.ai.answers[0].text.contains("“put the days"), qPrintable(desk.ai.answers[0].text));
+        QCOMPARE(pictures(desk), 1);
+        QVERIFY(desk.assistant.busy());
+
+        if (then == "goes on") {
+            desk.small.sees(0.97);
+            desk.ai.act(R"([{"do":"type","element":2,"text":"12"}])", "2");
+            QTRY_COMPARE(desk.assistant.state(), QString("done"));
+            QCOMPARE(desk.ai.answers.size(), 2);
+            QVERIFY(!desk.ai.answers[1].text.contains("Somebody else"));
+            QCOMPARE(desk.assistant.answer(), QString("Done."));
+            return;
+        }
+        // What it says now may have to be taken back.
+        emit desk.ai.textDelta("The days are in the first field");
+        QVERIFY(desk.assistant.answer().isEmpty());
+        if (then == "asks") {
+            emit desk.ai.turnFinished("In which unit do you want the temperature?");
+            QCOMPARE(desk.assistant.state(), QString("done"));
+            QCOMPARE(desk.assistant.answer(), QString("In which unit do you want the temperature?"));
+            QCOMPARE(desk.ai.sent.size(), 1);
+            return;
+        }
+        emit desk.ai.turnFinished("[done] The days are in the first field and the temperatures in the second.");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY2(desk.ai.sent[1].contains("It isn't done.") && desk.ai.sent[1].contains(doubt), qPrintable(desk.ai.sent[1]));
+        QVERIFY(desk.assistant.busy() && desk.assistant.answer().isEmpty() && desk.assistant.state() == "thinking");
+        QVERIFY(desk.logged().contains("has the AI go on") && !desk.logged().contains("temperature for each in the second field”"));
+        QVERIFY(told(desk, "answer").isEmpty());
+        if (then == "right") {
+            desk.small.sees(0.6);
+            desk.small.judges({"right", "right"});
+            desk.ai.act(R"([{"do":"type","element":2,"text":"12"}])", "2");
+            QTRY_COMPARE(desk.ai.answers.size(), 2);
+            QVERIFY(!desk.ai.answers[1].text.contains("Somebody else"));
+            emit desk.ai.turnFinished("[done] Now it is right.");
+            QCOMPARE(desk.assistant.state(), QString("done"));
+            QCOMPARE(desk.assistant.answer(), QString("Now it is right."));
+            return;
+        }
+        // Only once, and then they hear it.
+        emit desk.ai.turnFinished("[done] It is all there.");
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.ai.sent.size(), 2);
+        QCOMPARE(desk.assistant.answer(), "It is all there.\n\nBut by the looks of it this isn't right yet: " + doubt);
+        // And so does the AI, when they ask about it.
+        desk.assistant.ask("is that correct?");
+        QTRY_COMPARE(desk.ai.sent.size(), 3);
+        QVERIFY2(desk.ai.sent[2].contains("The user was told so.") && desk.ai.sent[2].contains(doubt), qPrintable(desk.ai.sent[2]));
+        emit desk.ai.turnFinished("No, the temperatures aren't there.");
+        QCOMPARE(desk.assistant.answer(), QString("No, the temperatures aren't there."));
+        desk.assistant.ask("thanks");
+        QTRY_COMPARE(desk.ai.sent.size(), 4);
+        QVERIFY(!desk.ai.sent[3].contains(doubt));
+    }
+
+    // What it saw can be over by the time that the AI says it is done.
+    void whatIsntRightIsOfThatMoment_data() {
+        QTest::addColumn<QString>("then");
+        QTest::addColumn<bool>("back"); // The AI is sent back once.
+        QTest::addColumn<QString>("answer");
+        const QString all = "The days are there. Thursday has none, so it is empty.", doubt = "\n\nBut by the looks of it this isn't right yet: “a temperature for each in the second field”";
+        QTest::newRow("they want it otherwise by now") << "otherwise" << false << all;
+        QTest::newRow("it has come up by now") << "looks" << false << all;
+        QTest::newRow("they took the mouse") << "paused" << false << all + doubt;
+        QTest::newRow("it does no more, and says less") << "less" << true << all + doubt;
+        QTest::newRow("it can't be reached any more") << "fails" << true << all + doubt;
+        QTest::newRow("what it does then changes nothing") << "in vain" << true << "It is right now." + doubt;
+    }
+    void whatIsntRightIsOfThatMoment() {
+        QFETCH(QString, then);
+        QFETCH(bool, back);
+        QFETCH(QString, answer);
+        Desk desk;
+        glances(desk, 0.01);
+        desk.small.judges({"right", "missing"});
+        bool changes = true;
+        desk.eyes.elements = {Desk::field("Days")};
+        desk.eyes.screen = [&](const Eyes::Request &) {
+            Observation seen = twoWindows(desk.desktop);
+            seen.changed = changes;
+            seen.elements = desk.eyes.elements;
+            return seen;
+        };
+        ASKED(desk, "put the days in the first field and then a temperature for each in the second field");
+        desk.ai.act(R"([{"do":"type","element":1,"text":"Monday"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].text.contains("says: this isn't there yet"), qPrintable(desk.ai.answers[0].text));
+
+        if (then == "otherwise") {
+            desk.assistant.ask("no, leave the temperatures out");
+        } else if (then == "looks") {
+            desk.small.sees(0.97);
+            desk.small.judges({"right", "right"});
+            desk.ai.call("look", {}, "2");
+            QTRY_COMPARE(desk.ai.answers.size(), 2);
+            QVERIFY(desk.ai.answers[1].ok && desk.ai.answers[1].pictures == 1 && !desk.ai.answers[1].text.contains("Somebody else"));
+            // It wanted to see it for itself.
+            QVERIFY(desk.assistant.busy());
+        } else if (then == "paused") {
+            desk.assistant.pause();
+            QCOMPARE(desk.assistant.state(), QString("paused"));
+        }
+        emit desk.ai.turnFinished("The days are there. Thursday has none, so it is empty.");
+        QCOMPARE(desk.ai.sent.size(), back ? 2 : 1);
+        if (then == "less") {
+            emit desk.ai.turnFinished("[done] It is right.");
+        } else if (then == "fails") {
+            emit desk.ai.failed(Engine::Problem::Unreachable, "It can't be reached.");
+        } else if (then == "in vain") {
+            changes = false;
+            desk.ai.act(R"([{"do":"key","keys":"Escape"}])", "2");
+            QTRY_COMPARE(desk.ai.answers.size(), 2);
+            QVERIFY2(desk.ai.answers[1].text.contains("Nothing seems to have changed"), qPrintable(desk.ai.answers[1].text));
+            emit desk.ai.turnFinished("[done] It is right now.");
+        }
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.assistant.answer(), answer);
+        QCOMPARE(desk.ai.sent.size(), back ? 2 : 1);
+    }
+
+    // "Yes, that is correct", says an AI on this PC about anything.
+    void looksAlongWhenTheyAskWhetherItIsRight_data() {
+        QTest::addColumn<QString>("asked");
+        QTest::addColumn<QString>("says");
+        QTest::addColumn<bool>("isRight");
+        QTest::addColumn<bool>("looks");
+        QTest::addColumn<bool>("told");
+        QTest::newRow("it says yes, and it isn't") << "Is that correct?" << "Yes, all of it is there." << false << true << true;
+        QTest::newRow("in Dutch") << "Klopt dat zo?" << "Ja, alles staat er." << false << true << true;
+        QTest::newRow("it asks something too") << "Is that correct?" << "Yes, all of it is there. Shall I add a title?" << false << true << true;
+        QTest::newRow("it says no") << "Is that right?" << "No, the temperatures aren't there." << false << true << false;
+        QTest::newRow("it is right") << "Did that work?" << "Yes, all of it is there." << true << true << false;
+        QTest::newRow("another question") << "What is the capital of Peru?" << "Lima." << false << false << false;
+        QTest::newRow("no question") << "Good, thanks." << "You're welcome." << false << false << false;
+    }
+    void looksAlongWhenTheyAskWhetherItIsRight() {
+        QFETCH(QString, asked);
+        QFETCH(QString, says);
+        QFETCH(bool, isRight);
+        QFETCH(bool, looks);
+        QFETCH(bool, told);
+        Desk desk;
+        glances(desk, 0.6);
+        desk.eyes.elements = {Desk::field("Days")};
+        ASKED(desk, "put the days in the first field and then a temperature for each in the second field");
+        desk.ai.act(R"([{"do":"type","element":1,"text":"Monday"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        emit desk.ai.turnFinished("[done] It is all there.");
+        QCOMPARE(desk.assistant.answer(), QString("It is all there."));
+        QCOMPARE(pictures(desk), 1);
+
+        desk.small.sees(isRight ? 0.97 : 0.01);
+        desk.small.judges({"right", isRight ? "right" : "missing"});
+        desk.assistant.ask(asked);
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QTest::qWait(100);
+        QCOMPARE(pictures(desk), looks ? 2 : 1);
+        if (looks)
+            QVERIFY(desk.small.bodies.last()["input"][0]["text"].toString().contains("The user said: [\"put the days in the first field"));
+        emit desk.ai.turnFinished(says);
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.assistant.answer(), says + (told ? "\n\nBut by the looks of it this isn't right yet: “a temperature for each in the second field”" : ""));
+        QCOMPARE(desk.ai.sent.size(), 2);
+    }
+
+    void breaksTheCircleOfWhatIsntRight_data() {
+        QTest::addColumn<bool>("changes");
+        QTest::newRow("something changes each time") << true;
+        QTest::newRow("after the first time nothing does") << false;
+    }
+    void breaksTheCircleOfWhatIsntRight() {
+        QFETCH(bool, changes);
+        Desk desk;
+        glances(desk, 0.01);
+        desk.small.judges({"wrong"});
+        Element sheet = Desk::field("Sheet Costs");
+        sheet.role = "spreadsheet";
+        int looks = 0;
+        desk.eyes.screen = [&](const Eyes::Request &) {
+            Observation seen = twoWindows(desk.desktop);
+            seen.elements = {sheet};
+            seen.changed = changes || looks < 2;
+            ++looks;
+            return seen;
+        };
+        ASKED(desk, "make a table with a name and an age");
+        const auto types = [&](const QByteArray &what, int number) { desk.ai.act("[{\"do\":\"type\",\"text\":\"" + what + "\"}]", QString::number(number)); };
+        for (int i = 1; i <= 2; ++i) {
+            types("Name\\nAge\\n", i);
+            QTRY_COMPARE(desk.ai.answers.size(), i);
+            const QString told = desk.ai.answers.last().text;
+            QVERIFY2(told.contains("this went wrong") && told.contains("\"Name\\tAge\\nAda"), qPrintable(told));
+            QCOMPARE(told.contains("Somebody else looked"), changes || i == 1);
+            QCOMPARE(told.contains("You did exactly this before, and it wasn't right then either"), changes && i == 2);
+        }
+        // Another try is no circle.
+        types("Name, Age\\n", 3);
+        QTRY_COMPARE(desk.ai.answers.size(), 3);
+        QVERIFY(!desk.ai.answers.last().text.contains("You did exactly this before"));
+        types("Name\\nAge\\n", 4);
+        QTRY_COMPARE(desk.assistant.state(), QString("problem"));
+        const QString message = desk.assistant.problem().value("message").toString();
+        QVERIFY2(message.contains("got stuck") && message.endsWith("this isn't right yet: “make a table with a name and an age”"), qPrintable(message));
+        QVERIFY(!desk.logged().contains("right yet"));
+        QCOMPARE(desk.ai.answers.size(), 3);
+        QCOMPARE(desk.ai.interrupted, 1);
+        QCOMPARE(desk.log.filter("typed Name\nAge").size(), 3);
+        desk.assistant.ask("is that correct?");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY2(desk.ai.sent[1].contains("The user was told so.") && desk.ai.sent[1].contains("“make a table with a name and an age”"), qPrintable(desk.ai.sent[1]));
+    }
+
+    // What it does over and over may be just what was asked.
+    void doesTheSameAsOftenAsItTakes_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<QByteArray>("steps");
+        QTest::addColumn<QString>("judged");
+        QTest::newRow("scrolls on") << "scroll down until you see the prices" << QByteArray(R"([{"do":"scroll","element":1,"direction":"down"}])") << "missing";
+        QTest::newRow("scrolls on, and that looks wrong") << "scroll down until you see the prices" << QByteArray(R"([{"do":"scroll","element":1,"direction":"down"}])") << "wrong";
+        QTest::newRow("a word a few times") << "write hello five times" << QByteArray(R"([{"do":"type","text":"hello\n"}])") << "wrong";
+        QTest::newRow("the rest is still to come") << "put the names in the list and then the ages" << QByteArray(R"([{"do":"type","text":"Ada\nBob\n"}])") << "missing";
+    }
+    void doesTheSameAsOftenAsItTakes() {
+        QFETCH(QString, said);
+        QFETCH(QByteArray, steps);
+        QFETCH(QString, judged);
+        Desk desk;
+        glances(desk, 0.01);
+        desk.small.judges({judged});
+        desk.eyes.elements = {Desk::field("List")};
+        ASKED(desk, said);
+        for (int i = 1; i <= 5; ++i) {
+            desk.ai.act(steps, QString::number(i));
+            QTRY_COMPARE(desk.ai.answers.size(), i);
+            QVERIFY(desk.ai.answers.last().text.contains("Somebody else looked"));
+            QVERIFY(!desk.ai.answers.last().text.contains("You did exactly this before"));
+        }
+        QVERIFY(desk.assistant.busy());
+        QCOMPARE(desk.ai.interrupted, 0);
+    }
+
+    // A slow line, or a keyring that waits for its password.
+    void doesntWaitLongForTheSmallOne() {
+        Desk desk;
+        glances(desk, 0.01);
+        desk.small.judges({"wrong"});
+        desk.small.after = 2600;
+        desk.small.drips = true;
+        desk.eyes.elements = {Desk::field("Title")};
+        ASKED(desk, "call this page Garden");
+        QElapsedTimer since;
+        since.start();
+        desk.ai.act(R"([{"do":"type","element":1,"text":"Gardn"}])");
+        QTRY_COMPARE_WITH_TIMEOUT(desk.ai.answers.size(), 1, 4000);
+        QVERIFY2(since.elapsed() < 2400, qPrintable(QString::number(since.elapsed())));
+        QVERIFY(desk.ai.answers[0].ok && desk.ai.answers[0].pictures == 1 && !desk.ai.answers[0].text.contains("Somebody else"));
+        QVERIFY(desk.logged().contains("doesn't wait any longer for the small model"));
+        // It is still told when it says that it is done after that.
+        QTRY_VERIFY_WITH_TIMEOUT(desk.logged().contains("part 1 of 1 went wrong"), 4000);
+        QCOMPARE(desk.ai.answers.size(), 1);
+        emit desk.ai.turnFinished("[done] It is called Garden now.");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY(desk.ai.sent[1].contains("It isn't done.") && desk.assistant.busy());
+    }
+
+    // Nobody waits for what the small one sees when the AI sees more than that.
+    void aBetterAiIsntHeldUpByThat() {
+        PlanDesk desk;
+        desk.weighs({{"kind", "something_else"}});
+        desk.small.sees(0.01);
+        desk.small.judges({"wrong"});
+        desk.settings.setGlances(true);
+        desk.debugLog.set(true);
+        desk.eyes.elements = {Desk::field("Title")};
+        ASKED(desk, "call this page Garden");
+        desk.ai.act(R"([{"do":"type","element":1,"text":"Gardn"}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY(!desk.ai.answers[0].text.contains("Somebody else"));
+        QTRY_VERIFY(desk.logged().contains("part 1 of 1 went wrong"));
+        emit desk.ai.textDelta("[done] It is called ");
+        emit desk.ai.turnFinished("[done] It is called Garden now.");
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.assistant.answer(), QString("It is called Garden now."));
+        // Afterwards it looks once more, also at something as small as this.
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY2(desk.ai.sent[1].startsWith(Tools::lookOver(true)) && desk.ai.sent[1].contains("says: this went wrong") && desk.ai.sent[1].contains("“call this page Garden”"), qPrintable(desk.ai.sent[1]));
+        QVERIFY(!desk.assistant.busy());
     }
 
     void theAiHasTheLastWord_data() {

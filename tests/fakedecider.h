@@ -37,7 +37,9 @@ public:
                             send(socket, 400, "{\"error\":{\"message\":\"must have between 2 and 255 options\"}}");
                             return;
                         }
-                    if (after >= 0)
+                    if (drips)
+                        drip(socket);
+                    else if (after >= 0)
                         QTimer::singleShot(after, socket, [this, socket] { reply(socket); });
                 });
                 connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
@@ -68,8 +70,16 @@ public:
             answers[question] = QJsonObject{{"type", "noul"}, {"noul", chance}};
     }
 
+    // And of each part of what was asked: "right", "wrong", "missing" or "unseen".
+    void judges(const QStringList &parts, double chance = 0.97) {
+        for (qsizetype i = 0; i < parts.size(); ++i)
+            answers["part" + QString::number(i + 1)] = QJsonObject{{"type", "choice"}, {"choice", parts[i]}, {"probabilities", QJsonObject{{parts[i], chance}}}};
+    }
+
     QJsonObject answers;
     int status = 200, after = 10; // Milliseconds; below zero it never answers.
+    // A slow line: it answers over all of that time, little by little.
+    bool drips = false;
     QByteArray trouble = "{}";
     QByteArrayList heads;
     QList<QJsonObject> bodies;
@@ -78,6 +88,13 @@ public:
 private:
     void reply(QTcpSocket *socket) const {
         send(socket, status, status == 200 ? QJsonDocument(QJsonObject{{"answers", answers}}).toJson(QJsonDocument::Compact) : trouble);
+    }
+    void drip(QTcpSocket *socket) const {
+        const int pieces = after / 200;
+        const QByteArray body = QJsonDocument(QJsonObject{{"answers", answers}}).toJson(QJsonDocument::Compact);
+        socket->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(pieces + body.size()) + "\r\n\r\n");
+        for (int i = 1; i <= pieces; ++i)
+            QTimer::singleShot(i * 200, socket, [socket, last = i == pieces, body] { socket->write(last ? ' ' + body : " "); });
     }
     static void send(QTcpSocket *socket, int status, const QByteArray &body) {
         socket->write("HTTP/1.1 " + QByteArray::number(status) + " Whatever\r\nContent-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);

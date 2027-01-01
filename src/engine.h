@@ -93,6 +93,13 @@ public:
     virtual void steer(const Message &message) = 0;
     // Ends the turn; nothing more is emitted for it, not even failed().
     virtual void interrupt() = 0;
+    // The same when all was done already and only its last words are left, which nobody waits
+    // for. Where the conversation is kept here it then says so, rather than that it was stopped
+    // halfway: a small model would do it over.
+    virtual void leaveAtDone(const QString &words) {
+        Q_UNUSED(words)
+        interrupt();
+    }
     // Forgets the conversation, and keeps what warmUp() did.
     virtual void reset() = 0;
     virtual bool busy() const = 0;

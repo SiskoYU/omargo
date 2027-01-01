@@ -1555,6 +1555,16 @@ private slots:
         QCOMPARE(Instant::wantsToKnow(said), question);
     }
 
+    void knowsWhenTheyAskWhetherItIsRight() {
+        for (const char *said : {"Is that correct?", "Is that right?", "Did it work?", "Did that work out okay?", "Okay, is it done now?", "Are you sure?", "Right?", "Good, right?", "That's all correct, yeah?",
+                                 "Klopt dat?", "En klopt dat zo?", "Is het gelukt?", "Is dat goed gegaan?", "Weet je dat zeker?", "Ist das richtig?", "C'est juste ?", "¿Está bien?"})
+            QVERIFY2(Instant::asksWhetherRight(QString::fromUtf8(said)), said);
+        for (const char *said : {"", "That is correct.", "Good, thanks.", "What is a good name for a cat?", "Good, what is next?", "Okay, how warm is it?", "Which one is the right one?", "Wat is een goede naam?",
+                                 "Can you put it right?", "Could you make the right column blue?", "How many are there?",
+                                 "Is it a good idea to go to the garden now, or should I wait until the rain is over?"})
+            QVERIFY2(!Instant::asksWhetherRight(QString::fromUtf8(said)), said);
+    }
+
     void isInstant() {
         fillDesktop();
         Apps apps({m_mine, m_shared});

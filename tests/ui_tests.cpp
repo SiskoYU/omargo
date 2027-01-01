@@ -1318,7 +1318,8 @@ private slots:
         QTRY_VERIFY(item(right->contentItem(), "ring"));
         QCOMPARE(item(right->contentItem(), "ring")->position(), QPointF(30 - 11.5, 40 - 11.5));
         ui.set("marks", QVariantList());
-        QVERIFY(!right->isVisible());
+        // A moment later, in which something else could have taken its place.
+        QTRY_VERIFY(!right->isVisible());
     }
 
     void theArrowIsThePointer() {

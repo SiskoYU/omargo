@@ -446,7 +446,7 @@ private slots:
     // Only once the user turned that on as well, and only one of them can.
     void looksAtTheScreen() {
         Place place;
-        const Decider::Look at{"open the\nmail \"now\"", "good morning", {"Click “Mail”", "Press Enter"}, "\xff\xd8 a picture", "image/jpeg"};
+        const Decider::Look at{"open the\nmail \"now\"", "good morning", {"Click “Mail”", "Press Enter"}, "\xff\xd8 a picture", "image/jpeg", {}};
         const auto seen = [&] {
             std::optional<Decider::Seen> found;
             place.decider.look(at, 400, [&found](const Decider::Seen &seen) { found = seen; });
@@ -493,13 +493,79 @@ private slots:
         place.settings.setGlances(false);
         QVERIFY(!place.decider.looks());
     }
+    void tellsWhichPartIsntRight() {
+        Place place;
+        place.settings.setGlances(true);
+        Decider::Look at{"put the days in column A and then a temperature for each in column B", "", {"Type text (57 letters)"}, "a picture", "image/jpeg", {}};
+        at.parts = Decider::partsOf(at.said);
+        const auto seen = [&] {
+            std::optional<Decider::Seen> found;
+            place.decider.look(at, 400, [&found](const Decider::Seen &seen) { found = seen; });
+            [&] { QTRY_VERIFY(found); }();
+            return *found;
+        };
+        place.server.sees(0.01);
+        place.server.judges({"right", "wrong"});
+        Decider::Seen found = seen();
+        QCOMPARE(found.missing, QStringList());
+        QCOMPARE(found.wrong, QStringList("a temperature for each in column B"));
+        // The log says which one, and not what it is about.
+        QVERIFY2(found.why.contains(", part 2 of 2 went wrong (97%)") && !found.why.contains("temperature"), qPrintable(found.why));
+        const QJsonObject part = place.server.bodies.last()["questions"].toObject()["part2"].toObject();
+        QCOMPARE(part["type"].toString(), QString("choice"));
+        QVERIFY(part["instructions"].toString().contains("[\"a temperature for each in column B\"]"));
+        QCOMPARE(part["criteria"].toObject().keys(), QStringList({"missing", "right", "unseen", "wrong"}));
+
+        place.server.judges({"missing", "unseen"});
+        found = seen();
+        QVERIFY(found.wrong.isEmpty() && found.missing == QStringList("put the days in column A"));
+        QVERIFY(found.why.contains(", part 1 of 2 isn't there (97%)"));
+        // Not sure enough of it, or it takes all of it to be rather well.
+        place.server.judges({"wrong", "missing"}, 0.7);
+        found = seen();
+        QVERIFY(found.wrong.isEmpty() && found.missing.isEmpty());
+        place.server.sees(0.5);
+        place.server.judges({"wrong", "missing"});
+        found = seen();
+        QVERIFY(found.wrong.isEmpty() && found.missing.isEmpty());
+        // Anything else it says is no doubt.
+        place.server.sees(0.01);
+        place.server.answers["part1"] = QJsonObject{{"probabilities", QJsonObject{{"wrong", 40}, {"missing", "yes"}}}};
+        place.server.answers["part2"] = "wrong";
+        found = seen();
+        QVERIFY(found.wrong.isEmpty() && found.missing.isEmpty());
+        place.server.status = 500;
+        found = seen();
+        QVERIFY(found.wrong.isEmpty() && found.missing.isEmpty());
+    }
+
+    void takesARequestApart_data() {
+        QTest::addColumn<QString>("said");
+        QTest::addColumn<QStringList>("parts");
+        QTest::newRow("one") << "open the mail from Robin" << QStringList("open the mail from Robin");
+        QTest::newRow("sentences") << "Can you put the days in column A? And then put a temperature in column B, please." << QStringList({"Can you put the days in column A?", "put a temperature in column B, please"});
+        QTest::newRow("in one sentence") << "write five flowers in row three, and the color of each next to it, and then count them" << QStringList({"write five flowers in row three", "the color of each next to it, count them"});
+        QTest::newRow("Dutch") << "Zet de dagen in kolom A en dan in kolom B de temperatuur. Daarna een titel erboven." << QStringList({"Zet de dagen in kolom A", "in kolom B de temperatuur", "een titel erboven"});
+        QTest::newRow("a list is one thing") << "mail Robin, Alex and Kim about the party" << QStringList("mail Robin, Alex and Kim about the party");
+        QTest::newRow("too short to be one") << "Okay. Make it blue. Thanks!" << QStringList("Okay, Make it blue, Thanks!");
+        QTest::newRow("a number") << "set the price to 3.50 and the weight to 1,5 kilo" << QStringList("set the price to 3.50 and the weight to 1,5 kilo");
+        QTest::newRow("nothing else") << "Undo." << QStringList("Undo");
+        QTest::newRow("nothing") << " ... " << QStringList();
+        QTest::newRow("lines") << "make a red circle\nmake a blue square" << QStringList({"make a red circle", "make a blue square"});
+    }
+    void takesARequestApart() {
+        QFETCH(QString, said);
+        QFETCH(QStringList, parts);
+        QCOMPARE(Decider::partsOf(said), parts);
+        QVERIFY(Decider::partsOf(QString("write a word here. ").repeated(20)).size() == 6);
+    }
     void looksNoFurtherWhenThatFails() {
         Place place;
         place.settings.setGlances(true);
         place.server.sees(1);
         place.server.after = -1;
         QString why;
-        const Decider::Look at{"open the mail", {}, {"Click “Mail”"}, "a picture", "image/jpeg"};
+        const Decider::Look at{"open the mail", {}, {"Click “Mail”"}, "a picture", "image/jpeg", {}};
         const auto look = [&](int within) { place.decider.look(at, within, [&why](const Decider::Seen &seen) { why = seen.done ? "done" : seen.why; }); };
         look(60);
         QTRY_VERIFY2(why.startsWith("no answer after"), qPrintable(why));

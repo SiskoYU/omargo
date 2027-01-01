@@ -88,7 +88,7 @@ With cloud and subscription AIs, natural phrasing works too (*"use a faster mode
 Two switches in **Settings → AI**, both off until you turn them on:
 
 - **Quick help with simple requests** covers the many other ways to ask for an app, window or workspace, such as *"I need something to draw with"*. A small model decides in about 0.15 s whether it is one simple thing. If it isn't sure, your AI handles it as before. Choose Gemini Decision (Google) or Jev (TypeSafe), with your own key.
-- **Quick look at the screen** (Gemini only) checks in about 0.3 s whether a task is done or a page has loaded, so you get your PC back sooner. This sends pictures of your screen to Google. Your AI keeps the last word.
+- **Quick look at the screen** (Gemini only) checks in about 0.3 s whether a task is done or a page has loaded, so you get your PC back sooner. It also notices when part of the task plainly went wrong, which helps most with a small model on your PC. This sends pictures of your screen to Google. Your AI keeps the last word.
 
 See [what they send and how well they work](docs/providers.md#quick-help-with-simple-requests).
 

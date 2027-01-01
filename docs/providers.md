@@ -116,6 +116,7 @@ A second switch, for Gemini only, also off until you turn it on. It checks wheth
 
 - **What it gets:** A picture of your screen (or the active window only, as set in **Settings → Privacy**) with private apps blacked out, what you asked, what you asked in the five minutes before, and the steps Omargo took, such as *Click "Mail"*. Typed text isn't in those steps, but the picture shows whatever is on your screen. While waiting it gets at most a few new pictures per second, only when something changed. Nothing is sent while the screen is locked. [Google says](https://aistudio.google.com/docs/models/gemini-decision-2#pricing) it uses what it gets with a key without billing to improve its products, and not with a paid one.
 - **After a task:** It looks at the same moment as your AI. With at least 90% certainty, and nothing to tell you, you get your PC back while your AI finishes its answer. When your AI wants to do more, Omargo goes on, or asks first if you are busy.
+- **When a part isn't right:** It looks at each part of what you asked, such as *put a temperature for each in column B*. A cloud AI isn't held up by that, but looks its work over once more when a part seems wrong. An AI on your PC gets the picture together with what seems wrong, up to half a second later than before. If it still says that it is done, Omargo has it go on once. If that doesn't help either, or it makes the same mistake three times, you hear which part doesn't look right. And when you ask an AI on your PC *is that correct?*, Omargo asks Gemini as well, and says so when the two don't agree.
 - **While waiting:** With at least 95% certainty the wait at the end of a series of steps stops.
 
 Measured on 31 December 2026 through Omargo's own code with pictures of made-up screens, twice, with the same outcome:
@@ -126,6 +127,15 @@ Measured on 31 December 2026 through Omargo's own code with pictures of made-up 
 | Left it to the AI, or waited on | 10 | 3 |
 | Said so when it wasn't | 0 / 71 | 0 / 22 |
 | Answer time (median / 90%) | 0.3 / 0.5 s | 0.3 / 0.5 s |
+
+And on 1 January 2027, with the same pictures and 28 requests about made-up spreadsheets. In 7 of those all was right:
+
+| | Spreadsheets | Other screens |
+|---|---:|---:|
+| Saw that a part wasn't right | 20 / 21 | 46 / 71 |
+| Said so when all was right | 0 / 7 | 1 / 38 |
+
+It doesn't add up numbers: a wrong total is what it missed.
 
 The certainty limits were chosen with these same drawn screens, so expect somewhat less on real ones.
 

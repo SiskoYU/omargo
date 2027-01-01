@@ -22,8 +22,8 @@ class Settings;
 // that are open. No titles, no pictures. It is off until the user picks one.
 //
 // Gemini Decision can also look at a picture of the screen, and say whether what was asked
-// is done, or whether what is waited for has come up. That is off as well until the user
-// turns it on, for then what is on the screen goes to Google too.
+// is done, which part of it isn't, or whether what is waited for has come up. That is off as
+// well until the user turns it on, for then what is on the screen goes to Google too.
 class Decider : public QObject {
     Q_OBJECT
     // Whether the one in use has its key.
@@ -58,12 +58,16 @@ public:
         QStringList did; // What was done for it, from first to last, without what was typed.
         QByteArray picture;
         QString mimeType;
+        QStringList parts; // Of what was said, for when it has to say which of them isn't right.
     };
     struct Seen {
         // Neither when it isn't sure enough, or didn't answer.
         bool done = false; // All of what they asked for, and there is nothing to tell them.
         bool there = false; // What the last step sets off has come up.
         QString why; // For the debug log.
+        // The parts that plainly went wrong, and those that plainly aren't there. A part that
+        // the picture can't tell anything about is in neither.
+        QStringList wrong, missing;
     };
 
     Decider(Settings *settings, Secrets *secrets, QObject *parent = nullptr);
@@ -102,7 +106,9 @@ public:
     static QJsonObject questions(Apps &apps, const QList<Window> &windows);
     // What comes of what it picked.
     static Answer read(const QJsonObject &answers, Apps &apps, const QList<Window> &windows);
-    static Seen saw(const QJsonObject &answers);
+    static Seen saw(const QJsonObject &answers, const QStringList &parts = {});
+    // "Put the days in column A, and then a temperature for each in column B" has two parts.
+    static QStringList partsOf(const QString &said);
 
 signals:
     void changed();

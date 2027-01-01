@@ -24,6 +24,10 @@ const double likely = 0.7;
 // said more than 0.87, and where it wasn't there yet never more than 0.92: that was both
 // times a video that was still loading.
 const double sureDone = 0.9, sureThere = 0.95;
+// Of 92 made-up screens with something wrong it then sees two thirds, and nearly all of what
+// goes wrong in a spreadsheet. Of 45 where all was right it is wrong about one.
+const double surelyNotDone = 0.3, sureOfPart = 0.8;
+const qsizetype mostParts = 6;
 
 const QString none = QStringLiteral("none");
 
@@ -327,22 +331,28 @@ void Decider::look(const Look &at, int within, const std::function<void(const Se
         };
         const QString text = "An assistant works on the PC of a user.\n" + (at.before.isEmpty() ? QString() : "Before this the user said: " + quoted(at.before) + '\n') + "The user said: " + quoted(at.said)
             + "\nWhat it did for that, from first to last: " + at.did.join(", ") + ".\nThe screen now:";
-        const QJsonObject questions{
+        QJsonObject questions{
             {"done", question("Does the picture show that all of what the user asked for is done, and done right?", "Everything they asked for is there, complete and correct, with nothing wrong, missing, extra or still loading",
                               "Something is missing, wrong, extra, in the wrong place, still loading, waiting for a click, failed, or can't be seen in the picture")},
             {"there", question("Has what the last step sets off come up in the picture, and finished loading?", "What that step leads to is on the screen and complete: a page, a window, a menu, a question, a sign-in, a message that it worked or an error",
                                "The screen still looks as it did before that step, or it is still busy: a spinner, gray placeholders, an empty page or window, a progress message")},
             {"tells", question("Does the user want to be told something in words: an answer, a summary, advice, or whether something is so?", "They have to hear or read something from the assistant itself",
                                "They want something done or shown on the screen, and seeing it there is enough")}};
+        for (qsizetype i = 0; i < at.parts.size(); ++i)
+            questions["part" + QString::number(i + 1)] = choice("How is it with this part of what the user asked for: " + quoted(at.parts[i]) + '?',
+                {{"right", "The picture shows it: complete, correct and in the right place"},
+                 {"wrong", "The picture shows that it went wrong: it is in the wrong place, column, row or field, incomplete, double, or not what they asked for"},
+                 {"missing", "The picture shows the place where it should be, and it isn't there"},
+                 {"unseen", "The picture can't tell: it would be in another window or on another page, it is gone by now, or this part asks for nothing that can be seen"}});
         const QJsonArray input{QJsonObject{{"type", "text"}, {"text", text}},
                                QJsonObject{{"type", "image"}, {"data", QString::fromLatin1(at.picture.toBase64())}, {"mime_type", at.mimeType}, {"resolution", "medium"}}};
         const auto since = std::make_shared<QElapsedTimer>();
         since->start();
-        m_requests.postJson(m_places.gemini, {{"model", "gemini-decision-2"}, {"input", input}, {"questions", questions}}, {{"x-goog-api-key", key.toUtf8()}}, within, [this, since, done](const JsonAnswer &reply) {
+        m_requests.postJson(m_places.gemini, {{"model", "gemini-decision-2"}, {"input", input}, {"questions", questions}}, {{"x-goog-api-key", key.toUtf8()}}, within, [this, since, done, parts = at.parts](const JsonAnswer &reply) {
             if (reply.ok()) {
                 m_blindFor = 0;
                 setTrouble({});
-                Seen seen = saw(reply.body.value("answers").toObject());
+                Seen seen = saw(reply.body.value("answers").toObject(), parts);
                 seen.why += QStringLiteral(", after %1 ms").arg(since->elapsed());
                 done(seen);
                 return;
@@ -351,7 +361,7 @@ void Decider::look(const Look &at, int within, const std::function<void(const Se
             m_blind.start();
             m_blindFor = reply.status == 0 ? 5000 : 60000;
             noteTrouble(reply);
-            done({false, false, reply.status == 0 ? QStringLiteral("no answer after %1 ms").arg(since->elapsed()) : QStringLiteral("error %1").arg(reply.status)});
+            done({false, false, reply.status == 0 ? QStringLiteral("no answer after %1 ms").arg(since->elapsed()) : QStringLiteral("error %1").arg(reply.status), {}, {}});
         });
     });
 }
@@ -391,15 +401,47 @@ void Decider::pick(const QString &said, const QString &name, const QStringList &
     });
 }
 
-Decider::Seen Decider::saw(const QJsonObject &answers) {
+Decider::Seen Decider::saw(const QJsonObject &answers, const QStringList &parts) {
     // Without an answer to one of them it is as unsure as can be.
     const auto chance = [&](const char *question, double otherwise) {
         const double said = answers.value(question).toObject().value("noul").toDouble(-1);
         return said >= 0 && said <= 1 ? said : otherwise;
     };
     const double done = chance("done", 0), there = chance("there", 0), tells = chance("tells", 1);
-    return {done >= sureDone && tells < 0.5, there >= sureThere,
-            QStringLiteral("done %1%, there %2%%3").arg(qRound(done * 100)).arg(qRound(there * 100)).arg(tells < 0.5 ? QString() : QStringLiteral(", and they want to be told something"))};
+    Seen seen{done >= sureDone && tells < 0.5, there >= sureThere,
+              QStringLiteral("done %1%, there %2%%3").arg(qRound(done * 100)).arg(qRound(there * 100)).arg(tells < 0.5 ? QString() : QStringLiteral(", and they want to be told something")), {}, {}};
+    for (qsizetype i = 0; i < parts.size() && done <= surelyNotDone; ++i) {
+        const QJsonObject chances = answers.value("part" + QString::number(i + 1)).toObject().value("probabilities").toObject();
+        const double wrong = chances.value("wrong").toDouble(), missing = chances.value("missing").toDouble();
+        if (!(wrong + missing >= sureOfPart && wrong + missing <= 1.01))
+            continue;
+        (wrong >= missing ? seen.wrong : seen.missing) << parts[i];
+        seen.why += QStringLiteral(", part %1 of %2 %3 (%4%)").arg(i + 1).arg(parts.size()).arg(wrong >= missing ? "went wrong" : "isn't there").arg(qMin(100, qRound((wrong + missing) * 100)));
+    }
+    return seen;
+}
+
+QStringList Decider::partsOf(const QString &said) {
+    static const QRegularExpression between("(?<=[.!?;])\\s+(?:(?:and|en)\\s+)?(?:(?:then|dan|daarna)\\s+)?|\\s*\\n\\s*|,?\\s+(?:and then|then|en dan|en daarna|daarna)\\s+|,\\s+(?:and|en)\\s+",
+                                            QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression edge("^[\\s,.;]+|[\\s,.;]+$");
+    QStringList parts;
+    QString before; // Too short to be one, such as "Okay".
+    for (QString part : said.split(between)) {
+        part.remove(edge);
+        if (part.isEmpty())
+            continue;
+        const bool isShort = part.count(' ') < 2;
+        if (isShort && parts.isEmpty())
+            before += part + ", ";
+        else if (isShort || parts.size() == mostParts)
+            parts.last() += ", " + part;
+        else
+            parts << std::exchange(before, {}) + part;
+    }
+    if (parts.isEmpty() && !before.isEmpty())
+        parts << before.chopped(2);
+    return parts;
 }
 
 void Decider::answer(const Answer &answer) {

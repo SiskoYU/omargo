@@ -136,6 +136,8 @@ public:
     static Closing closing(const QString &said);
     // There is a question in it that takes an answer, and not only "can you open it?"
     static bool wantsToKnow(const QString &said);
+    // A short one about what was just done: "is that correct?", "did it work?"
+    static bool asksWhetherRight(const QString &said);
 
 private:
     // What match() is made of: what has to fit to the letter, and what only is about

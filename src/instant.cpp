@@ -1435,6 +1435,18 @@ bool Instant::wantsToKnow(const QString &said) {
     return false;
 }
 
+bool Instant::asksWhetherRight(const QString &said) {
+    static const QRegularExpression right("\\b(?:correct(?:ly|ed)?|right|okay|ok|good|done|finished|complete|work(?:ed)?|succeed(?:ed)?|sure|fixed|klopt|kloppen|goed|juist|klaar|gelukt|zeker|gefixt"
+                                          "|richtig|korrekt|fertig|geklappt|sicher|juste|fini|marché|sûr|correcto|correcta|bien|listo|seguro)\\b",
+                                          QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    // "Good, what is next?" and "what is a good name?" are about something else.
+    static const QRegularExpression before("^(?:(?:omargo|okay|ok|oké|good|great|right|nice|thanks|so|and|but|now|well|yes|yeah|goed|mooi|top|dus|en|maar|nou|ja|und|aber|et|mais|y)[,.!\\s]+)+", QRegularExpression::CaseInsensitiveOption),
+        open("^(?:what|which|who|where|when|why|how|wat|welke?|wie|waar|wanneer|waarom|hoe|welche[rs]?|warum|wann|quel(?:le)?s?|comment|pourquoi|quand|qué|cuál|cómo|cuándo)\\b",
+             QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    const QString text = said.simplified(), rest = QString(text).remove(before);
+    return text.count(' ') < 10 && wantsToKnow(text) && !open.match(rest).hasMatch() && right.match(rest).hasMatch();
+}
+
 bool Instant::announcesWords(const QString &said) {
     // Not "what does it type" or "my blood type": only as something to do.
     static const QRegularExpression announces("(?:^|[,.;:!?]\\s*|\\b(?:and|then|to|please|just|now|okay|ok|oké|you|en|dan|even|nu|graag|wil je|und|et)\\s+)"

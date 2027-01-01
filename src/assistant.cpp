@@ -52,7 +52,7 @@ constexpr int mostCalls = 60; // For one request.
 constexpr int mostToMend = 16; // For what nobody asked for.
 // A model that is stuck writes the same again and again: so many calls in a row that
 // can't be read, or that it made before and that changed nothing then either.
-constexpr int mostUnread = 4, mostInVain = 5, mostLooks = 12;
+constexpr int mostUnread = 4, mostInVain = 5, mostWrongly = 2, mostLooks = 12;
 // Nobody says yes to a question that they can't have read or heard yet.
 constexpr int readsIn = 400;
 // So many times in a row was it somebody else who was being talked to, and that
@@ -88,6 +88,8 @@ const QString hadSomethingToSay = QStringLiteral("the user had something to say.
 const QString notForMe = QStringLiteral("[not for me]");
 // What it begins an answer with that tells the user nothing they can't see.
 const QString justDone = QStringLiteral("[done]");
+// Longer than this nothing waits for what the small model sees in a picture.
+const int longestLook = 1500;
 // What it begins an answer with that asks for words to type as they say them.
 const QString wantsText = QStringLiteral("[your words]");
 
@@ -919,6 +921,7 @@ struct Assistant::Private : QObject {
         toldLately.clear();
         askedLast.clear();
         askedBefore.clear();
+        lastWork = {};
         forgetDeeds();
         forgetMade();
         laidAside.clear();
@@ -929,6 +932,7 @@ struct Assistant::Private : QObject {
         toldLately.clear();
         askedLast.clear();
         askedBefore.clear();
+        lastWork = {};
         forgetDeeds();
         for (Errand &errand : errands)
             errand.forTheAi = false;
@@ -1807,7 +1811,7 @@ struct Assistant::Private : QObject {
             q->hide();
         } else {
             if (lookingOver == Closing)
-                leaveItAtThat(QStringLiteral("you had something else to say"));
+                leaveItAtThat(QStringLiteral("you had something else to say"), true);
             problem(message, {});
         }
         keepListening();
@@ -2543,7 +2547,7 @@ struct Assistant::Private : QObject {
         const QString lost = lookingOver == Closing ? std::exchange(deafened, {}) : QString();
         if (isLookingOver()) {
             notLookedOver = lookingOver != Closing || (!busySince && made > 1 && looksOver());
-            leaveItAtThat(QStringLiteral("you asked for something else"));
+            leaveItAtThat(QStringLiteral("you asked for something else"), true);
         }
         lookingOver = NotAtAll;
         askedBefore = sinceDone.isValid() && sinceDone.elapsed() < 300000 ? askedLast : QString();
@@ -2790,6 +2794,11 @@ struct Assistant::Private : QObject {
         deafened.clear();
         written.clear();
         didFor.clear();
+        notRight = {};
+        wentOnce = false;
+        firstAnswer.clear();
+        triedWrongly.clear();
+        seenAlong = {};
         calls = 0;
         gotSomewhere();
         acted = false;
@@ -2981,7 +2990,7 @@ struct Assistant::Private : QObject {
             jot(DebugLog::Omargo, QStringLiteral("asks the AI (%1 letters, a picture%2)").arg(message.text.size()).arg(message.sounds.isEmpty() ? "" : ", and the sound of what was said"));
             sinceAsked.start();
             engine->send(message);
-            if (parts.decider && parts.decider->looks())
+            if (!looksAlong(before) && parts.decider && parts.decider->looks())
                 parts.decider->warmUp();
             // A voice from elsewhere takes seconds to be there. For most of what is
             // asked it isn't needed, but here there will be an answer.
@@ -3387,6 +3396,8 @@ struct Assistant::Private : QObject {
         sinceDone.start();
         if (state == "done" && !unsure && !said.isEmpty())
             askedLast = theirs(said);
+        if ((state == "done" || state == "problem") && !unsure && !didFor.isEmpty())
+            lastWork = {theirs(said), didFor};
         follow();
         set(&Assistant::m_confirmation, QVariantMap(), &Assistant::confirmationChanged);
         set(&Assistant::m_clickThrough, false, &Assistant::clickThroughChanged);
@@ -3607,6 +3618,9 @@ struct Assistant::Private : QObject {
         if (answersAloud() && !saysNothingNew(written))
             parts.speaker->getReady();
         certain();
+        // It may have to take that back.
+        if (isDoubtful() && !wentOnce && !isRoomy())
+            return;
         setAnswer(answer);
     }
     QString written; // By the AI since its last call, with the tags still in it.
@@ -3682,7 +3696,8 @@ struct Assistant::Private : QObject {
         // Codex gives only the last thing it wrote. When the user said more than one,
         // what stands before that is an answer as well.
         const bool all = text.trimmed().isEmpty() || (said.size() > 1 && written.trimmed().endsWith("\n\n" + text.trimmed()));
-        const QString wrote = all ? written : text, whole = withoutWaiting(wrote);
+        const QString wrote = all ? written : text;
+        QString whole = withoutWaiting(wrote);
         const bool waited = whole.trimmed().isEmpty() && !wrote.trimmed().isEmpty();
         QString answer = withoutTags(whole).trimmed();
         // Also when it was thinking aloud first, which looked like an answer.
@@ -3706,6 +3721,14 @@ struct Assistant::Private : QObject {
             sent = false;
             sendRequest(doneTalking(), true);
             return;
+        }
+        if (goesBackToIt(whole, answer))
+            return;
+        // It did nothing more, so what it said first stands when there was something in that for
+        // them. Now it may only say that it is right.
+        if (const QString first = std::exchange(firstAnswer, {}); !first.isEmpty() && calls == callsBefore && (answer.isEmpty() || !saysNothingNew(first))) {
+            whole = written = first;
+            answer = withoutTags(first).trimmed();
         }
         certain();
         isAtThis();
@@ -3747,12 +3770,25 @@ struct Assistant::Private : QObject {
             answer += "\n\n" + lost;
             aloud << lost;
         }
+        // Rather that than hear that all is well.
+        static const QRegularExpression no("^\\W*(?:no|nope|not|nee|niet|nein|nicht|non)\\b", QRegularExpression::CaseInsensitiveOption);
+        const bool sawMore = calls == 0 && isFaulty(seenAlong) && !no.match(answer).hasMatch();
+        if (sawMore)
+            keepDoubts(seenAlong);
+        // "Yes, it is. Shall I do anything else?" is an answer as well.
+        const bool doubtful = isDoubtful() && !isRoomy() && (!question || sawMore);
+        if (doubtful) {
+            const QString what = tr("But by the looks of it this isn't right yet: %1").arg(quotedParts(notRight.wrong + notRight.missing));
+            answer += "\n\n" + what;
+            aloud << what;
+            noteDoubts();
+        }
         setAnswer(answer);
         if (!aloud.isEmpty())
             sayAloud(aloud.join("\n\n"));
         // Whoever talks doesn't get the panel either for what they can see already.
-        reading = !(spoken && (nothingToSay || answersAloud())) || !lost.isEmpty() || leftIt || Speaker::isForReading(answer);
-        const bool leave = acted && q->m_marks.isEmpty();
+        reading = !(spoken && (nothingToSay || answersAloud())) || !lost.isEmpty() || doubtful || leftIt || Speaker::isForReading(answer);
+        const bool leave = acted && q->m_marks.isEmpty() && !doubtful;
         setAnswer(withMeanwhile(q->m_answer));
         // Nothing else on the screen tells of it.
         const bool changed = !changedOwn.isEmpty() || !meanwhile.isEmpty();
@@ -3815,6 +3851,11 @@ struct Assistant::Private : QObject {
     // there is more to do it does that. When the small one isn't sure, nothing is lost.
     QStringList didFor; // What was done for this request, without what was typed.
     QString askedLast, askedBefore; // What they wanted before it, when that was just now.
+    // The last thing that something was done for.
+    struct Work {
+        QString asked;
+        QStringList did;
+    } lastWork;
     QVariantList planBefore; // The plan, the part and what was done of it, for when it goes on after all.
     bool busySince = false; // They went on with something of their own.
     QList<Part> afterwards; // What was said in the room while the AI had its last word.
@@ -3825,7 +3866,7 @@ struct Assistant::Private : QObject {
 
     Decider::Look atIt(const Observation &observation) const {
         const QString own = theirs(said), all = own.isEmpty() ? textOf(said) : own;
-        return {all, askedBefore == all ? QString() : askedBefore, didFor.mid(qMax<qsizetype>(0, didFor.size() - 20)), observation.encoded, observation.mimeType};
+        return {all, askedBefore == all ? QString() : askedBefore, didFor.mid(qMax<qsizetype>(0, didFor.size() - 20)), observation.encoded, observation.mimeType, {}};
     }
     bool glances() const { return parts.decider && parts.decider->looks() && !didFor.isEmpty() && !textOf(said).trimmed().isEmpty(); }
     // Whether this can be all of it. A question gets an answer, and of a plan every part has
@@ -3850,13 +3891,146 @@ struct Assistant::Private : QObject {
             beDone();
             return;
         }
-        parts.decider->look(atIt(seen), 1500, guarded([this, calls = this->calls, heard = said.size()](const Decider::Seen &found) {
+        Decider::Look at = atIt(seen);
+        at.parts = Decider::partsOf(at.said);
+        parts.decider->look(at, longestLook, guarded([this, calls = this->calls, heard = said.size()](const Decider::Seen &found) {
             // What they said since is for the AI, which is at it already.
-            const bool still = calls == this->calls && heard == said.size() && mayBeDone();
+            const bool same = calls == this->calls && heard == said.size(), still = same && mayBeDone();
             jot(DebugLog::Omargo, QStringLiteral("the small model looked whether it is done: ") + found.why + (still ? QString() : QStringLiteral(". But there is more to it by now")));
+            if (same)
+                keepDoubts(found);
             if (found.done && still)
                 beDone();
         }));
+    }
+
+    // It also sees what plainly isn't right, and which part of it. An AI on this PC is the one
+    // that needs to hear that: it sees little in a picture, and says all too easily that it is
+    // done. So that one gets the picture together with what the small one saw in it, which is
+    // there in half a second where the AI takes ten or more. When it still says that it is done,
+    // it has to go on once more, and after that the user hears what isn't right by the looks of
+    // it. A better AI sees more than the small one. It isn't held up, and only looks it over.
+    Decider::Seen notRight; // About the newest picture,
+    qsizetype doubtedAt = 0; // and all they had said by then. What they add may be about this.
+    bool wentOnce = false; // It was sent back for this request,
+    QString firstAnswer; // with this as its answer until then, and the tags still in it,
+    int callsBefore = 0; // after so many calls.
+    QHash<QByteArray, int> triedWrongly; // How often it did what was wrong afterwards, see gist().
+    // Only of a whole piece that it typed. To scroll on, to press "Next" or to write "hello"
+    // five times is the same over and over as well, and what isn't there yet may still come.
+    static QByteArray typedPiece(const QList<Action> &steps) {
+        for (const Action &step : steps)
+            if (const QString text = step.text.trimmed(); (step.type == Action::Type_ || step.type == Action::Enter) && (text.contains('\n') || text.size() > 20))
+                return gist(steps);
+        return {};
+    }
+    int wrongBefore(const QByteArray &typed) { return typed.isEmpty() || notRight.wrong.isEmpty() ? 0 : triedWrongly[typed]++; }
+    void keepDoubts(const Decider::Seen &found) {
+        notRight = found;
+        doubtedAt = said.size();
+    }
+    static bool isFaulty(const Decider::Seen &found) { return !found.wrong.isEmpty() || !found.missing.isEmpty(); }
+    bool isDoubtful() const { return doubtedAt == said.size() && isFaulty(notRight); }
+    // When they ask whether it is right, an AI on this PC says yes, also when it was told that it
+    // isn't. So the small one looks as well, at what was done before this. It has seen that long
+    // before the AI begins its answer. Returns whether it does.
+    Decider::Seen seenAlong;
+    bool looksAlong(const QString &before) {
+        if (isRoomy() || !before.isEmpty() || talk.on || unsure || said.size() != 1 || lastWork.asked.trimmed().isEmpty() || !parts.decider || !parts.decider->looks() || sinceDone.elapsed() > 300000
+            || !Instant::asksWhetherRight(theirs(said)))
+            return false;
+        parts.decider->look({lastWork.asked, {}, lastWork.did.mid(qMax<qsizetype>(0, lastWork.did.size() - 20)), seen.encoded, seen.mimeType, Decider::partsOf(lastWork.asked)}, longestLook, guarded([this](const Decider::Seen &found) {
+            jot(DebugLog::Omargo, QStringLiteral("the small model looked whether what was done before this is right: ") + found.why);
+            seenAlong = found;
+        }));
+        return true;
+    }
+    static QString quotedParts(const QStringList &parts) {
+        QStringList all;
+        for (const QString &part : parts)
+            all << QStringLiteral("“%1”").arg(part.simplified().left(200));
+        return all.join(", ");
+    }
+    QString whatIsDoubtful() const {
+        QStringList all;
+        if (!notRight.wrong.isEmpty())
+            all << QStringLiteral("this went wrong, so it is in the wrong place, column, row or field, incomplete or not what they asked for: %1.").arg(quotedParts(notRight.wrong));
+        if (!notRight.missing.isEmpty())
+            all << QStringLiteral("this isn't there yet: %1.").arg(quotedParts(notRight.missing));
+        return all.join(" And ");
+    }
+    // For when they ask about it: the AI would only repeat that all is well.
+    void noteDoubts() {
+        toldLately << QStringLiteral("(Of what they asked before this, somebody else who looked at the screen said that %1 The user was told so. When they ask whether it is right, compare that with the picture first.)").arg(whatIsDoubtful());
+        toldLately = toldLately.mid(qMax<qsizetype>(0, toldLately.size() - 3));
+    }
+    QString howItLands() const {
+        const bool sheet = std::any_of(seen.elements.begin(), seen.elements.end(), [](const Element &one) { return one.isSheet(); });
+        return sheet ? QStringLiteral("In a sheet a new line goes one row down and a tab goes one column to the right, so a table with two columns is typed as \"Name\\tAge\\nAda\\t36\\n\".")
+                     : QStringLiteral("What you type goes on where the last text ended, unless you click somewhere else first.");
+    }
+    // Once the picture is there, and before an AI on this PC gets it. Answers right away when
+    // there is nothing to ask the small one, and without it when that takes too long: a slow
+    // line, or a keyring that waits for its password.
+    void answerWithDoubts(const QString &id, const QStringList &lines, bool ok, bool maybeDone, const QByteArray &typed = {}) {
+        notRight = {};
+        if (!mayBeAll()) {
+            answer(id, lines.join('\n'), ok, true);
+            return;
+        }
+        Decider::Look at = atIt(seen);
+        at.parts = Decider::partsOf(at.said);
+        const auto given = std::make_shared<bool>(false);
+        parts.decider->look(at, longestLook, guarded([this, id, lines, ok, maybeDone, typed, given, calls = this->calls, heard = said.size()](const Decider::Seen &found) {
+            jot(DebugLog::Omargo, QStringLiteral("the small model looked whether it is done: ") + found.why);
+            const bool same = calls == this->calls && heard == said.size();
+            if (same)
+                keepDoubts(found);
+            if (!std::exchange(*given, true)) {
+                QStringList all = lines;
+                if (isDoubtful()) {
+                    all << QStringLiteral("Somebody else looked at this picture as well, and says: %1 When you aren't at that yet, go on. Otherwise look whether it is so, and put it right before you answer. ").arg(whatIsDoubtful()) + howItLands();
+                    // The screen did change, so it is no circle by the looks of it.
+                    const int before = wrongBefore(typed);
+                    if (before >= mostWrongly) {
+                        stuck();
+                        return;
+                    }
+                    if (before > 0)
+                        all << QStringLiteral("You did exactly this before, and it wasn't right then either. Do it in another way.");
+                }
+                answer(id, all.join('\n'), ok, true);
+            }
+            if (found.done && same && maybeDone && mayBeDone())
+                beDone();
+        }));
+        QTimer::singleShot(longestLook, this, guarded([this, id, lines, ok, given] {
+            if (std::exchange(*given, true))
+                return;
+            jot(DebugLog::Omargo, QStringLiteral("doesn't wait any longer for the small model"));
+            answer(id, lines.join('\n'), ok, true);
+        }));
+    }
+    // It says that it is done. Returns whether it is at it again.
+    bool goesBackToIt(const QString &whole, const QString &answer) {
+        if (!isDoubtful() || wentOnce || isRoomy() || base != "thinking" || !mayBeAll() || q->m_draft || asks(answer) || parts.hyprland->locked())
+            return false;
+        wentOnce = true;
+        firstAnswer = whole;
+        callsBefore = calls;
+        jot(DebugLog::Omargo, QStringLiteral("has the AI go on, because it says that it is done while the small model saw that it isn't"));
+        written.clear();
+        setAnswer({});
+        progress();
+        Engine::Message message;
+        message.text = QStringLiteral("(This is Omargo, not the user, who hasn't had your answer yet. It isn't done. Somebody else looked at the picture, and says: %1 Do that part now, with `act`: click where it "
+                                      "has to be first, and take away what ended up in the wrong place. Only when you plainly see in the picture that it is right after all, answer without calling a tool. "
+                                      "What they have to hear of your answer belongs in the next one too. ").arg(whatIsDoubtful()) + howItLands() + ')'
+            + "\n\n" + words();
+        message.pictures = {picture()};
+        sinceAsked.start();
+        engine->send(message);
+        return true;
     }
     void beDone() {
         jot(DebugLog::Omargo, QStringLiteral("sees that it is done, and doesn't wait for the AI to say so"));
@@ -4065,7 +4239,8 @@ struct Assistant::Private : QObject {
     bool isStillThere() const { return !parts.hyprland->locked() && inFront().isSame(madeIn) && !q->m_draft && voicePhase.isEmpty(); }
 
     void lookItOver() {
-        if (made < 2 || leftIt || !engine || !looksOver() || !isStillThere())
+        // Of something small only when there is reason to.
+        if ((made < 2 && !isDoubtful()) || leftIt || !engine || !looksOver() || !isStillThere())
             return;
         lookingOver = Watching;
         closerLooks = 0;
@@ -4084,7 +4259,10 @@ struct Assistant::Private : QObject {
                 sinceLookedOver.start();
                 lookingOver = Asking;
                 Engine::Message message;
-                message.text = Tools::lookOver(!madeCloser().isEmpty()) + "\n\n" + words();
+                message.text = Tools::lookOver(!madeCloser().isEmpty());
+                if (isDoubtful())
+                    message.text += QStringLiteral("\n(Somebody else looked at the picture after your last step, and says: %1 See whether that is so.)").arg(whatIsDoubtful());
+                message.text += "\n\n" + words();
                 message.pictures = {picture()};
                 jot(DebugLog::Omargo, QStringLiteral("has the AI look over what it made, now that you have the answer"));
                 sinceAsked.start();
@@ -4098,7 +4276,7 @@ struct Assistant::Private : QObject {
             lookItOver();
     }
     // Whatever the user does goes first, and what they have stays as it is.
-    void leaveItAtThat(const QString &why) {
+    void leaveItAtThat(const QString &why, bool goesOn = false) {
         const LookingOver was = std::exchange(lookingOver, NotAtAll);
         if (was == NotAtAll)
             return;
@@ -4107,10 +4285,12 @@ struct Assistant::Private : QObject {
         if (was == Closing) {
             afterwards.clear();
             parts.history->add("answer", tr("Done."));
-            toldLately << QStringLiteral("(What they asked before this looked done, so Omargo told them that and didn't wait for your answer. If something of it is missing, say so.)");
+            toldLately << QStringLiteral("(What they asked before this looked done, so Omargo told them that and didn't wait for your answer. Don't do any of it over. If something of it is missing in the picture, say so.)");
             toldLately = toldLately.mid(qMax<qsizetype>(0, toldLately.size() - 3));
         }
-        if (engine && was != Watching)
+        if (engine && was == Closing && goesOn)
+            engine->leaveAtDone(justDone + " Done.");
+        else if (engine && was != Watching)
             engine->interrupt();
         if (was == Mending)
             backToTheAnswer({});
@@ -4221,6 +4401,12 @@ struct Assistant::Private : QObject {
             sayWhatWasLost();
             afterwards = rest;
             takeTheRest();
+            return;
+        }
+        // It had an answer already, and was only sent to look at it once more.
+        if (!firstAnswer.isEmpty() && calls == callsBefore) {
+            jot(DebugLog::Ai, QStringLiteral("failed when it was sent back, so its first answer stands"));
+            turnFinished(QString(firstAnswer));
             return;
         }
         jot(DebugLog::Ai, QStringLiteral("failed (%1)").arg(kind == Engine::Problem::Unreachable ? QStringLiteral("out of reach") : kind == Engine::Problem::Refused ? QStringLiteral("refused") : QStringLiteral("problem %1").arg(int(kind))));
@@ -4910,14 +5096,21 @@ struct Assistant::Private : QObject {
     void lookAgain(const QString &id, const QJsonObject &arguments) {
         bool onlyInFront = false;
         const Eyes::Request request = closerLook(arguments, &onlyInFront);
-        look(request, [this, id, onlyInFront](const Observation &observation, const QString &error) {
+        look(request, [this, id, onlyInFront, isWhole = request.area.isEmpty()](const Observation &observation, const QString &error) {
             // There is something to look at then.
             if (observation.isValid() && observation.changed)
                 repeated = 0;
             if (observation.isValid())
                 saw(observation);
-            answer(id, !observation.isValid() ? error : onlyInFront ? QStringLiteral("The user shows only the window in front.") : QString(),
-                   observation.isValid(), observation.isValid());
+            const QString outcome = !observation.isValid() ? error : onlyInFront ? QStringLiteral("The user shows only the window in front.") : QString();
+            // A page may have come up by now. Of a part of the screen only the AI can tell.
+            if (observation.isValid() && isWhole && !isRoomy()) {
+                answerWithDoubts(id, outcome.isEmpty() ? QStringList() : QStringList(outcome), true, false);
+                return;
+            }
+            if (observation.isValid())
+                notRight = {};
+            answer(id, outcome, observation.isValid(), observation.isValid());
         });
     }
 
@@ -4957,6 +5150,12 @@ struct Assistant::Private : QObject {
         look(looking(), [this, id, told](const Observation &observation, const QString &error) {
             if (observation.isValid())
                 saw(observation);
+            // They may have put it right themselves.
+            if (observation.isValid() && !isRoomy()) {
+                answerWithDoubts(id, told, false, false);
+                return;
+            }
+            notRight = {};
             answer(id, told.join('\n') + (observation.isValid() ? QString() : '\n' + error), false, observation.isValid());
         });
     }
@@ -5039,8 +5238,12 @@ struct Assistant::Private : QObject {
     void stuck() {
         engine->interrupt();
         const bool own = parts.providers->current().value("kind") == "local";
-        problem(own ? tr("This model got stuck: it keeps sending the same thing, and nothing comes of it. Say it in other words or in smaller parts, or choose another model.")
-                    : tr("The AI got stuck: it keeps sending the same thing, and nothing comes of it. Say it in other words or in smaller parts."), own ? "settings" : "retry");
+        const QString what = own ? tr("This model got stuck: it keeps sending the same thing, and nothing comes of it. Say it in other words or in smaller parts, or choose another model.")
+                                 : tr("The AI got stuck: it keeps sending the same thing, and nothing comes of it. Say it in other words or in smaller parts.");
+        const bool doubtful = own && isDoubtful();
+        if (doubtful)
+            noteDoubts();
+        problem(doubtful ? what + "\n\n" + tr("By the looks of it this isn't right yet: %1").arg(quotedParts(notRight.wrong + notRight.missing)) : what, own ? "settings" : "retry", what);
     }
     // Whether that was once too often.
     bool isStuck() {
@@ -7144,10 +7347,11 @@ struct Assistant::Private : QObject {
             request.within = finished.in.geometry;
         request.moved = finished.changed;
         const bool waits = std::all_of(finished.steps.begin(), finished.steps.end(), [](const Action &step) { return step.type == Action::Wait; });
-        look(request, [this, id = finished.id, told, all, inside, waits, tried = gist(finished.steps), changed = finished.changed, over = finished.over](const Observation &observation, const QString &error) {
+        look(request, [this, id = finished.id, told, all, inside, waits, tried = gist(finished.steps), typed = typedPiece(finished.steps), changed = finished.changed, over = finished.over](const Observation &observation, const QString &error) {
             QStringList lines = told;
+            bool same = true;
             if (observation.isValid()) {
-                const bool same = !changed && !observation.changed && isAsBefore(seen, observation);
+                same = !changed && !observation.changed && isAsBefore(seen, observation);
                 saw(observation);
                 insisted = all ? QPoint(-1, -1) : insisted;
                 if (same)
@@ -7167,9 +7371,24 @@ struct Assistant::Private : QObject {
             } else {
                 lines << "There is no new picture: " + error;
             }
+            const bool known = over == said.size() && !observation.changed;
+            // Where nothing changed, what wasn't right still isn't.
+            if (same && observation.isValid() && !waits && !isRoomy() && isDoubtful()) {
+                if (wrongBefore(typed) >= mostWrongly) {
+                    stuck();
+                    return;
+                }
+                lines << QStringLiteral("What wasn't right still isn't: %1 ").arg(whatIsDoubtful()) + howItLands();
+            }
+            if (!same && !isRoomy() && !(all && known)) {
+                answerWithDoubts(id, lines, all, all, typed);
+                return;
+            }
+            if (!same)
+                notRight = {};
             answer(id, lines.join('\n'), all, observation.isValid());
-            if (all && observation.isValid() && lines.size() == told.size())
-                seeIfDone(over == said.size() && !observation.changed);
+            if (all && !same)
+                seeIfDone(known);
         });
     }
 
@@ -8007,7 +8226,7 @@ void Assistant::Private::take(const Part &part) {
     // Nobody waits for that, and with it out of the way this is a request like any other.
     if (lookingOver == Mending) {
         notLookedOver = true;
-        leaveItAtThat(QStringLiteral("you asked for something else"));
+        leaveItAtThat(QStringLiteral("you asked for something else"), true);
     }
     if (lookingOver == Closing) {
         const Instant::Command plain = known(request, parts.hyprland->windows());

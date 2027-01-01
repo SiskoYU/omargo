@@ -716,6 +716,44 @@ private slots:
         QVERIFY(json(body).contains("Count"));
     }
 
+    // It was writing its last words, and the user has gone on to the next thing.
+    void leavesItAtDone_data() { kinds(); }
+    void leavesItAtDone() {
+        QFETCH(int, number);
+        const Kind kind = Kind(number);
+        const QByteArray bytes = stream(kind, "I have now put the sev", {});
+        FakeServer server;
+        server.answers = {whole(kind, stream(kind, {}, {{"callGGGG1", "click", {{"element", 1}}}})), {200, typeFor(kind), shred(bytes.left(bytes.size() - 60), 30), {}, Answer::Hang},
+                          whole(kind, stream(kind, "Yes."))};
+        const auto engine = make(kind, server);
+        Listener heard(engine.get());
+        engine->send({"Put a seven there", {}});
+        QTRY_COMPARE(heard.calls.size(), 1);
+        engine->answerTool("callGGGG1", {"Clicked", {picture}}, true);
+        QTRY_VERIFY(heard.text().contains("seve") || heard.text().contains("put the"));
+        engine->leaveAtDone("[done] Done.");
+        QVERIFY(!engine->busy());
+        engine->send({"Is that correct?", {}});
+        QTRY_COMPARE(heard.finished.size(), 1);
+        QVERIFY(heard.failed.isEmpty());
+        const QJsonObject body = server.requests.at(2).body;
+        QCOMPARE(flawIn(kind, body), QString());
+        const QByteArray all = json(body);
+        QVERIFY2(all.indexOf("Clicked") >= 0 && all.indexOf("[done] Done.") > all.indexOf("Clicked") && all.indexOf("Is that correct?") > all.indexOf("[done] Done."), all.constData());
+        QVERIFY(!all.contains("stopped") && !all.contains("I have now put"));
+        // It can still look at what it did.
+        QCOMPARE(picturesIn(body), 1);
+
+        // Halfway a step it is an interruption like any other.
+        server.answers = {whole(kind, stream(kind, {}, {{"callHHHH1", "click", {{"element", 2}}}})), whole(kind, stream(kind, "Hello."))};
+        engine->send({"And an eight", {}});
+        QTRY_COMPARE(heard.calls.size(), 2);
+        engine->leaveAtDone("[done] Done.");
+        engine->send({"Hello", {}});
+        QTRY_COMPARE(heard.finished.size(), 2);
+        QVERIFY(json(server.requests.last().body).contains("stopped this before it was done"));
+    }
+
     void interruptsBetweenCalls_data() { kinds(); }
     void interruptsBetweenCalls() {
         QFETCH(int, number);
