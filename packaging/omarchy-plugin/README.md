@@ -2,6 +2,8 @@
 
 Click to talk to your desktop. Right-click to type. Middle-click to stop a task.
 
+[Omargo](https://github.com/SiskoYU/omargo) is a desktop assistant for Omarchy, inspired by OpenAI's Skydive. You choose the AI behind it: a local model on your own PC, your ChatGPT, Claude, Google AI or Grok plan, or an API key.
+
 ![Omargo’s bar icon reacts to speech as the user mutes and unmutes the speakers](preview.gif)
 
 The preview uses the real widget with simulated voice levels and a sample desktop.
@@ -48,3 +50,5 @@ The widget connects to `$XDG_RUNTIME_DIR/omargo.sock` and receives status change
 Omargo handles the microphone and the connection to your chosen model. Read [what the app shares with your provider](https://github.com/SiskoYU/omargo#choose-your-ai) before using it.
 
 [MIT license](LICENSE). The widget is maintained [in Omargo](https://github.com/SiskoYU/omargo/tree/master/share/omarchy-plugin/omargo.status). Please send fixes and [report issues](https://github.com/SiskoYU/omargo/issues) there.
+
+Omargo is an independent project. It is not affiliated with or endorsed by OpenAI, Omarchy or any other company or project mentioned here.
