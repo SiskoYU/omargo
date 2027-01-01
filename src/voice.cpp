@@ -40,7 +40,11 @@ constexpr int fewWords = rate * 5 / 2; // Samples. Shorter than this doesn't tel
 constexpr int guessAfter = 30; // Then the text is worked out already.
 constexpr int soonAfter = 20; // The same with the model loaded, when it costs next to nothing.
 constexpr int lookEvery = perSecond; // Of speech, to hear what they have said so far.
-constexpr int quickEnough = 700; // In milliseconds, for that. Without a graphics card it isn't.
+// Of what they have said by then: each look goes over all of it, and loads the model again.
+constexpr int lookAgain = 6;
+// In milliseconds, for that. Without a graphics card it isn't. A long story takes longer,
+// and comes with more time to do it in.
+constexpr int quickEnough = 700, slowestLook = 1500, ofWhatWasSaid = 8;
 constexpr int shortest = 10; // Less speech than that is a cough, or a key.
 constexpr int longestHeld = 120 * perSecond, longest = 60 * perSecond;
 // In milliseconds. The longest is also for a text that isn't there yet: until
@@ -247,6 +251,7 @@ struct Voice::Private {
     std::function<bool()> mayOpen;
     std::function<QStringList()> names;
     std::function<bool(const Said &)> meanwhile;
+    std::function<bool()> busy;
     bool loads = false; // This Voxtype can be asked to load the model beforehand.
     QString model, modelTrouble;
     bool modelIsHere = false, modelIsKnown = false;
@@ -371,7 +376,10 @@ void Voice::hurry(const QString &text, int patience) {
 
 void Voice::setMayOpen(const std::function<bool()> &mayOpen) { d->mayOpen = mayOpen; }
 
-void Voice::setMeanwhile(const std::function<bool(const Said &)> &meanwhile) { d->meanwhile = meanwhile; }
+void Voice::setMeanwhile(const std::function<bool(const Said &)> &meanwhile, const std::function<bool()> &busy) {
+    d->meanwhile = meanwhile;
+    d->busy = busy;
+}
 
 void Voice::setNames(const std::function<QStringList()> &names) { d->names = names; }
 
@@ -690,7 +698,7 @@ void Voice::Private::frame(const qint16 *now) {
                 drop(guess);
         }
         load();
-        if (voiced - looked >= lookEvery) {
+        if (voiced - looked >= qMax(lookEvery, voiced / lookAgain) && !(busy && busy())) {
             lookAhead();
             // That took the model along, and this may have been their last word.
             load();
@@ -1030,7 +1038,7 @@ void Voice::Private::transcribed(Clip *clip) {
             process->deleteLater();
         const bool ok = answer["ok"].toBool();
         // The first one after an update builds the graphics card's programs again.
-        quick = !ok || clip->sinceGiven.elapsed() < quickEnough;
+        quick = !ok || clip->sinceGiven.elapsed() < qBound(quickEnough, int(clip->samples.size() / small * (1000 / perSecond) / ofWhatWasSaid), slowestLook);
         if (clip == early) {
             clip->text = ok ? spoken(answer["text"].toString().toUtf8()) : QString();
             lookedAhead();

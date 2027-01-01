@@ -13,6 +13,8 @@ namespace {
 
 constexpr qreal padding = 18, gap = 9, widest = 180;
 constexpr int everyMs = 40;
+// One that takes longer than that lets the PC be for as long as it took, up to this.
+constexpr qint64 longestRest = 1000;
 // Nobody looks at it for longer without asking something, and then it may rest.
 constexpr qint64 movesFor = 180000;
 
@@ -86,10 +88,12 @@ void SceneItem::next() {
     m_busy = true;
     m_again = false;
     QThreadPool::globalInstance()->start([self = QPointer(this), app = QPointer(QCoreApplication::instance()), scene = m_scene, size, view] {
+        QElapsedTimer since;
+        since.start();
         const QImage picture = scene->picture(size, view);
         if (!app)
             return;
-        QMetaObject::invokeMethod(app, [self, scene, view, picture] {
+        QMetaObject::invokeMethod(app, [self, scene, view, picture, took = since.elapsed()] {
             if (!self)
                 return;
             self->m_busy = false;
@@ -103,7 +107,7 @@ void SceneItem::next() {
             if (self->m_again || scene != self->m_scene)
                 self->m_timer.start(0);
             else if (self->m_moving && self->m_since.elapsed() < movesFor)
-                self->m_timer.start(everyMs - int(self->m_since.elapsed() % everyMs));
+                self->m_timer.start(took > everyMs ? int(qMin(took, longestRest)) : everyMs - int(self->m_since.elapsed() % everyMs));
         }, Qt::QueuedConnection);
     });
 }

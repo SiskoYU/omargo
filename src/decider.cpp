@@ -17,6 +17,9 @@ const int mostApps = 240, mostWindows = 60;
 const int longest = 120;
 // How sure it has to be. What is closed may have something in it.
 const double sure = 0.75, surer = 0.9;
+// Whether it is for the assistant at all. Of 50 made-up beginnings of a request 23 were at
+// least 0.9 and 44 at least 0.7, and of 50 things said to somebody else one was either.
+const double likely = 0.7;
 // The same for what it sees. With made-up screens where something wasn't done yet it never
 // said more than 0.87, and where it wasn't there yet never more than 0.92: that was both
 // times a video that was still loading.
@@ -217,8 +220,10 @@ void Decider::ask(const QString &said, Apps &apps, const QList<Window> &windows,
                 Answer found = read(answers, *apps, windows);
                 const Pick order = picked(answers, "order");
                 found.isOrder = order.what == "order" && order.sure >= surer;
-                if (found.isOrder)
-                    found.why += QStringLiteral(", and surely for Omargo (%1%)").arg(qRound(order.sure * 100));
+                found.isLikelyOrder = order.what == "order" && order.sure >= likely;
+                found.isTalk = order.what == "talk" && order.sure >= likely;
+                if (order.what == "order" || order.what == "talk")
+                    found.why += QStringLiteral(", and %1 for Omargo (%2%)").arg(found.isOrder ? "surely" : found.isLikelyOrder ? "likely" : found.isTalk ? "likely not" : "maybe").arg(qRound(order.sure * 100));
                 found.why = QStringLiteral("%1, after %2 ms").arg(found.why).arg(took);
                 answer(found);
                 return;

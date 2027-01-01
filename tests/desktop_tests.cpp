@@ -239,6 +239,66 @@ private slots:
         QTRY_COMPARE(binds.listed(), QString("Yell"));
     }
 
+    // A button on the side of somebody's mouse does nothing when Omargo presses it.
+    void keysOfOneDeviceAreLeftOut() {
+        FakeHyprland desktop;
+        desktop.answer("j/binds", R"([{"modmask":0,"submap":"","key":"","keycode":116,"description":"Scratchpad on button 6","dispatcher":""},
+            {"modmask":0,"submap":"","key":"K","keycode":0,"description":"Louder on the pad","dispatcher":""},
+            {"modmask":0,"submap":"","key":"mouse:276","keycode":0,"description":"Back on the thumb","dispatcher":""},
+            {"modmask":0,"submap":"","key":"","keycode":107,"description":"Color picker","dispatcher":""},
+            {"modmask":0,"submap":"","key":"Insert","keycode":0,"description":"Paste as text","dispatcher":""},
+            {"modmask":0,"submap":"","key":"PRINT","keycode":0,"description":"Screenshot","dispatcher":""},
+            {"modmask":0,"submap":"","key":"XF86AudioMute","keycode":0,"description":"Mute","dispatcher":""},
+            {"modmask":0,"submap":"","key":"F12","keycode":0,"description":"Notes","dispatcher":""},
+            {"modmask":64,"submap":"","key":"","keycode":49,"description":"Toggle Quake console","dispatcher":""}])");
+        Hyprland hyprland(desktop.directory.path());
+        QCOMPARE(Binds(&hyprland).listed(), QString("Color picker; Paste as text; Screenshot; Mute; Notes; Toggle Quake console"));
+    }
+
+    void whatSlidesOverTheDesktop_data() {
+        QTest::addColumn<QByteArray>("keys"); // What they are for, one on a line.
+        QTest::addColumn<QByteArray>("open"); // On the monitor they work on, and on the other.
+        QTest::addColumn<QString>("called");
+        QTest::addColumn<QString>("found");
+        const QByteArray stock = "Toggle scratchpad\nMove window to scratchpad\nToggle Quake console", own = "Toggle chat scratchpad\nMove window to scratchpad",
+                         two = "Toggle scratchpad\nToggle music scratchpad";
+        QTest::newRow("closed") << stock << QByteArray() << "scratchpad" << "Toggle scratchpad";
+        QTest::newRow("in two words") << stock << QByteArray() << "Scratch pad" << "Toggle scratchpad";
+        QTest::newRow("open") << stock << QByteArray("special:scratchpad") << "scratchpad" << "Toggle scratchpad, open here in special:scratchpad";
+        QTest::newRow("open on the other monitor") << stock << QByteArray("|special:scratchpad") << "scratchpad" << "Toggle scratchpad, open in special:scratchpad";
+        QTest::newRow("only the console is") << stock << QByteArray("special:qconsole") << "scratchpad" << "Toggle scratchpad";
+        QTest::newRow("the console") << stock << QByteArray("special:qconsole") << "quake console" << "Toggle Quake console, open here in special:qconsole";
+        QTest::newRow("one of their own") << own << QByteArray() << "scratchpad" << "Toggle chat scratchpad";
+        QTest::newRow("by its whole name") << own << QByteArray() << "chat scratchpad" << "Toggle chat scratchpad";
+        QTest::newRow("by another name") << own << QByteArray() << "music scratchpad" << "";
+        QTest::newRow("the one of two") << two << QByteArray() << "scratchpad" << "Toggle scratchpad";
+        QTest::newRow("the other") << two << QByteArray() << "music scratchpad" << "Toggle music scratchpad";
+        QTest::newRow("no telling which") << QByteArray("Toggle work scratchpad\nToggle music scratchpad") << QByteArray() << "scratchpad" << "";
+        QTest::newRow("no telling whether it is open") << stock << QByteArray("special:notes") << "scratchpad" << "";
+        QTest::newRow("no key for it") << QByteArray("Move window to scratchpad") << QByteArray() << "scratchpad" << "";
+        QTest::newRow("something in it") << stock << QByteArray() << "note in the scratchpad" << "";
+        QTest::newRow("a game") << stock << QByteArray() << "quake" << "";
+        QTest::newRow("a folder") << stock << QByteArray() << "scratch folder" << "";
+    }
+    void whatSlidesOverTheDesktop() {
+        QFETCH(QByteArray, keys);
+        QFETCH(QByteArray, open);
+        QFETCH(QString, called);
+        QFETCH(QString, found);
+        FakeHyprland desktop;
+        QJsonArray binds;
+        for (const QByteArray &does : keys.split('\n'))
+            binds << QJsonObject{{"modmask", 64}, {"submap", ""}, {"key", QString(QChar('a' + int(binds.size())))}, {"keycode", 0}, {"description", QString(does)}, {"dispatcher", ""}};
+        desktop.answer("j/binds", QJsonDocument(binds).toJson());
+        desktop.answer("j/monitors", R"([{"id":0,"name":"A","width":1000,"height":1000,"x":0,"y":0,"scale":1,"focused":true,"activeWorkspace":{"name":"1"},"specialWorkspace":{"name":")"
+                       + open.split('|').value(0) + R"("}},{"id":1,"name":"B","width":1000,"height":1000,"x":1000,"y":0,"scale":1,"focused":false,"activeWorkspace":{"name":"5"},
+                       "specialWorkspace":{"name":")" + open.split('|').value(1) + R"("}}])");
+        Hyprland hyprland(desktop.directory.path());
+        const Binds all(&hyprland);
+        const Binds::Place place = all.place(called);
+        QCOMPARE((place.key ? place.key->does : QString()) + (place.isOpen ? QString(", open") + (place.isHere ? " here" : "") + " in " + place.workspace : QString()), found);
+    }
+
     void theIntroductionShowsAFewShortcuts() {
         FakeHyprland desktop;
         Hyprland hyprland(desktop.directory.path());

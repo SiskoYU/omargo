@@ -692,7 +692,7 @@ struct Assistant::Private : QObject {
         });
         parts.voice->setPatience([this](const QString &text) { return patience(text); });
         parts.voice->setNames([this] { return namesNow(); });
-        parts.voice->setMeanwhile([this](const Voice::Said &soFar) { return beginsAlready(soFar); });
+        parts.voice->setMeanwhile([this](const Voice::Said &soFar) { return beginsAlready(soFar); }, [this] { return isFinishing(); });
         // The first thing said is as short as any, and most likely in the language
         // of the time before.
         for (const QVariant &one : parts.history->recent(20))
@@ -1288,7 +1288,8 @@ struct Assistant::Private : QObject {
         Instant::Command command;
         bool asked = false;
         QString then = {}; // All of it, to be weighed once this is answered.
-        bool isOrder = false; // It surely is for Omargo.
+        bool isOrder = false; // It most likely is for Omargo.
+        bool isTalk = false; // And that it isn't.
     } ofIt;
     // Returns whether to go on telling it what they have said so far.
     bool beginsAlready(const Voice::Said &what) {
@@ -1304,6 +1305,9 @@ struct Assistant::Private : QObject {
         const bool goesOn = beginsItself(what, &rest);
         return letAiBegin(what, rest) || goesOn;
     }
+    // Still at what they asked before this, or telling of it. That is over in a moment, and
+    // who already knows what comes next is still talking by then.
+    bool isFinishing() const { return (running && !talk.on) || lookingOver == Mending || (parts.speaker && parts.speaker->speaking()); }
     // Left: what is for the AI, or nothing when it had better wait for the end.
     bool beginsItself(const Voice::Said &what, QString *left) {
         const bool held = !voicePhase.isEmpty();
@@ -1311,9 +1315,11 @@ struct Assistant::Private : QObject {
         bool known = true;
         if (early.turn != what.turn)
             early = {};
-        if (running || early.failed || !undone.isEmpty() || lookingOver == Mending || parts.hyprland->locked(&known) || !known || (!held && q->m_nameFirst && !Instant::isAddressed(what.text))
-            || (!held && q->m_wantsKeyboard && q->m_draft) || (parts.speaker && parts.speaker->speaking()) || isOwnVoice(what))
+        if (early.failed || !undone.isEmpty() || parts.hyprland->locked(&known) || !known || (!held && q->m_nameFirst && !Instant::isAddressed(what.text))
+            || (!held && q->m_wantsKeyboard && q->m_draft) || isOwnVoice(what))
             return false;
+        if (isFinishing())
+            return true;
         const auto windows = parts.hyprland->knownWindows();
         if (!windows || leftSidebar || (!windows->isEmpty() && isSidebar(windows->first())))
             return false;
@@ -1377,7 +1383,15 @@ struct Assistant::Private : QObject {
 
     // — The AI, while they still talk —
 
-    bool aiMayBegin(const Voice::Said &what) const { return parts.settings->startsEarly() && isRoomy() && spent != what.turn && lookingOver != Closing && !running; }
+    bool aiMayBegin(const Voice::Said &what) const { return parts.settings->startsEarly() && isRoomy() && spent != what.turn; }
+    // They were at it together until just before this, and it was for nobody else since. So
+    // this goes on with that: "and then in the second column…".
+    bool goesOnWithIt(const Voice::Said &what) const {
+        if (!what.alone || !sinceDone.isValid() || isTalkingToOthers())
+            return false;
+        const qint64 done = Voice::now() - sinceDone.elapsed();
+        return what.began < done + parts.talkingFor && (strays.isEmpty() || strays.last() < done);
+    }
     // With the first thing they have said to its end that Omargo doesn't know itself. Only
     // when it surely is for Omargo, for this one costs something. Returns whether it began,
     // or may yet.
@@ -1386,11 +1400,17 @@ struct Assistant::Private : QObject {
         constexpr int enough = 40;
         if (rest.isEmpty() || !aiMayBegin(what) || takesBack(rest))
             return false;
+        if (isFinishing() || lookingOver == Closing)
+            return true;
         if (Instant::firstPart(rest).isEmpty() || what.text.size() < enough || early.made < early.steps.size() || mayBeDoneWith(what))
             return true;
         const bool held = !voicePhase.isEmpty(), isKnown = ofIt.turn == what.turn;
-        if (!held && !early.isValid() && !Instant::isAddressed(what.text) && !(isKnown && ofIt.isOrder))
-            return isKnown && ofIt.asked;
+        if (!held && !early.isValid() && !Instant::isAddressed(what.text) && !(isKnown && ofIt.isOrder)) {
+            if (isKnown && ofIt.asked)
+                return true;
+            if (!goesOnWithIt(what) || (isKnown && ofIt.isTalk))
+                return false;
+        }
         if (!attach(true))
             return false;
         const QString soFar = Instant::finished(what.text);
@@ -1434,9 +1454,10 @@ struct Assistant::Private : QObject {
         goOnFrom(done);
     }
     static QString stillTalking() {
-        return QStringLiteral("(They are still talking. This is what they have said so far, and you get the rest as they say it. Begin with what is plain already, such as going to the right "
-                              "place and opening what they will need there. Leave what the words to come can change, such as a text, a name or a number that may go on. Sending, deleting, "
-                              "paying and closing wait until they are done. Ask nothing, and don't say yet that it is done. When there is nothing more to do before they go on, end with just “…”.)");
+        return QStringLiteral("(They are still talking. This is what they have said to its end so far, and you get the rest as they say it. Do now what is plain already, and do it completely, such "
+                              "as filling in the first column while they go on about the second. Leave only what the words to come can still change, such as a message or a sentence that may go on, "
+                              "or a name or a number that isn't all there. Sending, deleting, paying and closing wait until they are done. Ask nothing, and don't say yet that it is done. When "
+                              "there is nothing more to do before they go on, end with just “…”.)");
     }
     static QString doneTalking() {
         return QStringLiteral("(They are done talking, and this is all of what they said. It goes before what you got of it earlier, where a word can have been heard wrong. What you did for it "
@@ -1605,9 +1626,11 @@ struct Assistant::Private : QObject {
             }
             ofIt.asked = false;
             jot(DebugLog::Omargo, QStringLiteral("weighed the first of it while they still talk: %1"), {answer.why});
-            ofIt.command = answer.command;
-            ofIt.isOrder = answer.isOrder;
-            if (!*here && (ofIt.command.isValid() || ofIt.isOrder) && !talk.on && parts.voice->listening())
+            if (mayDoAtOnce(answer, {what.text, {}, true, voicePhase.isEmpty(), what.alone}))
+                ofIt.command = answer.command;
+            ofIt.isOrder = answer.isLikelyOrder;
+            ofIt.isTalk = answer.isTalk;
+            if (!*here && (ofIt.command.isValid() || ofIt.isOrder || goesOnWithIt(what)) && !talk.on && parts.voice->listening())
                 beginsAlready(what);
             if (const QString all = std::exchange(ofIt.then, {}); !all.isEmpty())
                 weighed(all);
@@ -2706,13 +2729,20 @@ struct Assistant::Private : QObject {
             }
         }
     }
+    // Out of the noise of a room the speech program makes words as well, and somebody at play
+    // wants all kinds of things. So what was only overheard has to be for Omargo too: of 32
+    // made-up remarks like that 12 were one plain thing, and one of them was surely for it.
+    // The AI weighs the others.
+    static bool mayDoAtOnce(const Decider::Answer &answer, const Part &part) {
+        return answer.command.isValid() && (!part.overheard || answer.isOrder || Instant::isAddressed(part.text));
+    }
     // By the small model first, that is done in a tenth of a second: it may be one plain
     // thing after all.
     void weigh(const QString &text, const QList<Window> &windows) {
         const auto known = std::make_shared<bool>(false);
         parts.decider->ask(text, *parts.apps, windows, guarded([this, known](const Decider::Answer &answer) {
             *known = true;
-            const bool goes = answer.command.isValid() && isForUs(answer.command, said.last());
+            const bool goes = mayDoAtOnce(answer, said.last()) && isForUs(answer.command, said.last());
             jot(DebugLog::Omargo, QStringLiteral("weighed whether it is one plain thing: %1"), {answer.why});
             if (!goes) {
                 sendRequest({}, false);

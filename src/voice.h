@@ -118,7 +118,8 @@ public:
     // and now and then without one. The sound isn't with it, and all of it comes in heard()
     // once they are done, where the words may have come out differently. Returns whether
     // more of the same is worth hearing this way. Only with a Voxtype that is quick enough.
-    void setMeanwhile(const std::function<bool(const Said &soFar)> &meanwhile);
+    // Busy: nothing can begin right now, so it isn't worth a look until that is over.
+    void setMeanwhile(const std::function<bool(const Said &soFar)> &meanwhile, const std::function<bool()> &busy = {});
 
     // Asked each time before it opens a microphone again that it had lost.
     void setMayOpen(const std::function<bool()> &mayOpen);

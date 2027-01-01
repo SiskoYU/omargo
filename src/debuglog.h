@@ -5,6 +5,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
+#include <QTimer>
 
 // A whole session in the order it happened, to find out afterwards what went
 // wrong: what the user asked and did, what the AI wanted, what came of it, and
@@ -86,6 +87,7 @@ private:
     void open(const QStringList &top);
     void close(const QString &why);
     void put(const QString &lines);
+    QTimer m_toDisk; // Until what was written goes there.
     QStringList files() const;
 
     QString m_folder, m_path, m_problem, m_day;

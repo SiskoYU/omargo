@@ -625,9 +625,51 @@ Instant::Command Instant::meanwhile(const QString &soFar, Apps &apps, const QLis
     return {command.actions, tr("Workspace %1").arg(command.actions.last().window.section(':', 1)), {}};
 }
 
+// "Open up my scratchpad", "sluit de scratchpad". One key does both, so it is pressed only
+// when that isn't how it is already.
+static Instant::Command aboutPlace(QString said, const Binds *binds, const QList<Window> &windows) {
+    static const QRegularExpression::PatternOptions loose = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
+    static const QRegularExpression opening("^(?:open(?: up)?|show(?: me)?|bring up|pull up|go to|switch to|toon|laat|ga naar) (.+?)(?: up| open| zien| openen)?$|^(.+) openen$", loose),
+        closing("^(?:close|hide|dismiss|put away|leave|sluit|verberg) (.+?)(?: away)?$|^(.+) (?:sluiten|verbergen)$", loose), toggling("^(?:toggle )?(.+)$", loose),
+        allowed("^(?:you (?:can|may)|je (?:mag|kunt|kan)) (?:now |nu )?", loose), article("^(?:the|my|that|this|your|de|het|mijn|die|dat|deze|dit|je) ", loose);
+    if (!binds)
+        return {};
+    said.remove(allowed);
+    const auto opens = opening.match(said), closes = closing.match(said);
+    const auto match = opens.hasMatch() ? opens : closes.hasMatch() ? closes : toggling.match(said);
+    const QString called = (match.captured(1) + match.captured(2)).remove(article);
+    const Binds::Place place = binds->place(called);
+    if (!place.key)
+        return {};
+    Action press;
+    press.type = Action::Shortcut;
+    press.text = place.key->does;
+    press.keys = place.key->keys;
+    press.amount = 1;
+    // The last one they used in it.
+    Window in;
+    for (const Window &window : windows)
+        if (place.isOpen && window.workspace == place.workspace && (!in.isValid() || window.focusOrder < in.focusOrder))
+            in = window;
+    if (opens.hasMatch() && place.isOpen)
+        return in.isValid() ? Instant::Command{{wentTo(in.address)}, Instant::tr("Going to the %1").arg(called), {}} : Instant::Command{};
+    if (closes.hasMatch() && !place.isOpen)
+        return {};
+    Instant::Command command{{press}, place.isOpen ? Instant::tr("Closing the %1").arg(called) : Instant::tr("Opening the %1").arg(called), {}};
+    // Pressed on another monitor it comes there instead of going away.
+    if (place.isOpen && !place.isHere) {
+        if (!in.isValid())
+            return {};
+        command.actions.prepend(wentTo(in.address));
+    }
+    return command;
+}
+
 Instant::Command Instant::match(const QString &request, Apps &apps, const QList<Window> &windows, const Learned *learned, const Binds *binds, const QVariantList &models, bool hasBar) {
     if (isForTheLog(request))
         return {{}, {}, "setting", {}, false, "mark", request.simplified()};
+    if (const Command place = aboutPlace(loosely(request), binds, windows); place.isValid())
+        return place;
     const Command command = plainly(plainRequest(request), apps, windows, learned, binds, models, hasBar);
     if (command.isValid())
         return command;

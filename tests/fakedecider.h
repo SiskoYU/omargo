@@ -52,9 +52,12 @@ public:
     // As it is with both of them. The rest it isn't sure of.
     void picks(const QMap<QString, QString> &what, double chance = 0.98) {
         answers = {};
+        // One plain thing to do is for the assistant, unless it is told otherwise.
+        const bool isPlain = what.value("kind", "something_else") != "something_else";
         for (const char *question : {"kind", "app", "window", "workspace", "order"}) {
-            const QString one = what.value(question, "none");
-            answers[question] = QJsonObject{{"type", "choice"}, {"choice", one}, {"confidence", 0.5}, {"probabilities", QJsonObject{{one, what.contains(question) ? chance : 0.4}}}};
+            const bool isOrder = isPlain && QString(question) == "order" && !what.contains("order");
+            const QString one = what.value(question, isOrder ? "order" : "none");
+            answers[question] = QJsonObject{{"type", "choice"}, {"choice", one}, {"confidence", 0.5}, {"probabilities", QJsonObject{{one, isOrder ? 0.98 : what.contains(question) ? chance : 0.4}}}};
         }
     }
 

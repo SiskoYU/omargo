@@ -32,6 +32,15 @@ public:
     void add(const QList<Bind> &own);
     // By what it does, however it is capitalised. Null when there is none.
     const Bind *find(const QString &does) const;
+    // What slides over the desktop and goes away again with the same key: the scratchpad,
+    // and the Quake console. So whoever wants it open has to know whether it already is.
+    struct Place {
+        const Bind *key = nullptr; // Null when there is no such place, or no telling which.
+        bool isOpen = false, isHere = false; // Here: on the monitor they work on.
+        QString workspace; // When it is open, as Window has it.
+    };
+    // Called: "scratchpad", "chat scratch pad", without "the" or "my".
+    Place place(const QString &called) const;
     // By what is pressed, as Input::parseCombination() gives it.
     const Bind *pressedBy(const QStringList &keys) const;
     // All of them on a line, for a model: "Full screen; Switch to workspace 1-10".

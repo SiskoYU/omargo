@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QThreadPool>
 
 #include <algorithm>
 #include <tuple>
@@ -108,6 +109,17 @@ DebugLog::DebugLog(const QString &folder, qint64 most, QObject *parent)
     : QObject(parent), m_folder(folder.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation) + "/omargo/debug" : folder), m_most(most) {
     if (const QStringList all = files(); !all.isEmpty())
         m_path = m_folder + '/' + all.last();
+    // A PC that freezes takes along what isn't on the disk yet, and by itself that can be
+    // the last half a minute: just what somebody wants to read then. It takes a moment,
+    // so that is for another thread.
+    m_toDisk.setSingleShot(true);
+    m_toDisk.setInterval(500);
+    connect(&m_toDisk, &QTimer::timeout, this, [this] {
+        QThreadPool::globalInstance()->start([path = m_path] {
+            if (QFile file(path); file.open(QIODevice::ReadOnly))
+                ::fdatasync(file.handle());
+        });
+    });
 }
 
 DebugLog::~DebugLog() {
@@ -205,6 +217,8 @@ void DebugLog::put(const QString &lines) {
     const QByteArray text = lines.toUtf8();
     const bool written = file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Unbuffered, onlyMe) && file.write(text) == text.size();
     m_size += text.size();
+    if (written && !m_toDisk.isActive())
+        m_toDisk.start();
     const QString problem = written ? QString() : tr("Omargo can't write the debug log: %1").arg(file.errorString());
     if (problem == m_problem)
         return;

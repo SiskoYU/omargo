@@ -46,8 +46,10 @@ public:
         // Invalid when it is for the AI: it is something else, or not sure enough.
         Instant::Command command;
         QString why; // For the debug log.
-        // Whatever it is about, it plainly is something for the assistant to do.
-        bool isOrder = false;
+        // Whatever it is about, it plainly is something for the assistant to do. Likely is
+        // enough to ask the AI, which weighs that itself, and not to do anything by it.
+        bool isOrder = false, isLikelyOrder = false;
+        bool isTalk = false; // It most likely is for somebody else, or for nobody.
     };
     using Done = std::function<void(const Answer &answer)>;
     // What it sees on the screen, and all that it needs to know to judge that.

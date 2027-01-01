@@ -130,6 +130,34 @@ private slots:
         QVERIFY(all.contains("Sheets, workspace 3") && !all.contains("Private title") && !all.contains("made-up-key"));
     }
 
+    // How surely it is for Omargo, apart from what is asked.
+    void knowsWhetherItIsForOmargo_data() {
+        QTest::addColumn<double>("order");
+        QTest::addColumn<QString>("is");
+        QTest::newRow("surely") << 0.95 << "order likely";
+        QTest::newRow("likely") << 0.75 << "likely";
+        QTest::newRow("no telling") << 0.5 << "";
+        QTest::newRow("talk") << 0.1 << "talk";
+    }
+    void knowsWhetherItIsForOmargo() {
+        QFETCH(double, order);
+        QFETCH(QString, is);
+        Place place;
+        place.server.picks({{"kind", "open_app"}, {"app", "Pinta"}});
+        place.server.answers["order"] = QJsonObject{{"type", "choice"}, {"choice", order > 0.5 ? "order" : "talk"}, {"confidence", 0.5},
+                                                    {"probabilities", QJsonObject{{"order", order}, {"talk", 1 - order}}}};
+        QCOMPARE(place.answered("something to draw with"), QString("open pinta.desktop"));
+        const Decider::Answer &answer = place.heard.last();
+        QStringList all;
+        if (answer.isOrder)
+            all << "order";
+        if (answer.isLikelyOrder)
+            all << "likely";
+        if (answer.isTalk)
+            all << "talk";
+        QCOMPARE(all.join(' '), is);
+    }
+
     // "This" is the one with the focus, and nobody else's when that is kept from it.
     void onlyTheOneInFrontIsThis() {
         Place place;

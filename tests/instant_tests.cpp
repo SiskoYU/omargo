@@ -654,6 +654,43 @@ private slots:
         QCOMPARE(Instant::match("omarchy menu", apps, {}, nullptr, &binds).say, QString("Omarchy menu"));
     }
 
+    void opensAndClosesTheScratchpad_data() {
+        QTest::addColumn<QString>("request");
+        QTest::addColumn<QString>("closed"); // What comes of it then, and when it is open.
+        QTest::addColumn<QString>("open");
+        const auto row = [](const char *request, const char *closed, const char *open) { QTest::newRow(request) << QString::fromUtf8(request) << closed << open; };
+        for (const char *request : {"Okay, please open up that scratch pad.", "Open scratchpad", "Can you show me the scratchpad, please?", "bring up the chat scratchpad", "open de scratchpad even", "laat mijn scratchpad zien"})
+            row(request, "press", "go to 0x5");
+        for (const char *request : {"Close the scratchpad, please.", "hide the scratch pad", "Okay, you can close my scratchpad again", "sluit de scratchpad", "de scratchpad sluiten", "je mag mijn scratchpad sluiten"})
+            row(request, "", "press");
+        for (const char *request : {"toggle my scratchpad", "Scratchpad", "toggle chat scratchpad"})
+            row(request, "press", "press");
+        for (const char *request : {"open my scratch folder", "move this to the scratchpad", "close the note in my scratchpad", "open the scratchpad and write hello", "what is a scratchpad", "don't open the scratchpad"})
+            row(request, "", "");
+    }
+    void opensAndClosesTheScratchpad() {
+        QFETCH(QString, request);
+        Apps apps({m_mine});
+        for (const bool isOpen : {false, true}) {
+            QFETCH(QString, closed);
+            QFETCH(QString, open);
+            FakeHyprland desktop;
+            desktop.answer("j/binds", QByteArray(someBinds).replace("\"Omarchy menu\"", "\"Toggle chat scratchpad\""));
+            desktop.answer("j/monitors", R"([{"id":0,"name":"A","width":1000,"height":1000,"x":0,"y":0,"scale":1,"focused":true,"activeWorkspace":{"name":"1"},"specialWorkspace":{"name":")"
+                           + QByteArray(isOpen ? "special:scratchpad" : "") + R"("}}])");
+            Hyprland hyprland(desktop.directory.path());
+            const Binds binds(&hyprland);
+            Window letter = window("0x1", "editor", "Letter", 0), chat = window("0x5", "chat", "Chat", 1), older = window("0x6", "chat", "Older", 2);
+            letter.workspace = "1";
+            chat.workspace = older.workspace = "special:scratchpad";
+            const Instant::Command command = Instant::match(request, apps, {letter, older, chat}, nullptr, &binds);
+            QString does;
+            if (command.actions.size() == 1)
+                does = command.actions[0].type == Action::Shortcut ? "press" : command.actions[0].type == Action::Focus ? "go to " + command.actions[0].window : "something else";
+            QCOMPARE(does, isOpen ? open : closed);
+        }
+    }
+
     // Only what is plainly about the screen, and only where something records it.
     void recordsTheScreen_data() {
         QTest::addColumn<QString>("request");

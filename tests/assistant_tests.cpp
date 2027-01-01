@@ -3735,6 +3735,71 @@ private slots:
         QVERIFY((begins ? desk.ai.steered.last() : desk.ai.sent.last()).contains("the roses need water."));
     }
 
+    // They know what comes next before Omargo is done with the one before. It isn't worth
+    // a look until then, and after that it begins with what they have said by now.
+    void theAiBeginsOnceTheOneBeforeIsDone() {
+        Desk desk;
+        isElsewhere(desk);
+        ASKED(desk, "Make a sheet for the garden");
+        desk.loads("In the first column write the names of all the flowers and");
+        desk.settings.setTalking("always");
+        desk.assistant.setIndicated(true);
+        desk.assistant.listen(true);
+        QTRY_VERIFY(desk.voice.findChildren<QProcess *>().isEmpty());
+        desk.microphone.play(FakeMicrophone::hiss(0.2) + FakeMicrophone::voice(0.8));
+        QTRY_VERIFY(QFile::exists(desk.directory.path() + "/ready"));
+        QTest::qWait(50);
+        desk.microphone.play(FakeMicrophone::voice(1.4));
+        QTest::qWait(150);
+        QVERIFY(!QFile::exists(desk.directory.path() + "/answered"));
+        QCOMPARE(desk.ai.sent.size() + desk.ai.steered.size(), 1);
+        emit desk.ai.turnFinished("[done] The sheet is there.");
+        QVERIFY(!desk.assistant.busy());
+        // The next word of theirs is enough.
+        desk.microphone.play(FakeMicrophone::voice(0.1));
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY2(desk.ai.sent[1].contains("In the first column write the names of all the flowers") && desk.ai.sent[1].contains("still talking"), qPrintable(desk.ai.sent[1]));
+        QVERIFY(desk.ai.sent[1].contains("[not for me]"));
+        desk.saysAll("In the first column write the names of all the flowers and in the second one their colors.");
+        QTRY_COMPARE(desk.ai.steered.size(), 1);
+        QVERIFY(desk.ai.steered[0].contains("in the second one their colors."));
+    }
+    // What they say right after it is most likely about that, so nobody has to weigh it. But
+    // not once they said something to somebody else, or the small model knows that they do.
+    void theAiBeginsWithWhatGoesOnFromThat_data() {
+        QTest::addColumn<QString>("what");
+        QTest::addColumn<bool>("begins");
+        QTest::newRow("right after it") << "" << true;
+        QTest::newRow("the small model doesn't know") << "maybe" << true;
+        QTest::newRow("it is talk") << "talk" << false;
+        QTest::newRow("much later") << "later" << false;
+        QTest::newRow("after something for somebody else") << "others" << false;
+    }
+    void theAiBeginsWithWhatGoesOnFromThat() {
+        QFETCH(QString, what);
+        QFETCH(bool, begins);
+        Desk desk(45, false, 300000, what == "later" ? 1 : 20000);
+        isElsewhere(desk);
+        ASKED(desk, "Make a sheet for the garden");
+        emit desk.ai.turnFinished("[done] The sheet is there.");
+        // What they say here takes no time, but the sound of it is as long as ever.
+        if (what == "later")
+            QTest::qWait(1500);
+        if (what == "others") {
+            desk.listens();
+            desk.says("the soup is getting cold");
+            QTRY_COMPARE(desk.ai.sent.size(), 2);
+            emit desk.ai.turnFinished("[not for me]");
+        }
+        if (what == "talk" || what == "maybe")
+            desk.weighs({{"kind", "something_else"}, {"order", what == "talk" ? "talk" : "order"}}, what == "talk" ? 0.9 : 0.55);
+        const qsizetype before = desk.ai.sent.size();
+        desk.saysSoFar("In the first column write the names of all the flowers and");
+        QTest::qWait(150);
+        QCOMPARE(desk.ai.sent.size(), before + (begins ? 1 : 0));
+        QCOMPARE(desk.assistant.busy(), begins);
+    }
+
     // Whatever ends it halfway, nothing is done twice or goes on by itself.
     void whatEndsTheTalkingEndsThatToo_data() {
         QTest::addColumn<QString>("how");
@@ -3930,11 +3995,87 @@ private slots:
         QTRY_COMPARE(desk.assistant.answer(), QString("Opening Obsidian"));
         QCOMPARE(desk.small.bodies.size(), 1);
         QVERIFY(desk.ai.sent.isEmpty());
-        QVERIFY2(desk.logged().contains("weighed whether it is one plain thing: Opening Obsidian (98%), after"), qPrintable(desk.logged()));
+        QVERIFY2(desk.logged().contains("weighed whether it is one plain thing: Opening Obsidian (98%), and surely for Omargo (98%), after"), qPrintable(desk.logged()));
         // What the rules know needs nobody.
         desk.assistant.ask("Go to workspace 3");
         QTRY_COMPARE(wentTo(desk, "o.workspaces.focus(3)"), 1);
         QCOMPARE(desk.small.bodies.size(), 1);
+    }
+
+    // Out of what goes on in the room the speech program makes a wish as well. Then it has to be for
+    // Omargo too before anything is done by it, and the AI weighs the others.
+    void aWishInTheRoomIsWeighedByTheAi_data() {
+        QTest::addColumn<QByteArray>("said");
+        QTest::addColumn<double>("order"); // How surely it is for Omargo.
+        QTest::addColumn<bool>("typed");
+        QTest::addColumn<bool>("opens");
+        const QByteArray wish = "I want the notes thing, I want the notes thing";
+        QTest::newRow("surely for it") << wish << 0.95 << false << true;
+        QTest::newRow("most likely for it") << wish << 0.8 << false << false;
+        QTest::newRow("likely not") << wish << 0.2 << false << false;
+        QTest::newRow("by its name") << "Omargo, " + wish << 0.2 << false << true;
+        QTest::newRow("typed") << wish << 0.2 << true << true;
+    }
+    void aWishInTheRoomIsWeighedByTheAi() {
+        QFETCH(QByteArray, said);
+        QFETCH(double, order);
+        QFETCH(bool, typed);
+        QFETCH(bool, opens);
+        Desk desk;
+        desk.install("Obsidian");
+        desk.weighs({{"kind", "open_app"}, {"app", "Obsidian"}});
+        desk.small.answers["order"] = QJsonObject{{"type", "choice"}, {"choice", order > 0.5 ? "order" : "talk"}, {"confidence", 0.5},
+                                                  {"probabilities", QJsonObject{{"order", order}, {"talk", 1 - order}}}};
+        if (typed) {
+            desk.assistant.ask(said);
+        } else {
+            desk.listens();
+            desk.says(said);
+        }
+        QTRY_COMPARE(desk.apps.launched.size() + desk.ai.sent.size(), 1);
+        QTest::qWait(100);
+        QCOMPARE(desk.apps.launched, opens ? QStringList{"obsidian.desktop"} : QStringList());
+        QCOMPARE(desk.ai.sent.size(), opens ? 0 : 1);
+        if (typed)
+            return;
+        // Neither is it begun with while they still talk.
+        emit desk.ai.turnFinished("[not for me]");
+        desk.apps.launched.clear();
+        desk.saysSoFar(said + " and then");
+        QTest::qWait(150);
+        QCOMPARE(desk.apps.launched.size(), opens ? 1 : 0);
+    }
+
+    // One key opens the scratchpad and closes it, so it is pressed only when that does what
+    // they asked for. No AI is needed for that.
+    void theScratchpadOpensAndCloses() {
+        Desk desk;
+        desk.desktop.answer("j/binds", QByteArray(someBinds).replace("\"Omarchy menu\"", "\"Toggle scratchpad\""));
+        const auto isOpen = [&desk](const QByteArray &here, const QByteArray &there = {}) {
+            desk.desktop.answer("j/monitors", R"([{"id":0,"name":"A","width":2000,"height":1000,"x":0,"y":500,"scale":1,"transform":0,"focused":true,
+                "activeWorkspace":{"name":"1"},"specialWorkspace":{"name":")" + here + R"("}},
+                {"id":1,"name":"B","width":2000,"height":1000,"x":2000,"y":0,"scale":2,"transform":3,"focused":false,
+                "activeWorkspace":{"name":"5"},"specialWorkspace":{"name":")" + there + R"("}}])");
+        };
+        const QStringList pressed{"key super+SPACE", "released"};
+        isOpen("");
+        desk.listens();
+        desk.says("Okay, please open up the scratch pad.");
+        QTRY_COMPARE(desk.log, pressed);
+        QTRY_COMPARE(desk.assistant.answer(), QString("Opening the scratch pad"));
+        QTRY_VERIFY(!desk.assistant.busy());
+        desk.log.clear();
+        isOpen("special:scratchpad");
+        desk.says("Close the scratchpad.");
+        QTRY_COMPARE(desk.log, pressed);
+        QTRY_COMPARE(desk.assistant.answer(), QString("Closing the scratchpad"));
+        QVERIFY(desk.ai.sent.isEmpty());
+        // It is closed already, so the AI says so.
+        QTRY_VERIFY(!desk.assistant.busy());
+        desk.log.clear();
+        isOpen("");
+        ASKED(desk, "close the scratchpad");
+        QVERIFY(desk.log.isEmpty());
     }
 
     void theRestIsForTheAiAsBefore_data() {
@@ -3991,7 +4132,7 @@ private slots:
         const QString told = desk.small.bodies[0].value("input").toString();
         QVERIFY2(told.contains("[\"get the notes thing up\"]"), qPrintable(told));
         QVERIFY(desk.assistant.request().isEmpty() && desk.ai.sent.isEmpty());
-        QVERIFY2(desk.logged().contains("weighed the first of it while they still talk: Opening Obsidian (98%), after"), qPrintable(desk.logged()));
+        QVERIFY2(desk.logged().contains("weighed the first of it while they still talk: Opening Obsidian (98%), and surely for Omargo (98%), after"), qPrintable(desk.logged()));
         desk.desktop.tell("openwindow>>9,1,obsidian,Notes");
         desk.saysAll(before + "get the notes thing up and write down that it rains.");
         QTRY_COMPARE(desk.ai.sent.size(), 1);
@@ -4125,16 +4266,12 @@ private slots:
         QTest::newRow("it is about something else") << QByteArray("I would never open Obsidian and") << "";
         QTest::newRow("other sound") << QByteArray("Open Obsidian and") << "playing";
         QTest::newRow("only by its name") << QByteArray("Open Obsidian and") << "name";
-        QTest::newRow("a task is running") << QByteArray("Open Obsidian and") << "running";
     }
     void onlyWhatHarmsNothingIsBegun() {
         QFETCH(QByteArray, soFar);
         QFETCH(QString, when);
         Desk desk;
         desk.install("Obsidian");
-        if (when == "running") {
-            ASKED(desk, "tidy this up");
-        }
         desk.microphone.others = when == "playing";
         if (when == "name") {
             desk.listens();

@@ -21,6 +21,18 @@ QString keysIn(const QJsonObject &bind) {
 
 QString pressed(const QJsonObject &bind) { return QString::number(bind.value("modmask").toInt()) + ' ' + keysIn(bind).toLower(); }
 
+// A key to type or move around with, all by itself, is for one device only, such as a button
+// on the side of a mouse that sends it. Otherwise nobody could type any more. Omargo isn't
+// that device, so for Omargo it does nothing.
+bool isOfOneDevice(const QJsonObject &bind) {
+    static const QRegularExpression typed("^(.|space|return|enter|tab|backspace|delete|escape|left|right|up|down|home|end|prior|next|page_?up|page_?down|comma|period|minus|equal|slash|"
+                                          "backslash|semicolon|apostrophe|grave|bracketleft|bracketright|kp_\\w+|mouse\\w*(:\\d+)?)$", QRegularExpression::CaseInsensitiveOption);
+    if (bind.value("modmask").toInt() != 0)
+        return false;
+    const int code = bind.value("keycode").toInt();
+    return code > 0 ? (code <= 66 || (code >= 79 && code <= 94) || code == 104 || (code >= 110 && code <= 119 && code != 118)) : typed.match(bind.value("key").toString()).hasMatch();
+}
+
 // The row of digits, which Omarchy binds by where they are.
 QString placeOf(const QString &key) {
     static const QStringList row{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal"};
@@ -69,7 +81,7 @@ const QList<Binds::Bind> &Binds::all() const {
     for (const QJsonValue &value : binds) {
         const QJsonObject bind = value.toObject();
         const QString does = bind.value("description").toString().simplified().left(80), key = keysIn(bind);
-        if (does.isEmpty() || key.isEmpty() || !bind.value("submap").toString().isEmpty() || held.contains(pressed(bind)) || skipped.match(does).hasMatch()
+        if (does.isEmpty() || key.isEmpty() || !bind.value("submap").toString().isEmpty() || held.contains(pressed(bind)) || isOfOneDevice(bind) || skipped.match(does).hasMatch()
             || there.contains(does.toCaseFolded()))
             continue;
         there << does.toCaseFolded();
@@ -90,6 +102,52 @@ const Binds::Bind *Binds::find(const QString &does) const {
     const QString wanted = does.simplified().toCaseFolded();
     const auto found = std::find_if(all().cbegin(), all().cend(), [&](const Bind &bind) { return bind.does.toCaseFolded() == wanted; });
     return wanted.isEmpty() || found == all().cend() ? nullptr : &*found;
+}
+
+Binds::Place Binds::place(const QString &called) const {
+    static const QRegularExpression::PatternOption loose = QRegularExpression::CaseInsensitiveOption;
+    static const QRegularExpression pad("^(.*?) ?\\bscratch[ -]?pad$", loose), console("^(.*?) ?\\bquake[ -]?(?:console|terminal)$", loose), toggles("^toggle (?:the )?(.+)$", loose);
+    const bool isPad = pad.match(called.simplified()).hasMatch();
+    const QRegularExpression &kind = isPad ? pad : console;
+    const auto match = kind.match(called.simplified());
+    if (!match.hasMatch())
+        return {};
+    const QStringList wanted = match.captured(1).toCaseFolded().split(' ', Qt::SkipEmptyParts);
+    Place place;
+    int found = 0;
+    for (const Bind &bind : all()) {
+        const auto its = kind.match(toggles.match(bind.does).captured(1));
+        if (!its.hasMatch() || !bind.own.isEmpty())
+            continue;
+        const QStringList words = its.captured(1).toCaseFolded().split(' ', Qt::SkipEmptyParts);
+        if (words == wanted) {
+            place.key = &bind;
+            found = 1;
+            break;
+        }
+        if (std::all_of(wanted.begin(), wanted.end(), [&words](const QString &word) { return words.contains(word); })) {
+            place.key = &bind;
+            ++found;
+        }
+    }
+    if (found != 1)
+        return {};
+    for (const Monitor &monitor : m_hyprland->monitors()) {
+        if (monitor.specialWorkspace.isEmpty())
+            continue;
+        const QString name = monitor.specialWorkspace.section(':', 1).toLower();
+        const bool isConsole = name.contains("quake") || name.contains("console");
+        const bool isPadToo = name.contains("scratch") || name == "magic" || name == "special" || name.isEmpty();
+        // By another name nobody knows what it is, and then the key may do the opposite.
+        if (!isConsole && !isPadToo)
+            return {};
+        if (isConsole == isPad)
+            continue;
+        place.isOpen = true;
+        place.isHere = monitor.focused;
+        place.workspace = monitor.specialWorkspace;
+    }
+    return place;
 }
 
 const Binds::Bind *Binds::pressedBy(const QStringList &keys) const {

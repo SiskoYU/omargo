@@ -291,6 +291,31 @@ private slots:
         QCOMPARE(lines[1], QByteArray("--quiet transcribe-worker"));
     }
 
+    // While nothing can begin it isn't worth a look, and right after that it is.
+    void looksOnceNothingIsInTheWay() {
+        Studio studio;
+        studio.loadsFirst("{\"ok\":true,\"text\":\"Open the mail and\"}");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QStringList soFar;
+        bool busy = true;
+        voice.setMeanwhile([&](const Voice::Said &said) {
+            soFar << said.text;
+            return true;
+        }, [&busy] { return busy; });
+        voice.start(Voice::Always);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        studio.microphone.play(hiss(0.5) + ::voice(0.6));
+        QTRY_VERIFY(studio.isLoaded());
+        QTest::qWait(50);
+        studio.microphone.play(::voice(1.5));
+        QTest::qWait(150);
+        QCOMPARE(soFar.size(), 0);
+        QCOMPARE(studio.worked(), 0);
+        busy = false;
+        studio.microphone.play(::voice(0.05));
+        QTRY_COMPARE(soFar, QStringList{"Open the mail and"});
+    }
+
     // They go on talking, and what they said so far is there already.
     void hearsWhatWasSaidSoFar() {
         Studio studio;

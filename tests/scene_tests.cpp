@@ -168,6 +168,28 @@ private slots:
         QVERIFY(made(R"({"shape":"box","size":"1"})").picture({}, {}).isNull());
     }
 
+    // It is made in pieces, and nobody sees where one ends.
+    void aLargeOneIsWhole() {
+        const QSize large(1900, 1100);
+        const Scene scene = made(R"({"shape":"box","size":"4,3,0.1","color":"blue"})", R"(,"seen_from":"0,0")");
+        const QImage picture = scene.picture(large, scene.rest());
+        QCOMPARE(picture.size(), large);
+        int rows = 0;
+        for (int y = 0; y < large.height(); ++y) {
+            const QColor here = picture.pixelColor(large.width() / 2, y);
+            if (here.alpha() == 0)
+                continue;
+            ++rows;
+            if (const QColor other = picture.pixelColor(large.width() / 2, large.height() / 2); here.alpha() == 255 && (qAbs(here.blue() - other.blue()) > 30 || qAbs(here.red() - other.red()) > 30))
+                QFAIL(qPrintable(QString("row %1 is %2, and not %3").arg(y).arg(here.name(), other.name())));
+        }
+        QVERIFY2(rows > large.height() * 0.8, qPrintable(QString::number(rows)));
+        QCOMPARE(picture.pixelColor(2, 2).alpha(), 0);
+        // Hardly any rows at all.
+        for (const int height : {1, 2, 3, 5})
+            QCOMPARE(scene.picture({40, height}, scene.rest()).size(), QSize(40, height));
+    }
+
     // To look at it: with OMARGO_TEST_PICTURES it is kept there.
     void anEngineWithItsNames() {
         const Scene scene = made(R"(

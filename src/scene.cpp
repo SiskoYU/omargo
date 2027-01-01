@@ -8,6 +8,7 @@
 #include <QtMath>
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -18,6 +19,9 @@ namespace {
 constexpr int around = 56; // Flat sides of something round.
 constexpr int finer = 2; // It is drawn this much larger, and then made smaller: smooth edges.
 constexpr qsizetype mostTriangles = 160000;
+// Of those larger pixels, in one piece. A whole monitor at once took half a gigabyte for
+// every picture of it.
+constexpr qsizetype mostAtOnce = 1 << 19;
 
 const QList<std::pair<QString, QColor>> &palette() {
     static const QList<std::pair<QString, QColor>> all{
@@ -560,14 +564,23 @@ QImage Scene::picture(const QSize &size, const View &view) const {
     QImage image(size, QImage::Format_ARGB32_Premultiplied);
     uchar *const pixels = image.bits();
     const qsizetype lineLength = image.bytesPerLine();
-    const auto rows = [&](int from, int to) {
-        struct Seen {
-            float z = -std::numeric_limits<float>::max();
-            int part = -1;
-            QVector3D normal;
-        };
+    struct Seen {
+        float z = -std::numeric_limits<float>::max();
+        int part = -1;
+        QVector3D normal;
+    };
+    // Used again for the next piece.
+    struct Room {
+        std::vector<Seen> nearest;
+        std::vector<Light> light;
+        std::vector<float> cover;
+    };
+    const auto rows = [&](int from, int to, Room &room) {
         const int top = from * finer, high = (to - from) * finer;
-        std::vector<Seen> nearest(size_t(width) * high);
+        std::vector<Seen> &nearest = room.nearest;
+        std::vector<Light> &light = room.light;
+        std::vector<float> &cover = room.cover;
+        nearest.assign(size_t(width) * high, Seen());
         const auto lower = [top](Spot spot) {
             spot.y -= float(top);
             return spot;
@@ -586,8 +599,8 @@ QImage Scene::picture(const QSize &size, const View &view) const {
             }
         }
         // Only what is seen in the end is lit.
-        std::vector<Light> light(nearest.size(), Light{0, 0, 0});
-        std::vector<float> cover(nearest.size(), 0);
+        light.assign(nearest.size(), Light{0, 0, 0});
+        cover.assign(nearest.size(), 0);
         for (int y = 0; y < high; y += finer)
             for (int x = 0; x < width; x += finer) {
                 const size_t at[]{size_t(y) * width + x, size_t(y) * width + x + 1, size_t(y + 1) * width + x, size_t(y + 1) * width + x + 1};
@@ -644,21 +657,23 @@ QImage Scene::picture(const QSize &size, const View &view) const {
         }
     };
     constexpr int workers = 4;
+    const int pieces = qMin(size.height(), qMax(workers, int(qsizetype(width) * height / mostAtOnce) + 1));
+    std::atomic<int> next = 0;
+    const auto work = [&] {
+        Room room;
+        for (int i = next++; i < pieces; i = next++)
+            rows(int(qint64(size.height()) * i / pieces), int(qint64(size.height()) * (i + 1) / pieces), room);
+    };
     QSemaphore done;
     int others = 0;
-    for (int i = 1; i < workers; ++i) {
-        const int from = size.height() * i / workers, to = size.height() * (i + 1) / workers;
-        // With nobody free it does all of it by itself.
-        if (from < to && QThreadPool::globalInstance()->tryStart([&, from, to] {
-                rows(from, to);
+    // With nobody free it does all of it by itself.
+    for (int i = 1; i < workers; ++i)
+        if (QThreadPool::globalInstance()->tryStart([&] {
+                work();
                 done.release();
             }))
             ++others;
-        else if (from < to)
-            rows(from, to);
-    }
-    if (size.height() >= workers)
-        rows(0, size.height() / workers);
+    work();
     done.acquire(others);
     return image;
 }
