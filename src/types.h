@@ -211,6 +211,8 @@ struct Action {
     QStringList gone; // or when none of these is there any more.
     // Click: on what the wait before it was for, which has no number yet.
     bool awaited = false;
+    // Wait, and the click after it: the model wrote only the click, with no more than a name.
+    bool byName = false;
 
     bool usesPointer() const {
         return type == Click || type == DoubleClick || type == RightClick || type == MiddleClick || type == Hover
@@ -220,11 +222,17 @@ struct Action {
 
 // Something drawn on the desktop to show the user where to look.
 struct Mark {
-    QString shape; // circle, box, arrow, or note.
+    QString shape; // circle, box, arrow, note or highlight; pen and model are drawn, and point at nothing.
     QString color; // red, green…; empty for the theme's own.
     QRect box;
     QString label;
     int number = 0; // For a sequence; 0 shows none.
+    bool listed = false; // Its label goes in a list at the side, and only its number is there.
+    // pen: where it goes, and how.
+    QList<QPoint> line;
+    int thick = 5;
+    bool closed = false, filled = false, straight = false, arrow = false;
+    QJsonObject model; // model: as Scene reads it.
 };
 
 Q_DECLARE_METATYPE(Window)

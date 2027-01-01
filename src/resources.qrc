@@ -16,6 +16,7 @@
         <file>Look.qml</file>
         <file>Main.qml</file>
         <file>MarkItem.qml</file>
+        <file>MarkList.qml</file>
         <file>Mark.qml</file>
         <file>Markdown.js</file>
         <file>Marks.js</file>
@@ -34,6 +35,7 @@
         <file>PanelNotice.qml</file>
         <file>PanelQuestion.qml</file>
         <file>PanelStrip.qml</file>
+        <file>PenLine.qml</file>
         <file>Picker.qml</file>
         <file>Placement.qml</file>
         <file>ProviderCard.qml</file>

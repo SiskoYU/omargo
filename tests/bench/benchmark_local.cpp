@@ -380,7 +380,10 @@ public:
         QList<Mark> marks;
         for (const QVariant &one : desk.assistant.marks()) {
             const QVariantMap mark = one.toMap();
-            marks << Mark{mark["shape"].toString(), {}, {mark["x"].toInt(), mark["y"].toInt(), mark["width"].toInt(), mark["height"].toInt()}, {}, 0};
+            Mark drawn;
+            drawn.shape = mark["shape"].toString();
+            drawn.box = {mark["x"].toInt(), mark["y"].toInt(), mark["width"].toInt(), mark["height"].toInt()};
+            marks << drawn;
         }
         desk.assistant.stop();
         rest(100);

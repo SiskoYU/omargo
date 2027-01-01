@@ -351,6 +351,41 @@ void Decider::look(const Look &at, int within, const std::function<void(const Se
     });
 }
 
+void Decider::pick(const QString &said, const QString &name, const QStringList &controls, const std::function<void(int, const QString &)> &done) {
+    // Google takes no more than 255, and with one of them there is nothing to pick.
+    constexpr qsizetype most = 250;
+    if (!looks() || controls.isEmpty() || controls.size() > most) {
+        done(-1, QStringLiteral("not asked"));
+        return;
+    }
+    withKey([this, said, name, controls, done](const QString &key) {
+        if (key.isEmpty() || !looks()) {
+            done(-1, QStringLiteral("not asked"));
+            return;
+        }
+        QJsonObject list{{none, "None of these, or it isn't clear which"}};
+        for (qsizetype i = 0; i < controls.size(); ++i)
+            list["c" + QString::number(i + 1)] = controls[i].left(120);
+        const auto quoted = [](const QString &text) { return QString::fromUtf8(QJsonDocument(QJsonArray{text.simplified().left(600)}).toJson(QJsonDocument::Compact)); };
+        const QString text = "An assistant works on the PC of a user. The user said: " + quoted(said) + "\nIts plan says that the next click is on: " + quoted(name) + "\nThese controls are on the screen now.";
+        const QJsonObject questions{{"control", choice("Which of the controls does the plan mean? Its name can be a little different from what the plan says. Pick one only when it plainly is that one.", list)}};
+        const auto since = std::make_shared<QElapsedTimer>();
+        since->start();
+        m_requests.postJson(m_places.gemini, {{"model", "gemini-decision-2"}, {"input", text}, {"questions", questions}}, {{"x-goog-api-key", key.toUtf8()}}, m_places.within, [this, controls, since, done](const JsonAnswer &reply) {
+            if (!reply.ok()) {
+                noteTrouble(reply);
+                done(-1, reply.status == 0 ? QStringLiteral("no answer after %1 ms").arg(since->elapsed()) : QStringLiteral("error %1").arg(reply.status));
+                return;
+            }
+            setTrouble({});
+            const Pick pick = picked(reply.body.value("answers").toObject(), "control");
+            const int which = pick.what.startsWith('c') ? pick.what.mid(1).toInt() - 1 : -1;
+            const bool enough = which >= 0 && which < controls.size() && pick.sure >= surer;
+            done(enough ? which : -1, QStringLiteral("%1 (%2%), after %3 ms").arg(which < 0 ? QStringLiteral("none of them") : enough ? QStringLiteral("one of them") : QStringLiteral("one of them, which isn't enough")).arg(qRound(pick.sure * 100)).arg(since->elapsed()));
+        });
+    });
+}
+
 Decider::Seen Decider::saw(const QJsonObject &answers) {
     // Without an answer to one of them it is as unsure as can be.
     const auto chance = [&](const char *question, double otherwise) {

@@ -97,6 +97,8 @@ public:
     static QRect closeTo(const QPoint &point);
     // How different two pictures of the same size look, 0 to 255, at a glance.
     static qreal difference(const QImage &one, const QImage &other);
+    // As the AI gets a picture of the screen.
+    static QByteArray encoded(const QImage &picture);
     // Blacks out the windows nobody may see, in a picture of region.
     static void mask(QImage *picture, const QRect &region, const QList<Window> &windows, const QStringList &privateApps);
 

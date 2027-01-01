@@ -570,6 +570,10 @@ QStringList Apps::called(const QString &name, const QStringList &folders) {
     const QString whole = asked.join(QString());
     if (whole.size() < 3)
         return {};
+    // "Journal entry.xlsx" is no "entry.js".
+    static const QStringList kinds{"pdf", "xls", "xlsx", "xlsm", "ods", "csv", "doc", "docx", "odt", "rtf", "txt", "md", "ppt", "pptx", "odp", "png", "jpg", "jpeg", "svg", "webp", "gif", "mp3", "mp4", "mkv", "zip", "html", "json"};
+    const QString kind = QFileInfo(name.trimmed()).suffix().toLower();
+    const bool hasKind = kinds.contains(kind);
     struct Found { int fits; QDateTime changed; QString path; };
     QList<Found> found;
     QElapsedTimer clock;
@@ -578,6 +582,9 @@ QStringList Apps::called(const QString &name, const QStringList &folders) {
         QDirIterator walk(folder, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDirIterator::Subdirectories);
         while (walk.hasNext() && clock.elapsed() < 250) {
             const QFileInfo file = walk.nextFileInfo();
+            // What programs put there by the thousands is nobody's document.
+            if (file.filePath().contains("/node_modules/") || (hasKind && file.suffix().compare(kind, Qt::CaseInsensitive) != 0))
+                continue;
             const QStringList full = words(file.fileName()), base = words(file.isDir() ? file.fileName() : file.completeBaseName());
             const QString joined = base.join(QString());
             const int fits = joined == whole || full.join(QString()) == whole ? 3

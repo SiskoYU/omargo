@@ -92,6 +92,10 @@ public:
     // Within: milliseconds.
     void look(const Look &at, int within, const std::function<void(const Seen &seen)> &done);
 
+    // Which of these controls the AI means by a name that none of them has exactly, by its
+    // place in the list: -1 when it isn't sure.
+    void pick(const QString &said, const QString &name, const QStringList &controls, const std::function<void(int which, const QString &why)> &done);
+
     // What it has to pick from, by the names of the questions.
     static QJsonObject questions(Apps &apps, const QList<Window> &windows);
     // What comes of what it picked.

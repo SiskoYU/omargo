@@ -372,6 +372,49 @@ private slots:
         QCOMPARE(place.ring.asked, 1);
     }
 
+    // The plan says what to click on, and it is called a little different.
+    void picksTheControlThatIsMeant() {
+        Place place;
+        const QStringList controls{"button: New order", "link: All orders", "button: Delete"};
+        const auto picked = [&](const QStringList &from) {
+            std::optional<int> found;
+            place.decider.pick("show me \"my\" orders", "Orders", from, [&found](int which, const QString &) { found = which; });
+            [&] { QTRY_VERIFY(found); }();
+            return *found;
+        };
+        const auto answers = [&](const QString &choice, double chance) {
+            place.server.answers = {{"control", QJsonObject{{"type", "choice"}, {"choice", choice}, {"confidence", 0.5}, {"probabilities", QJsonObject{{choice, chance}}}}}};
+        };
+        answers("c2", 0.97);
+        const qsizetype before = place.server.bodies.size();
+        // It goes by what they chose for the screen.
+        QCOMPARE(picked(controls), -1);
+        QCOMPARE(place.server.bodies.size(), before);
+        place.settings.setGlances(true);
+        QCOMPARE(picked(controls), 1);
+        QCOMPARE(place.server.bodies.size(), before + 1);
+        const QJsonObject body = place.server.bodies.last();
+        QCOMPARE(body["model"].toString(), QString("gemini-decision-2"));
+        QVERIFY2(body["input"].toString().contains("The user said: [\"show me \\\"my\\\" orders\"]\nIts plan says that the next click is on: [\"Orders\"]"), qPrintable(body["input"].toString()));
+        QVERIFY(QJsonDocument(body["questions"].toObject()).toJson().contains("link: All orders"));
+        // Not sure enough, none of them, or one that isn't there.
+        answers("c2", 0.8);
+        QCOMPARE(picked(controls), -1);
+        answers("none", 0.99);
+        QCOMPARE(picked(controls), -1);
+        answers("c9", 0.99);
+        QCOMPARE(picked(controls), -1);
+        place.server.answers = {};
+        QCOMPARE(picked(controls), -1);
+        place.server.status = 500;
+        QCOMPARE(picked(controls), -1);
+        // More than it takes.
+        const qsizetype asked = place.server.bodies.size();
+        QCOMPARE(picked(QStringList(251, "button: Next")), -1);
+        QCOMPARE(picked({}), -1);
+        QCOMPARE(place.server.bodies.size(), asked);
+    }
+
     // Only once the user turned that on as well, and only one of them can.
     void looksAtTheScreen() {
         Place place;

@@ -1,4 +1,5 @@
 #include "panelwindow.h"
+#include "sceneitem.h"
 
 #include <QDesktopServices>
 #include <QGuiApplication>
@@ -81,6 +82,7 @@ void PanelWindow::open(const QUrl &url) {
 PanelWindow *PanelWindow::setUp(QQmlEngine *engine) {
     static NoNetworkFactory offline;
     engine->setNetworkAccessManagerFactory(&offline);
+    SceneItem::registerType();
     auto *window = new PanelWindow({}, engine);
     engine->rootContext()->setContextProperty("panelWindow", window);
     // The carets stand still, and the timer that would make them blink redraws

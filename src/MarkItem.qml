@@ -1,11 +1,13 @@
 import QtQuick
 import QtQuick.Shapes
+import Omargo.Scene
 import "Marks.js" as Marks
 
-// One mark on the desktop: a ring or a box around something, an arrow at it, or
-// only a note, with its words on a plate of their own.
+// One mark on the desktop: a ring or a box around something, an arrow at it, a color over
+// it, or only a note, with its words on a plate of their own. Or what is drawn there: a
+// line as with a pen, or something in 3D.
 Item {
-    id: item
+    id: marked
 
     // {shape, color, x, y, width, height, label, number}, on this monitor.
     required property var mark
@@ -26,8 +28,8 @@ Item {
     opacity: place ? 1 : 0
 
     NumberAnimation {
-        running: item.fresh && item.place !== null
-        target: item
+        running: marked.fresh && marked.place !== null
+        target: marked
         property: "opacity"
         from: 0
         to: 1
@@ -37,17 +39,57 @@ Item {
     }
 
     Rectangle {
+        objectName: "highlight"
+        visible: marked.mark.shape === "highlight"
+        x: marked.around.x
+        y: marked.around.y
+        width: marked.around.width
+        height: marked.around.height
+        radius: Math.min(4, theme.radius)
+        color: Qt.alpha(marked.ink, 0.28)
+        border.width: 1
+        border.color: Qt.alpha(marked.ink, 0.7)
+    }
+
+    Loader {
+        active: !!marked.mark.pen
+        sourceComponent: PenLine {
+            pen: marked.mark.pen
+            ink: marked.ink
+            casing: marked.casing
+            fresh: marked.fresh
+            shown: marked.place !== null
+        }
+    }
+    Loader {
+        active: !!marked.mark.model
+        x: marked.mark.x
+        y: marked.mark.y
+        sourceComponent: SceneItem {
+            objectName: "scene"
+            width: marked.mark.width
+            height: marked.mark.height
+            model: marked.mark.model
+            surface: Look.surface
+            ink: Look.text
+            edge: Look.line
+            radius: Math.max(theme.radius, 0)
+            font.pixelSize: Look.body
+        }
+    }
+
+    Rectangle {
         id: outer
         objectName: "ring"
-        visible: item.ring
-        x: item.around.x - 1.5
-        y: item.around.y - 1.5
-        width: item.around.width + 3
-        height: item.around.height + 3
+        visible: marked.ring
+        x: marked.around.x - 1.5
+        y: marked.around.y - 1.5
+        width: marked.around.width + 3
+        height: marked.around.height + 3
         color: "transparent"
-        radius: item.mark.shape === "circle" ? height / 2 : theme.radius > 0 ? theme.radius + 1.5 : 0
+        radius: marked.mark.shape === "circle" ? height / 2 : theme.radius > 0 ? theme.radius + 1.5 : 0
         border.width: 6
-        border.color: item.casing
+        border.color: marked.casing
 
         Rectangle {
             anchors.fill: parent
@@ -55,12 +97,12 @@ Item {
             color: "transparent"
             radius: Math.max(0, outer.radius - 1.5)
             border.width: 3
-            border.color: item.ink
+            border.color: marked.ink
         }
 
         // It closes in on what it marks, once.
         NumberAnimation on scale {
-            running: item.fresh && item.ring && item.place !== null
+            running: marked.fresh && marked.ring && marked.place !== null
             from: 1 + 24 / Math.max(80, outer.width)
             to: 1
             duration: 180
@@ -72,29 +114,29 @@ Item {
     Shape {
         id: arrow
         objectName: "arrow"
-        readonly property var line: visible ? Marks.arrow(item.place, item.around) : { from: Qt.point(0, 0), to: Qt.point(0, 0), bend: Qt.point(0, 0), one: Qt.point(0, 0), other: Qt.point(0, 0) }
+        readonly property var line: visible ? Marks.arrow(marked.place, marked.around) : { from: Qt.point(0, 0), to: Qt.point(0, 0), bend: Qt.point(0, 0), one: Qt.point(0, 0), other: Qt.point(0, 0) }
 
-        visible: item.mark.shape === "arrow" && item.place !== null
+        visible: marked.mark.shape === "arrow" && marked.place !== null
         preferredRendererType: Shape.CurveRenderer
 
-        ArrowLine { strokeColor: item.casing; strokeWidth: 7; line: arrow.line }
-        ArrowLine { strokeColor: item.ink; strokeWidth: 3.5; line: arrow.line }
+        ArrowLine { strokeColor: marked.casing; strokeWidth: 7; line: arrow.line }
+        ArrowLine { strokeColor: marked.ink; strokeWidth: 3.5; line: arrow.line }
     }
 
     Rectangle {
         id: plate
         objectName: "plate"
-        readonly property bool numbered: item.mark.number > 0
+        readonly property bool numbered: marked.mark.number > 0
 
         visible: words.text !== "" || numbered
-        x: item.place ? item.place.x : 0
-        y: item.place ? item.place.y : 0
+        x: marked.place ? marked.place.x : 0
+        y: marked.place ? marked.place.y : 0
         width: row.width + (words.visible ? (numbered ? 18 : 24) : 8)
         height: Math.max(row.height + (words.visible ? 14 : 8), 32)
         color: Look.surface
         radius: theme.radius
         border.width: 2
-        border.color: item.ink
+        border.color: marked.ink
 
         Row {
             id: row
@@ -109,13 +151,13 @@ Item {
                 width: Math.max(24, number.implicitWidth + 10)
                 height: 24
                 radius: Math.max(0, theme.radius - 3)
-                color: item.ink
+                color: marked.ink
 
                 Text {
                     id: number
                     anchors.centerIn: parent
-                    text: Number(item.mark.number || 0).toLocaleString(Qt.locale(), "f", 0)
-                    color: item.contrasting
+                    text: Number(marked.mark.number || 0).toLocaleString(Qt.locale(), "f", 0)
+                    color: marked.contrasting
                     font.pixelSize: Look.body
                     font.weight: Font.DemiBold
                 }
@@ -125,7 +167,7 @@ Item {
                 visible: text !== ""
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.min(Math.ceil(measure.width) + 2, 300)
-                text: item.mark.label || ""
+                text: marked.mark.label || ""
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
                 maximumLineCount: 6

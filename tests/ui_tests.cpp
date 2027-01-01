@@ -5109,6 +5109,61 @@ private slots:
         QCOMPARE(ui.panel()->property("taken").toInt(), 0);
     }
 
+    // Lines as with a pen, something in 3D, a color over a part, and the labels together.
+    void whatIsDrawnOverTheScreen() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left");
+        const auto pen = [](const QList<QPoint> &points, const char *color, bool closed = false, bool arrow = false, const char *label = "") {
+            QVariantList line;
+            QRect box;
+            for (const QPoint &at : points) {
+                line << QVariant(at);
+                box |= QRect(at, QSize(1, 1));
+            }
+            return QVariantMap{{"shape", "pen"}, {"color", color}, {"x", box.x()}, {"y", box.y()}, {"width", box.width()}, {"height", box.height()}, {"label", label}, {"line", line}, {"thick", 6},
+                               {"closed", closed}, {"filled", closed}, {"arrow", arrow}, {"begins", 0}, {"takes", 120}};
+        };
+        QVariantMap one = mark("highlight", QRect(60, 60, 160, 30), "The total of this month", 1), two = mark("circle", QRect(300, 60, 90, 30), "What was paid", 2);
+        one["listed"] = two["listed"] = true;
+        two["color"] = "green";
+        const QVariantMap engine = QJsonDocument::fromJson(R"({"title":"A wheel","parts":[{"shape":"tube","size":"0.6,2,1.5","along":"z","color":"black","label":"Tyre"},
+            {"shape":"box","size":"0.1,3,0.2","color":"silver","copies":5,"around":"z","label":"Spoke"},{"shape":"cylinder","size":"0.9,0.3","along":"z","color":"gold","label":"Hub"}]})").object().toVariantMap();
+        QVariantMap model = mark("model", QRect(470, 140, 460, 320), "");
+        model["model"] = engine;
+        ui.set("marks", QVariantList{one, two, model, pen({{60, 200}, {140, 160}, {220, 240}, {300, 180}}, "orange", false, true, "It goes up"), pen({{100, 320}, {200, 300}, {220, 400}, {90, 420}}, "blue", true)});
+        QTRY_VERIFY(left->isVisible());
+        const auto all = [&](const QString &name) {
+            QList<QQuickItem *> found;
+            walk(left->contentItem(), [&](QQuickItem *one) {
+                if (one->objectName() == name && one->isVisible())
+                    found << one;
+            });
+            return found;
+        };
+        QTRY_COMPARE(all("pen").size(), 2);
+        QTRY_COMPARE(all("pen").first()->property("drawn").toReal(), 1.0);
+        QCOMPARE(all("highlight").size(), 1);
+        QCOMPARE(all("scene").size(), 1);
+        // The labels are in the list, and only their numbers at the marks.
+        QCOMPARE(all("markList").size(), 1);
+        QTest::qWait(600); // The plates have come up by then.
+        const QImage first = left->grabWindow();
+        QTest::qWait(700);
+        const QImage later = left->grabWindow();
+        QVERIFY(!first.isNull());
+        // It turns, and what is drawn with a pen stays as it is.
+        QVERIFY(first.copy(480, 180, 440, 260) != later.copy(480, 180, 440, 260));
+        QCOMPARE(first.copy(40, 150, 300, 300), later.copy(40, 150, 300, 300));
+        if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty()) {
+            QImage picture(later.size(), QImage::Format_RGB32);
+            picture.fill(QColor("#e9ecef"));
+            QPainter(&picture).drawImage(0, 0, later);
+            picture.save(path + "/drawing.png");
+        }
+        ui.set("marks", QVariantList());
+        QTRY_VERIFY(!left->isVisible());
+    }
+
     void marksAreSeenOnEveryBackground() {
         const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES");
         for (const bool light : {false, true}) {

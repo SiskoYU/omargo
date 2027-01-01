@@ -107,6 +107,8 @@ QRect around(const QPoint &point, const QSize &size) {
 // The buttons of a dialog are at the bottom of it.
 QRect Eyes::closeTo(const QPoint &point) { return {point - QPoint(dialogSize.width() / 2, dialogSize.height() - 60), dialogSize}; }
 
+QByteArray Eyes::encoded(const QImage &picture) { return encode(picture, false); }
+
 qreal Eyes::difference(const QImage &one, const QImage &other) {
     if (one.size() != other.size() || one.isNull())
         return 255;

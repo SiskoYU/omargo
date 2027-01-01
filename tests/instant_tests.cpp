@@ -1242,6 +1242,17 @@ private slots:
         QFETCH(int, wish);
         QCOMPARE(int(Instant::saving(said)), wish);
     }
+    // In the middle of more, and the last counts.
+    void knowsWhatToDoWithUnsavedWorkInPassing() {
+        const auto wish = [](const char *said) { return Instant::savingIn(QString::fromUtf8(said)); };
+        for (const char *said : {"Close the drawing and don't save it", "Close the window without saving", "sluit de tekening zonder op te slaan", "Close it. Don't save the changes.", "Close the editor, don't save.",
+                                 "Sluit het venster en niet opslaan", "Save it. No, don't save it", "Don't save"})
+            QVERIFY2(wish(said) == Instant::Saving::Leave, said);
+        for (const char *said : {"Save it and close the drawing", "Don't save it. No, save it", "sla het op en sluit het venster"})
+            QVERIFY2(wish(said) == Instant::Saving::Save, said);
+        for (const char *said : {"Close the drawing", "open the editor and write a letter", "", "save me a seat and close the door"})
+            QVERIFY2(wish(said) == Instant::Saving::Unsaid, said);
+    }
     void knowsWhatElseIsSaidOfIt() {
         for (const char *said : {"Don't save", "Niet opslaan", "Sla het niet op", "zonder op te slaan", "Je hoeft het niet te bewaren"})
             QVERIFY2(Instant::speaksOfSaving(said), said);
@@ -1360,6 +1371,9 @@ private slots:
         for (const char *said : {"log that", "Log that.", "Can you log that?", "Lock that.", "Blog that", "log dat even", "Omargo, log that please", "Log that, that went wrong", "Log that it asks me again.",
                                  "log that you did nothing with it", "Log that: something is wrong with the E", "Log dat hij weer om toestemming vraagt", "Log that it went wrong in the sheet", "put that in the log"})
             row(said, true);
+        // Written down with a wrong word.
+        for (const char *said : {"Lock this.", "lock this", "Okay, lock this", "logged this"})
+            row(said, true);
         row("Log that, and no.", true, "no.");
         row("log that and fix it", true, "fix it");
         row("Log that. Open Firefox", true, "Open Firefox");
@@ -1371,7 +1385,7 @@ private slots:
             row(said, true, "", true);
         }
         // With a mark of its own, or about something else.
-        for (const char *said : {"That's not right, log that", "log in", "log out", "lock it", "lock this", "look at that", "unlock that", "I told them to log that", "the log that he kept", "catalog that", "yes", "no", ""}) {
+        for (const char *said : {"That's not right, log that", "log in", "log out", "lock it", "lock this door", "look at this", "look at that", "unlock that", "I told them to log that", "the log that he kept", "catalog that", "yes", "no", ""}) {
             row(said, false);
             row(said, false, "", true);
         }
@@ -1460,11 +1474,27 @@ private slots:
         QTest::newRow("a word that ends in one") << "Show me the sand" << false;
         QTest::newRow("a long sentence with an end") << "Zoek op waar ik die ene foto van gisteren heb van." << false;
         QTest::newRow("nothing") << "" << false;
+        // The words to type are still to come.
+        for (const char *said : {"Okay, type.", "type", "Type this.", "Please type the following:", "click on the box and type", "I want you to write this down", "In the chat, write...",
+                                 "Put the following text.", "typ", "Oké, typ.", "Typ dit:", "Klik op het vak en schrijf", "schreib das folgendes"})
+            QTest::newRow(said) << said << (qstrcmp(said, "schreib das folgendes") != 0);
+        for (const char *said : {"Paste.", "Press enter.", "What is my blood type?", "Which type?", "Show me every file of that type.", "Type hello.", "Type: the roses need water.", "Write a letter.",
+                                 "What did I write?", "Did you put it in", "Welk type?"})
+            QTest::newRow(said) << said << (qstrcmp(said, "Did you put it in") == 0);
     }
     void knowsWhenMoreIsToCome() {
         QFETCH(QString, said);
         QFETCH(bool, more);
         QCOMPARE(Instant::isUnfinished(said), more);
+    }
+
+    void knowsWhenWordsAreAskedFor() {
+        for (const char *answer : {"What should I type?", "What should I type in the chat?", "The box is ready. What do you want me to type?", "Which text should I enter there?", "What exactly should I type, and where?",
+                                   "Wat zal ik typen?", "Wat moet ik daar typen?", "Welke tekst moet ik in het vak invullen?"})
+            QVERIFY2(Instant::asksForWords(QString::fromUtf8(answer)), answer);
+        for (const char *answer : {"I typed it. Shall I send it?", "What should I write about?", "What should I type about the garden?", "Which app should I type it in?", "I did what I should: type it.", "Waar zal ik het typen?",
+                                   "That is what you should type."})
+            QVERIFY2(!Instant::asksForWords(QString::fromUtf8(answer)), answer);
     }
 
     // Whoever asks something hears the answer, also when the AI thinks that they can

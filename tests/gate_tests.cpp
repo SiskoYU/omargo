@@ -209,7 +209,9 @@ private slots:
         add("command", {"Run", "Run as administrator", "Run in terminal", "Execute", "Uitvoeren", "Ausführen", "実行"});
 
         add("delete", {"Cancel|Delete", "Cancel and Delete", "Stop & Delete", "Stop and delete", "Annuleren en verwijderen", "De&leteAll", "De|ete"});
-        add("pay", {"No fee - Pay now"});
+        add("pay", {"No fee - Pay now", "Purchase now", "Confirm purchase", "Confirm purchase order", "Complete purchase", "Purchase 3 items", "Purchase order"});
+        // Where a program for bookkeeping keeps them.
+        add("", {"Purchase contracts", "Purchase orders", "All purchase orders", "Purchase agreements", "Purchase contract lines", "Purchase invoices"});
         add("send", {"Save|Send"});
         add("", {"Don't &Send", "Don't send", "Se|ect", "Undo-Send", "Do not sell or share", "Never send"});
         // What looks like it and must stay free.

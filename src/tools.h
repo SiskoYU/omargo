@@ -59,6 +59,8 @@ public:
     // A text with tabs, for where those go from one field to the next.
     static QList<Action> atTabs(Action action);
     static QList<Mark> marks(const QJsonObject &arguments, const Observation &seen, QString *error);
+    // What the `draw` tool draws over the screen: lines as with a pen, and a model in 3D.
+    static QList<Mark> drawing(const QJsonObject &arguments, const Observation &seen, QString *error);
     // What a "tell_when" call asks to look out for.
     struct Errand {
         QStringList done, failed; // The words for either.

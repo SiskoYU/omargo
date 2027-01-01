@@ -19,8 +19,15 @@ Window {
     readonly property bool pointerHere: assistant.pointerVisible && holds(assistant.pointer.x, assistant.pointer.y)
     readonly property var marks: assistant.marks.filter(mark => belongs(mark)).map(mark => ({
         shape: mark.shape || "box", color: mark.color || "", x: mark.x - corner.x, y: mark.y - corner.y, width: mark.width || 0,
-        height: mark.height || 0, label: mark.label || "", number: mark.number || 0
+        height: mark.height || 0, label: mark.listed ? "" : mark.label || "", number: mark.number || 0,
+        pen: mark.shape !== "pen" ? null : {
+            line: (mark.line || []).map(at => ({ x: at.x - corner.x, y: at.y - corner.y })), thick: mark.thick || 5, closed: mark.closed || false,
+            filled: mark.filled || false, straight: mark.straight || false, arrow: mark.arrow || false, begins: mark.begins || 0, takes: mark.takes || 0
+        },
+        model: mark.shape === "model" ? mark.model : null
     }))
+    // Labels that go together at the side.
+    readonly property var listed: assistant.marks.filter(mark => belongs(mark) && mark.listed && (mark.label || "") !== "")
     // The marks that were here already: they stay as they are when another comes.
     property var known: []
 
@@ -57,7 +64,7 @@ Window {
     // Written out field by field: a mark that comes back from its item has them
     // in another order.
     function written(mark: var): string {
-        return JSON.stringify([mark.shape, mark.color, mark.x, mark.y, mark.width, mark.height, mark.label, mark.number]);
+        return JSON.stringify([mark.shape, mark.color, mark.x, mark.y, mark.width, mark.height, mark.label, mark.number, mark.pen, mark.model]);
     }
 
     function arrange() {
@@ -106,6 +113,15 @@ Window {
             required property var modelData
             mark: modelData
         }
+    }
+
+    MarkList {
+        id: list
+        objectName: "markList"
+        entries: overlay.listed
+        readonly property var place: Marks.aside(overlay.marks, { width: width, height: height }, { width: overlay.width, height: overlay.height, top: overlay.taken })
+        x: place.x
+        y: place.y
     }
 
     Rectangle {

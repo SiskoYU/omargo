@@ -95,6 +95,8 @@ public:
     // neither, and so is anything with more to it, except how or where to save.
     enum class Saving { Unsaid, Save, Leave };
     static Saving saving(const QString &said);
+    // The same in the middle of more: "close the drawing and don't save it". The last counts.
+    static Saving savingIn(const QString &said);
     // "Gooi maar weg" can be about anything in the room, and this can't.
     static bool speaksOfSaving(const QString &said);
     // "I'm sure", once Omargo asked whether they are.
@@ -108,7 +110,11 @@ public:
     static bool isAddressed(const QString &said);
     // "No, the other one", "nee, doe dat niet", also behind its name.
     static bool beginsWithNo(const QString &said);
-    // The end of it promises more: "open the browser and", "put it in the".
+    // "Okay, type": the words to type are still to come.
+    static bool announcesWords(const QString &said);
+    // "What should I type?", in an answer of the AI.
+    static bool asksForWords(const QString &answer);
+    // The end of it promises more: "open the browser and", "put it in the", "okay, type".
     static bool isUnfinished(const QString &said);
     // Whether they ask to be signed in somewhere: "log in", "kun je even inloggen?".
     // Denied when they say not to, or that they do it themselves. Neither is a

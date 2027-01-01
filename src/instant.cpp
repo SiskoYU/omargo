@@ -1160,6 +1160,15 @@ Instant::Saving Instant::saving(const QString &said) {
     return leaves ? Saving::Leave : keeps ? Saving::Save : Saving::Unsaid;
 }
 
+Instant::Saving Instant::savingIn(const QString &said) {
+    static const QRegularExpression between("[,.;:!]+\\s*|\\s+(?:and|but|en|maar)\\s+|\\s+(?=(?:without|zonder)\\b)", QRegularExpression::CaseInsensitiveOption);
+    Saving all = Saving::Unsaid;
+    for (const QString &part : said.split(between, Qt::SkipEmptyParts))
+        if (const Saving one = saving(part); one != Saving::Unsaid)
+            all = one;
+    return all;
+}
+
 bool Instant::speaksOfSaving(const QString &said) {
     static const QRegularExpression words("\\b(save|saving|keep|opslaan|op te slaan|op slaan|opgeslagen|sla\\b.*\\bop|bewaar|bewaren|bewaard)\\b");
     return words.match(wordsOf(said)).hasMatch();
@@ -1200,7 +1209,7 @@ Instant::Noted Instant::noted(const QString &said, bool logging, bool busy) {
         return {};
     constexpr auto options = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption | QRegularExpression::DotMatchesEverythingOption;
     // What a speech model makes of "log" now and then.
-    static const QRegularExpression form("^(?<before>.{0,40}?)\\b(?:log ?(?:that|this|it|dat|dit|het)|(?:lock|look|logged|blog) ?(?:that|dat))\\b(?: in(?:to)? (?:the |your |de |het |je )?(?:debug ?)?log(?:boek)?\\b)?(?<after>.*)$", options),
+    static const QRegularExpression form("^(?<before>.{0,40}?)\\b(?:log ?(?:that|this|it|dat|dit|het)|(?:lock|look|logged|blog) ?(?:that|dat)|(?:lock|logged|blog) this(?=\\W*$))\\b(?: in(?:to)? (?:the |your |de |het |je )?(?:debug ?)?log(?:boek)?\\b)?(?<after>.*)$", options),
         greeting("^(?:(?:omargo|hey|hé|hee|oh|ok|okay|oké|please|and|en|but|maar|now|nu|can you|could you|kun je|kan je|wil je|i want you to)\\b\\W*)*$", options),
         polite("^\\W*(?:(?:please|now|for me|thanks|thank you|omargo|even|maar|alsjeblieft|graag|nu|voor me)\\b\\W*)*$", options),
         goesOn("^\\s*(?:[.,;:!?…–—-]+\\s*)?(?:(?:and then|and|then|but|en dan|en|dan|maar)\\b\\W*)?", options),
@@ -1384,6 +1393,23 @@ bool Instant::wantsToKnow(const QString &said) {
     return false;
 }
 
+bool Instant::announcesWords(const QString &said) {
+    // Not "what does it type" or "my blood type": only as something to do.
+    static const QRegularExpression announces("(?:^|[,.;:!?]\\s*|\\b(?:and|then|to|please|just|now|okay|ok|oké|you|en|dan|even|nu|graag|wil je|und|et)\\s+)"
+                                              "(?:(?:type|write|enter|dictate|typ|type|schrijf|tik|schreib|tippe|écris|tape|escribe)"
+                                              "(?: (?:this|that|the following|this text|this down|down|in|dit|dat|deze tekst|het volgende|op|das|folgendes|ceci|esto))?"
+                                              "|(?:type|write|put|enter|say|typ|type|schrijf|zet|zeg) (?:the following|this text|the following text|het volgende|deze tekst|de volgende tekst))\\s*[.:,…-]*$",
+                                              QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    return announces.match(said.trimmed()).hasMatch();
+}
+
+bool Instant::asksForWords(const QString &answer) {
+    static const QRegularExpression asks("\\b(?:what(?: exactly)?|(?:what|which) (?:text|words|message|sentence)) (?:should|shall|do you want|would you like|can|may) (?:me|i|omargo)(?: to)? (?:type|enter)\\b(?! (?:about|with))[^.!?]*\\?"
+                                         "|\\b(?:wat|welke (?:tekst|woorden|zin)) (?:moet|zal|mag|kan) ik (?:daar |er |hier |voor je |precies )*(?:\\w+ )*?(?:typen|intypen|invullen)\\b[^.!?]*\\?",
+                                         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    return asks.match(answer).hasMatch();
+}
+
 bool Instant::isUnfinished(const QString &said) {
     static const QRegularExpression more("(,|-|…|\\.\\.\\.|\\b(and|or|but|the|a|an|to|in|on|at|of|for|with|from|then|that|because|if|when|my|en|of|maar|de|het|een|naar|op|aan|van|voor"
                                          "|met|uit|dan|dat|die|omdat|als|mijn|und|oder|aber|der|die|das|ein|eine|zu|im|auf|mit|von|für|et|ou|mais|le|la|les|un|une|à|dans|sur|avec|pour"
@@ -1391,6 +1417,8 @@ bool Instant::isUnfinished(const QString &said) {
                                          QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
     static const QRegularExpression whole("[.!?]$");
     const QString text = said.trimmed();
+    if (announcesWords(text))
+        return true;
     // Whisper puts a full stop behind everything, also behind "open the."
     return more.match(text).hasMatch() && !(whole.match(text).hasMatch() && text.count(' ') > 6);
 }

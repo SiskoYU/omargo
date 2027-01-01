@@ -495,6 +495,13 @@ private slots:
         QCOMPARE(called("CAFE"), QStringList("Downloads/café.txt"));
         QCOMPARE(called("work"), QStringList("Documents/work"));
         QVERIFY(called("holiday").isEmpty() && called("x").isEmpty() && called("").isEmpty());
+        // What programs put there by the thousands is no document, and a sheet is no script.
+        write("Documents/site/node_modules/entry/entry.js", 0);
+        write("Documents/site/entry.js", 0);
+        write("Downloads/Journal entry list.xlsx", 3);
+        QCOMPARE(called("journal entry.xlsx"), QStringList("Downloads/Journal entry list.xlsx"));
+        QCOMPARE(called("entry"), QStringList("Documents/site/entry.js"));
+        QVERIFY(called("entry lines.xlsx").isEmpty());
     }
 
     void nothingIsTypedIntoALockScreen() {
@@ -1176,16 +1183,15 @@ private slots:
         QTest::newRow("the target") << QByteArray(wait + R"({"do":"click","target":"Open button"})") << "";
         QTest::newRow("two in a row") << QByteArray(wait + R"({"do":"click","target":"Open"},)" + wait + R"({"do":"click","target":"Open"})") << "";
         QTest::newRow("keys after it") << QByteArray(wait + R"({"do":"click"},{"do":"key","keys":"Ctrl+W"})") << "";
-        QTest::newRow("another target") << QByteArray(wait + R"({"do":"click","target":"Delete"})") << "say where";
-        QTest::newRow("the other word") << QByteArray(wait + R"({"do":"click","target":"Failed"})") << "say where";
-        QTest::newRow("another kind") << QByteArray(wait + R"({"do":"double_click","target":"Open"})") << "say where";
-        QTest::newRow("gone") << QByteArray(R"({"do":"wait","gone":"Open"},{"do":"click","target":"Open"})") << "say where";
-        QTest::newRow("just a while") << QByteArray(R"({"do":"wait"},{"do":"click","target":"Open"})") << "say where";
-        QTest::newRow("a step in between") << QByteArray(wait + R"({"do":"scroll"},{"do":"click","target":"Open"})") << "say where";
+        QTest::newRow("no name at all") << QByteArray(R"({"do":"wait"},{"do":"click"})") << "say where";
+        QTest::newRow("a hover") << QByteArray(R"({"do":"hover","target":"Open"})") << "say where";
+        QTest::newRow("half a place") << QByteArray(R"({"do":"click","target":"Open","x":5})") << "say where";
+        QTest::newRow("a number after a name") << QByteArray(R"({"do":"click","target":"Open"},{"do":"click","element":1})") << "leave that for the next call";
         QTest::newRow("a number after it") << QByteArray(wait + R"({"do":"click"},{"do":"click","element":1})") << "leave that for the next call";
         QTest::newRow("a place after it") << QByteArray(wait + R"({"do":"click"},{"do":"type","x":5,"y":5,"text":"a"})") << "leave that for the next call";
         QTest::newRow("a form after it") << QByteArray(wait + R"({"do":"click"},{"do":"fill","text":"1=a"})") << "leave that for the next call";
-        QTest::newRow("too long together") << QByteArray(R"({"do":"wait","text":"Aa","amount":30000},{"do":"wait","text":"Bb","amount":30000},{"do":"wait","text":"Cc"})") << "more than a minute";
+        QTest::newRow("too long together") << QByteArray(R"({"do":"wait","text":"Aa","amount":30000},{"do":"wait","text":"Bb","amount":30000},{"do":"wait","text":"Cc","amount":30000},)"
+                                                             R"({"do":"wait","text":"Dd","amount":30000},{"do":"wait","text":"Ee"})") << "more than two minutes";
     }
     void anAwaitedClick() {
         QFETCH(QByteArray, steps);
@@ -1201,6 +1207,66 @@ private slots:
         QCOMPARE(found[1].type, Action::Click);
         QVERIFY(found[1].awaited && !found[1].hasPosition && found[1].element == 0);
         QCOMPARE(found[1].target, QString("Open"));
+    }
+
+    // Further on in the plan it has no number yet, and its name is enough.
+    void aClickByName_data() {
+        QTest::addColumn<QByteArray>("steps");
+        QTest::addColumn<QStringList>("kinds"); // Of all that is done for it.
+        const QByteArray wait = R"({"do":"wait","text":"Open|Failed"},)";
+        QTest::newRow("after a click") << QByteArray(R"({"do":"click","element":1},{"do":"click","target":"Delete"})") << QStringList{"click", "wait Delete", "click Delete"};
+        QTest::newRow("another target") << QByteArray(wait + R"({"do":"click","target":"Delete"})") << QStringList{"wait Open", "wait Delete", "click Delete"};
+        QTest::newRow("another kind") << QByteArray(wait + R"({"do":"double_click","target":"Open"})") << QStringList{"wait Open", "wait Open", "double Open"};
+        QTest::newRow("gone") << QByteArray(R"({"do":"wait","gone":"Open"},{"do":"click","target":"Open"})") << QStringList{"gone Open", "wait Open", "click Open"};
+        QTest::newRow("a step in between") << QByteArray(wait + R"({"do":"scroll"},{"do":"click","target":"Open"})") << QStringList{"wait Open", "scroll", "wait Open", "click Open"};
+        QTest::newRow("a whole plan") << QByteArray(R"({"do":"click","element":1},{"do":"click","target":"Orders"},{"do":"click","target":"New"},{"do":"type","text":"Chair"},{"do":"right_click","target":"Save"})")
+                                      << QStringList{"click", "wait Orders", "click Orders", "wait New", "click New", "type", "wait Save", "right Save"};
+    }
+    void aClickByName() {
+        QFETCH(QByteArray, steps);
+        QFETCH(QStringList, kinds);
+        FakeHyprland desktop;
+        QString error;
+        QStringList found;
+        for (const Action &action : Tools::actions(QJsonDocument::fromJson("{\"steps\":[" + steps + "]}").object(), twoWindows(desktop), &error)) {
+            const QString name = action.awaited ? ' ' + action.target : QString();
+            found << (action.type == Action::Wait ? (action.words.isEmpty() ? "gone " + action.gone.first() : "wait " + action.words.first()) : action.type == Action::Click ? "click" + name
+                      : action.type == Action::DoubleClick ? "double" + name : action.type == Action::RightClick ? "right" + name : action.type == Action::Scroll ? QString("scroll") : QString("type"));
+            QVERIFY(!action.awaited || (!action.hasPosition && action.element == 0));
+        }
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(found, kinds);
+    }
+
+    // What the AI draws with a pen, from the picture it saw to the desktop.
+    void aDrawing() {
+        FakeHyprland desktop;
+        const Observation seen = twoWindows(desktop);
+        QString error;
+        const auto read = [&](const QByteArray &json) {
+            error.clear();
+            return Tools::drawing(QJsonDocument::fromJson(json).object(), seen, &error);
+        };
+        QList<Mark> found = read(R"({"strokes":[{"points":"10,20 30,40, 50,20","color":"red","arrow":true,"label":"Here"},{"points":[[5,5],[9,9]],"width":900,"closed":true}]})");
+        QVERIFY2(error.isEmpty() && found.size() == 2, qPrintable(error));
+        QCOMPARE(found[0].shape, QString("pen"));
+        QCOMPARE(found[0].line, QList<QPoint>({seen.toDesktop(QPointF(10, 20)).toPoint(), seen.toDesktop(QPointF(30, 40)).toPoint(), seen.toDesktop(QPointF(50, 20)).toPoint()}));
+        QVERIFY(found[0].arrow && !found[0].closed && found[0].thick == 5 && found[0].color == "red" && found[0].box.contains(found[0].line[1]));
+        QVERIFY(found[1].closed && found[1].thick == 60);
+        // Only words, at one point.
+        found = read(R"({"strokes":[{"points":"10,20","label":"Look"}]})");
+        QCOMPARE(found.value(0).shape, QString("note"));
+        // Nothing clears it, and that is no mistake.
+        QVERIFY(read("{}").isEmpty() && error.isEmpty());
+        for (const char *wrong : {R"({"strokes":[{"points":"10,20"}]})", R"({"strokes":[{"color":"red"}]})", R"({"strokes":[{"points":"10,20 99999,40"}]})", R"({"model":{"parts":[{"shape":"teapot"}]}})"})
+            QVERIFY2(read(wrong).isEmpty() && !error.isEmpty(), wrong);
+        // In the middle when it says no place, and all of it on the screen.
+        const QByteArray parts = R"("parts":[{"shape":"box","size":"1"}])";
+        found = read("{\"model\":{" + parts + "}}");
+        QVERIFY(found.size() == 1 && found[0].shape == "model" && found[0].model.contains("parts"));
+        QVERIFY(seen.region.contains(found[0].box) && (found[0].box.center() - seen.region.center()).manhattanLength() < 3);
+        found = read("{\"model\":{\"x\":600,\"y\":300,\"width\":30,\"height\":30," + parts + "}}");
+        QVERIFY2(found.size() == 1 && seen.region.contains(found[0].box) && found[0].box.width() >= 400, qPrintable(error));
     }
 
     void anErrand() {
