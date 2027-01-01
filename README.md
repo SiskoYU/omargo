@@ -98,6 +98,8 @@ When you'd rather click things yourself, ask where something is (*"Where do I tu
 
 ![Asked where to turn on dark mode, Omargo marks both steps in Chromium Settings with a numbered arrow and circle without clicking](docs/pointing.png)
 
+It works the other way round too: point at something with your mouse and ask *"what is this?"* or *"make this shorter"*. Omargo tells your AI where the mouse was when you said it.
+
 ### Shortcuts & CLI
 
 | Key | Action |

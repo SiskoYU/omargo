@@ -885,6 +885,30 @@ QList<Action> Tools::atTabs(Action action) {
     return found;
 }
 
+// A small model sometimes loses the braces: ["type", "target: A1", "text: Monday"]. Only when
+// each of them is plain is that a list of steps, and otherwise it stays as it was.
+static QJsonArray withBraces(const QJsonArray &list) {
+    static const QRegularExpression pair("^\\s*(do|element|x|y|to_x|to_y|target|text|keys|direction|amount|window|risk)\\s*: ?(.*)$", QRegularExpression::DotMatchesEverythingOption);
+    QJsonArray steps;
+    QJsonObject step;
+    for (const QJsonValue &one : list) {
+        if (!one.isString())
+            return list;
+        const auto found = pair.match(one.toString());
+        const QString kind = found.hasMatch() && found.captured(1) == "do" ? found.captured(2).trimmed() : one.toString().trimmed();
+        if (types().contains(kind)) {
+            if (!step.isEmpty())
+                steps << step;
+            step = {{"do", kind}};
+        } else if (found.hasMatch() && !step.isEmpty() && !step.contains(found.captured(1))) {
+            step[found.captured(1)] = found.captured(2);
+        } else {
+            return list;
+        }
+    }
+    return step.isEmpty() ? list : (steps << step, steps);
+}
+
 QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &seen, QString *error, const Binds *binds) {
     QList<Action> found;
     const QJsonValue steps = arguments.value("steps");
@@ -892,6 +916,7 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
     QJsonArray list = steps.isString() ? QJsonDocument::fromJson(steps.toString().toUtf8()).array() : steps.toArray();
     if (list.isEmpty() && arguments.contains("do"))
         list = {arguments};
+    list = withBraces(list);
     if (list.isEmpty()) {
         // One that hears only that it is wrong writes the same again.
         const QString example = R"("steps": [{"do": "open", "text": "Firefox"}])";

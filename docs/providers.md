@@ -61,6 +61,7 @@ Before you activate any provider that sends data off your PC, Omargo displays a 
 
 - **Screenshots** of the active monitor (or active window only, configurable in **Settings → Privacy**), with private apps blacked out.
 - **Open window titles** (private apps appear only as a hidden placeholder) and the **controls and field values** of the active window — never password fields.
+- **Where your mouse was** when you asked, so you can point at something and say *"this"*. A model on your PC only gets that with a short request.
 - **Your custom instructions** and **desktop shortcut descriptions**.
 - **For subscriptions and API keys only:** your list of installed app names (excluding private apps) and off-screen controls on web pages so the AI doesn't need to scroll blindly.
 - **For the optional [quick help](#quick-help-with-simple-requests):** your request goes to Google or TypeSafe too, and with the quick look turned on, pictures of your screen go to Google.

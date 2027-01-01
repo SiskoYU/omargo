@@ -113,6 +113,9 @@ struct Observation {
     QImage image;
     QByteArray encoded;
     QString mimeType;
+    // For who can take more than the model in use, when that gets a smaller one.
+    QByteArray larger;
+    QByteArray forOthers() const { return larger.isEmpty() ? encoded : larger; }
     QImage full;
     QRect region;
     Window window;

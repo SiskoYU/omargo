@@ -17,6 +17,7 @@
 #include "binds.h"
 #include "circles.h"
 #include "compact.h"
+#include "coordinates.h"
 #include "commandline.h"
 #include "debuglog.h"
 #include "decider.h"
@@ -293,6 +294,8 @@ struct Assistant::Private : QObject {
         bool alone = true; // As in Voice::Said.
         // What they had in front of them when they said it.
         Window front = {};
+        // Where their mouse was then. Not when it was Omargo that put it there.
+        std::optional<QPoint> mouse = {};
         // For what was said while it was at work: what the small model made of that, if anything.
         std::optional<Decider::Meant> meant = {};
     };
@@ -684,8 +687,14 @@ struct Assistant::Private : QObject {
         connect(parts.voice, &Voice::failed, this, &Private::heardNothing);
         connect(parts.voice, &Voice::speakingChanged, this, [this] {
             // Somebody starts talking, so there is a second or two to get ready.
-            if (!this->parts.voice->speaking())
+            // What they point at goes by where the mouse is at the end of that, and until then
+            // by where it is now.
+            if (!this->parts.voice->speaking()) {
+                mouseThen = theirMouse();
+                sinceThen.start();
                 return;
+            }
+            sinceThen.invalidate();
             if (this->parts.decider && !running)
                 this->parts.decider->warmUp();
             // Nothing tells that the screen was locked, and nothing said there
@@ -1534,6 +1543,8 @@ struct Assistant::Private : QObject {
         jot(DebugLog::Omargo, QStringLiteral("tells the AI what they said since, while they still talk"));
         Engine::Message more{QStringLiteral("(They went on, and are still talking. All of it so far: “%1”. Go on with what is plain in it by now, in the same way as before. A word can have been "
                                             "heard wrong the first time.)").arg(said.first().text), {}};
+        said.first().mouse = mouseFor(said.first());
+        more.text += whereTheyPoint(said.first());
         more.aside = true;
         talk.told = said.first().text;
         engine->steer(more);
@@ -1555,6 +1566,8 @@ struct Assistant::Private : QObject {
         part.text = heardRequest = all.text;
         part.sound = all.sound;
         part.alone = all.alone;
+        if (more)
+            part.mouse = mouseFor(all);
         if (!unsure) {
             if (said.size() == 1)
                 set(&Assistant::m_request, part.text, &Assistant::requestChanged);
@@ -1582,7 +1595,7 @@ struct Assistant::Private : QObject {
         // Otherwise all of it goes along with the first request.
         if (sent) {
             Engine::Message message = forTheAi({part}, !unsure);
-            message.text += '\n' + doneTalking();
+            message.text += '\n' + doneTalking() + whereTheyPoint(part);
             message.aside = !corrects;
             engine->steer(message);
             mayMissEnd = true;
@@ -2596,8 +2609,7 @@ struct Assistant::Private : QObject {
             askedFrom = inFront();
         }
         for (Part &part : said)
-            if (!part.front.isValid())
-                part.front = inFront();
+            noteWhere(&part);
         // Tried once more, or with more said about it, it is still the same task.
         if (!std::exchange(goesOn, false) && !again && !unsure)
             q->m_progress.clear();
@@ -2917,6 +2929,55 @@ struct Assistant::Private : QObject {
         return {};
     }
 
+    // "What is this?" is about what they point at while they say it, and by the time it is
+    // written down they may have moved on.
+    std::optional<QPoint> mouseThen;
+    QElapsedTimer sinceThen;
+    std::optional<QPoint> theirMouse() const {
+        const std::optional<QPoint> at = parts.hyprland->cursor();
+        return at && (*at - q->m_pointer.toPoint()).manhattanLength() > 3 && !panel.contains(*at) ? at : std::nullopt;
+    }
+    void noteWhere(Part *part) {
+        if (part->front.isValid())
+            return;
+        part->front = inFront();
+        part->mouse = mouseFor(*part);
+    }
+    std::optional<QPoint> mouseFor(const Part &part) const { return part.spoken && sinceThen.isValid() && sinceThen.elapsed() < 15000 ? mouseThen : theirMouse(); }
+    // The pointer isn't in the picture. With only the place in words a small model found 1 to 3
+    // of 8 things, and with a ring there and what is around it from close by 6. Where the mouse
+    // has been since the last time is of no interest again.
+    std::optional<QPoint> ringedAt;
+    // It takes a small one off a longer task, which says by itself what it is about.
+    bool isToldWhere(const Part &part) const { return part.mouse && seen.isValid() && (isRoomy() || part.text.simplified().count(' ') < 8); }
+    bool isRinged(const Part &part) const {
+        return isToldWhere(part) && seen.region.contains(*part.mouse) && !(ringedAt && (*ringedAt - *part.mouse).manhattanLength() <= 3);
+    }
+    QList<Engine::Picture> withRing(const Part &part) {
+        if (!isRinged(part))
+            return {picture()};
+        ringedAt = part.mouse;
+        const Eyes::Ringed ringed = Eyes::ringed(seen, *part.mouse);
+        return {{ringed.close, "image/jpeg"}, {ringed.whole, "image/jpeg"}};
+    }
+    QString whereTheyPoint(const Part &part, bool ringed = false) const {
+        if (!isToldWhere(part))
+            return {};
+        if (!seen.region.contains(*part.mouse)) {
+            const Monitor there = monitorAt(*part.mouse);
+            return there.geometry.contains(*part.mouse) && there.name != monitorAt(seen.region.center()).name
+                ? QStringLiteral("\n(Their mouse is on %1, which isn't the monitor in this picture. That only matters when they point at something with it, as in “this” or “here”.)").arg(there.name) : QString();
+        }
+        const Element *on = nullptr;
+        for (const Element &element : seen.elements)
+            if (element.box.contains(*part.mouse) && (!on || element.box.width() * element.box.height() < on->box.width() * on->box.height()))
+                on = &element;
+        const QPoint at = Coordinates::written(seen.units, seen.toPicture({*part.mouse, QSize(1, 1)}).topLeft(), seen.image.size());
+        return QStringLiteral("\n(Their mouse is at %1,%2 in this picture%3%4. That only matters when they point at something with it, as in “this” or “here”.)")
+            .arg(at.x()).arg(at.y()).arg(on ? QStringLiteral(", on control %1").arg(on->id) + (on->name.isEmpty() ? QString() : ' ' + Tools::quoted(on->name, 60)) : QString(),
+                 ringed ? QStringLiteral(", where Omargo drew the pink ring. The picture before it is what is right around it, from close by") : QString());
+    }
+
     // The AI, or a request that may do without it: one that names a button.
     bool reach() {
         connected = attach(true);
@@ -2988,7 +3049,7 @@ struct Assistant::Private : QObject {
             message.text += (before.isEmpty() ? QString() : '\n' + before);
             if (theirWords)
                 message.text += '\n' + asTheirWords();
-            message.text += yourDrawing();
+            message.text += whereTheyPoint(said.last(), isRinged(said.last())) + yourDrawing();
             if (talk.on) {
                 message.text += '\n' + stillTalking();
                 talk.told = said.first().text;
@@ -3007,8 +3068,9 @@ struct Assistant::Private : QObject {
                 message.text += '\n' + QStringLiteral("(They only want to know whether it is right. Compare what they asked before with the picture, and answer. Put right what is wrong, and do nothing else: "
                                                       "save, send and close nothing.)");
             message.text += "\n\n" + words();
-            message.pictures = {picture()};
-            jot(DebugLog::Omargo, QStringLiteral("asks the AI (%1 letters, a picture%2)").arg(message.text.size()).arg(message.sounds.isEmpty() ? "" : ", and the sound of what was said"));
+            message.pictures = withRing(said.last());
+            jot(DebugLog::Omargo, QStringLiteral("asks the AI (%1 letters, a picture%2%3)").arg(message.text.size()).arg(message.sounds.isEmpty() ? "" : ", and the sound of what was said")
+                                          .arg(said.last().mouse ? QStringLiteral(", their mouse at %1,%2").arg(said.last().mouse->x()).arg(said.last().mouse->y()) : QString()));
             sinceAsked.start();
             engine->send(message);
             if (!looksAlong(before) && parts.decider && parts.decider->looks())
@@ -3575,8 +3637,10 @@ struct Assistant::Private : QObject {
         for (const QRect &part : panel)
             request.cover << part;
         // A model on this PC reads a smaller picture in a fraction of the time.
-        if (parts.providers->current().value("kind") == "local")
+        if (parts.providers->current().value("kind") == "local") {
             request.longest = 1280;
+            request.smaller = !engine ? Eyes::Request::Smaller::Never : engine->manner().points ? Eyes::Request::Smaller::Listed : Eyes::Request::Smaller::Always;
+        }
         request.further = isRoomy() ? 60 : 0;
         // With no window to follow it is about the monitor the user is on.
         if (request.view == "screen" && !keyboard.isValid())
@@ -3888,7 +3952,7 @@ struct Assistant::Private : QObject {
     Decider::Look atIt(const Observation &observation) const {
         const QList<Part> heard = said + sorting;
         const QString own = theirs(heard), all = own.isEmpty() ? textOf(heard) : own;
-        return {all, askedBefore == all ? QString() : askedBefore, didFor.mid(qMax<qsizetype>(0, didFor.size() - 20)), observation.encoded, observation.mimeType, {}};
+        return {all, askedBefore == all ? QString() : askedBefore, didFor.mid(qMax<qsizetype>(0, didFor.size() - 20)), observation.forOthers(), observation.mimeType, {}};
     }
     bool glances() const { return parts.decider && parts.decider->looks() && !didFor.isEmpty() && !textOf(said).trimmed().isEmpty(); }
     // Whether this can be all of it. A question gets an answer, and of a plan every part has
@@ -3962,7 +4026,7 @@ struct Assistant::Private : QObject {
         if (isRoomy() || !before.isEmpty() || talk.on || unsure || said.size() != 1 || lastWork.asked.trimmed().isEmpty() || !parts.decider || !parts.decider->looks() || sinceDone.elapsed() > 300000
             || !Instant::asksWhetherRight(theirs(said)))
             return false;
-        parts.decider->look({lastWork.asked, {}, lastWork.did.mid(qMax<qsizetype>(0, lastWork.did.size() - 20)), seen.encoded, seen.mimeType, Decider::partsOf(lastWork.asked)}, longestLook, guarded([this](const Decider::Seen &found) {
+        parts.decider->look({lastWork.asked, {}, lastWork.did.mid(qMax<qsizetype>(0, lastWork.did.size() - 20)), seen.forOthers(), seen.mimeType, Decider::partsOf(lastWork.asked)}, longestLook, guarded([this](const Decider::Seen &found) {
             jot(DebugLog::Omargo, QStringLiteral("the small model looked whether what was done before this is right: ") + found.why);
             seenAlong = found;
         }));
@@ -5770,7 +5834,7 @@ struct Assistant::Private : QObject {
     }
     void sortFirst(const Part &part) {
         sorting << part;
-        sorting.last().front = inFront();
+        noteWhere(&sorting.last());
         if (sorting.size() == 1)
             sortNext();
     }
@@ -8347,7 +8411,7 @@ void Assistant::Private::take(const Part &part) {
         // wait for that.
         if (part.overheard && !Instant::isAddressed(request) && !plain.isValid() && !(hearing && early.isValid()) && !weighed(request)) {
             afterwards << part;
-            afterwards.last().front = inFront();
+            noteWhere(&afterwards.last());
             return;
         }
     }
@@ -8478,9 +8542,10 @@ void Assistant::Private::take(const Part &part) {
         // this, and it may be about dinner. A no costs only a look to be sure, and
         // going on after one that was meant could do what they don't want.
         said << part;
-        said.last().front = inFront();
+        noteWhere(&said.last());
         if (engine && sent) {
             Engine::Message passed = forTheAi({part}, !unsure);
+            passed.text += whereTheyPoint(said.last());
             // Right after the request it may well be the rest of that.
             passed.aside = !corrects && calls > 0;
             engine->steer(passed);
@@ -8500,13 +8565,16 @@ void Assistant::Private::take(const Part &part) {
     keepRequest(request);
     said << part;
     said.last().overheard = false;
-    said.last().front = inFront();
+    noteWhere(&said.last());
     if (cookies == "accept" && saidToRefuse(true))
         cookies.clear();
     if (!request.isEmpty())
         set(&Assistant::m_request, request, &Assistant::requestChanged);
-    if (engine && sent)
-        engine->steer(forTheAi({part}, true));
+    if (engine && sent) {
+        Engine::Message passed = forTheAi({part}, true);
+        passed.text += whereTheyPoint(said.last());
+        engine->steer(passed);
+    }
     setKeyboard(false);
     // What comes of a correction is for the AI to say anew.
     if (corrects || (base == "paused" && q->m_toldToWait))
@@ -8892,6 +8960,7 @@ void Assistant::confirm(bool yes) {
 
 void Assistant::retry() {
     d->jot(DebugLog::You, QStringLiteral("had it try again"));
+    d->ringedAt.reset();
     // All that was said before is what it can't take any more.
     if (m_problem.value("action") == "afresh") {
         d->forget();
@@ -8935,6 +9004,7 @@ void Assistant::startOver() {
         stop();
     d->forget();
     d->forgetLeft();
+    d->ringedAt.reset();
     clearMarks();
     d->setAnswer({});
     m_progress.clear();

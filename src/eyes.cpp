@@ -135,6 +135,34 @@ QRect Eyes::closeTo(const QPoint &point) { return {point - QPoint(dialogSize.wid
 
 QByteArray Eyes::encoded(const QImage &picture) { return encode(picture, false); }
 
+bool Eyes::isListed(const Observation &seen) {
+    QRect over;
+    for (const Element &element : seen.elements)
+        over |= element.box & seen.window.geometry;
+    return seen.complete && !over.isEmpty() && 2 * over.width() >= seen.window.geometry.width() && 2 * over.height() >= seen.window.geometry.height();
+}
+
+Eyes::Ringed Eyes::ringed(const Observation &seen, const QPoint &place) {
+    constexpr int radius = 30;
+    constexpr QSize around(400, 80);
+    QImage whole = seen.image.convertToFormat(QImage::Format_RGB32);
+    const qreal scale = qreal(whole.width()) / seen.region.width();
+    QPainter painter(&whole);
+    painter.setRenderHint(QPainter::Antialiasing);
+    // On anything from white to black.
+    for (const auto &[color, thick] : {std::pair(QColor(Qt::white), 7), std::pair(QColor("#e0218a"), 3)}) {
+        painter.setPen(QPen(color, qMax(1.5, thick * scale)));
+        painter.drawEllipse(QPointF(place - seen.region.topLeft()) * scale, radius * scale, radius * scale);
+    }
+    painter.end();
+    QRect part(QPoint(), around.boundedTo(seen.region.size()));
+    part.moveCenter(place);
+    part.moveLeft(qBound(seen.region.left(), part.left(), seen.region.right() + 1 - part.width()));
+    part.moveTop(qBound(seen.region.top(), part.top(), seen.region.bottom() + 1 - part.height()));
+    const QImage &sharp = seen.full.isNull() ? seen.image : seen.full;
+    return {encode(whole, false), encode(sharp.copy(pixels(part, seen.region, sharp.size())), false)};
+}
+
 qreal Eyes::difference(const QImage &one, const QImage &other) {
     if (one.size() != other.size() || one.isNull())
         return 255;
@@ -236,8 +264,8 @@ struct Eyes::Camera : QObject {
     std::atomic<bool> ending{false};
 
     struct Shot {
-        QImage full, image;
-        QByteArray encoded;
+        QImage full, image, smaller;
+        QByteArray encoded, smallerEncoded;
         bool changed = true;
         QByteArray print;
         QString error;
@@ -343,9 +371,18 @@ struct Eyes::Camera : QObject {
         }
         if (region != whole)
             shot.full = shot.full.copy(pixels(region, whole, shot.full.size()));
-        const QSize wanted = shot.full.size().scaled(request.longest, request.longest, Qt::KeepAspectRatio);
-        shot.image = wanted.width() < shot.full.width() ? shot.full.scaled(wanted, Qt::KeepAspectRatio, Qt::SmoothTransformation) : shot.full;
+        const auto sized = [&shot](int longest) {
+            const QSize wanted = shot.full.size().scaled(longest, longest, Qt::KeepAspectRatio);
+            return wanted.width() < shot.full.width() ? shot.full.scaled(wanted, Qt::KeepAspectRatio, Qt::SmoothTransformation) : shot.full;
+        };
+        constexpr int legible = 960;
+        const int half = qMin(request.longest, qMax(legible, qMax(region.width(), region.height()) / 2));
+        shot.image = sized(request.longest);
         shot.encoded = encode(shot.image, request.lossless);
+        if (request.smaller != Request::Smaller::Never) {
+            shot.smaller = sized(half);
+            shot.smallerEncoded = encode(shot.smaller, request.lossless);
+        }
         return shot;
     }
 
@@ -547,11 +584,19 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
     struct Halves {
         int left = 2;
         QString error;
+        // To go by once it is known what the app names.
+        QImage smaller;
+        QByteArray smallerEncoded;
+        bool always = false;
     };
     auto halves = std::make_shared<Halves>();
     const auto finish = [seen, halves, done = std::move(done)] {
         if (--halves->left > 0)
             return;
+        if (!halves->smaller.isNull() && (halves->always || isListed(*seen))) {
+            seen->larger = std::exchange(seen->encoded, halves->smallerEncoded);
+            seen->image = halves->smaller;
+        }
         done(halves->error.isEmpty() ? *seen : Observation(), halves->error);
     };
 
@@ -567,6 +612,9 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
             seen->changed = shot.changed;
             seen->print = shot.print;
             halves->error = shot.error;
+            halves->smaller = shot.smaller;
+            halves->smallerEncoded = shot.smallerEncoded;
+            halves->always = request.smaller == Request::Smaller::Always;
             finish();
         });
     });

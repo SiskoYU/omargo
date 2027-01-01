@@ -47,8 +47,8 @@ ColumnLayout {
     }
     SignedLine {
         size: Room.controlSize
-        words: settings.view === "window" ? qsTr("Pictures of the window in front, while it works on your request.")
-                                          : qsTr("Pictures of the screen you are on, while it works on your request.")
+        words: settings.view === "window" ? qsTr("Pictures of the window in front, while it works on your request, and where your mouse was when you asked.")
+                                          : qsTr("Pictures of the screen you are on, while it works on your request, and where your mouse was when you asked.")
     }
     SignedLine {
         size: Room.controlSize

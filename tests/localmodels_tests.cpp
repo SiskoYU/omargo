@@ -227,6 +227,24 @@ private slots:
             }
     }
 
+    // As it was seen to write them, each time it was asked for a table.
+    void stepsWithoutBracesAreStepsAsWell() {
+        const Observation seen = seenAs({1280, 800}, {0, 0, 1280, 800});
+        QString error;
+        QList<Action> steps = Tools::actions(QJsonDocument::fromJson(R"({"steps":["type","text: Monday: 15","target: A1","do: key","keys: Ctrl+S","click","x: 500","y: 250"]})").object(), seen, &error);
+        QVERIFY2(error.isEmpty() && steps.size() == 3, qPrintable(error));
+        QCOMPARE(steps[0].text, QString("Monday: 15"));
+        QCOMPARE(steps[0].target, QString("A1"));
+        QCOMPARE(steps[1].type, Action::Key);
+        QVERIFY(steps[2].hasPosition);
+        // Anything that isn't plain is for the model to write again.
+        for (const char *unclear : {R"({"steps":["type","text: Monday","Tuesday"]})", R"({"steps":["text: Monday"]})", R"({"steps":["type","text: a","text: b"]})", R"({"steps":["type",{"do":"key","keys":"Enter"}]})"}) {
+            error.clear();
+            QVERIFY(Tools::actions(QJsonDocument::fromJson(unclear).object(), seen, &error).isEmpty());
+            QVERIFY(error.contains("has to be an object"));
+        }
+    }
+
     void everyPlaceGoesTheSameWay_data() {
         QTest::addColumn<QRect>("region");
         QTest::newRow("as large as the picture") << QRect(0, 0, 1280, 800);

@@ -282,6 +282,70 @@ private slots:
         QVERIFY(inspectNow(eyes, seen, point).crop.isNull());
     }
 
+    // Half of it, and no smaller than text can be read at.
+    void aSmallerPictureToReadOnly() {
+        FakeCompositor compositor(plain({2000, 1000}, Qt::white));
+        FakeHyprland desktop;
+        Hyprland hyprland(desktop.directory.path());
+        Eyes eyes(&hyprland);
+        Eyes::Request request;
+        request.longest = 1280;
+        QCOMPARE(lookNow(eyes, request).image.width(), 1280);
+        // This app names nothing, so there all has to be found by sight.
+        request.smaller = Eyes::Request::Smaller::Listed;
+        QCOMPARE(lookNow(eyes, request).image.width(), 1280);
+        request.smaller = Eyes::Request::Smaller::Always;
+        const Observation seen = lookNow(eyes, request);
+        QCOMPARE(seen.image.width(), qMax(960, seen.region.width() / 2));
+        QVERIFY(seen.image.width() < 1280);
+        QCOMPARE(QImage::fromData(seen.encoded).width(), seen.image.width());
+        QCOMPARE(QImage::fromData(seen.forOthers()).width(), 1280);
+        // A closer look stays as sharp as it is.
+        request.area = QRect(seen.region.topLeft() + QPoint(100, 100), QSize(400, 200));
+        const Observation closer = lookNow(eyes, request);
+        QCOMPARE(closer.image.size(), closer.full.size());
+        // Never more than was asked for.
+        request.area = {};
+        request.longest = 700;
+        QCOMPARE(lookNow(eyes, request).image.width(), 700);
+    }
+
+    void knowsWhetherAllIsListed() {
+        Observation seen;
+        seen.window.geometry = QRect(100, 100, 1000, 800);
+        seen.complete = true;
+        QVERIFY(!Eyes::isListed(seen));
+        Element close, save;
+        close.box = QRect(1060, 105, 30, 30);
+        save.box = QRect(120, 105, 60, 30);
+        seen.elements = {close, save};
+        QVERIFY(!Eyes::isListed(seen)); // Only the bar at the top.
+        Element name;
+        name.box = QRect(200, 600, 300, 40);
+        seen.elements << name;
+        QVERIFY(Eyes::isListed(seen));
+        seen.complete = false;
+        QVERIFY(!Eyes::isListed(seen));
+    }
+
+    void aRingAroundOnePlace() {
+        Observation seen;
+        seen.region = QRect(100, 50, 2000, 1000);
+        seen.full = plain({2000, 1000}, Qt::white);
+        QPainter(&seen.full).fillRect(895, 445, 10, 10, Qt::black);
+        seen.image = seen.full.scaled(1000, 500);
+        const Eyes::Ringed ringed = Eyes::ringed(seen, {1000, 500});
+        const QImage whole = QImage::fromData(ringed.whole), close = QImage::fromData(ringed.close);
+        QCOMPARE(whole.size(), seen.image.size());
+        QVERIFY(whole.pixelColor(450 + 15, 225).green() < 120 && whole.pixelColor(450 + 15, 225).red() > 170);
+        QVERIFY(whole.pixelColor(450 + 40, 225).green() > 240);
+        // What it is about, from close by and with nothing over it.
+        QCOMPARE(close.size(), QSize(400, 80));
+        QVERIFY(close.pixelColor(200, 40).lightness() < 60 && close.pixelColor(230, 40).lightness() > 240);
+        // In a corner as well.
+        QCOMPARE(QImage::fromData(Eyes::ringed(seen, seen.region.bottomRight()).close).size(), QSize(400, 80));
+    }
+
     // A window that closes fades out, and is on no list by then.
     void aPrivateWindowThatHasJustClosedIsLeftOut() {
         QImage screen = plain({2000, 1000}, Qt::white);

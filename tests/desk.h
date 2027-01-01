@@ -36,6 +36,7 @@ public:
     QStringList sent, steered;
     QList<bool> asides; // Whether each of what was steered could wait.
     QList<qsizetype> sounds; // How many came with each request.
+    QList<int> shown; // The same for pictures.
     QList<QByteArray> heard;
     QList<Answer> answers;
     int interrupted = 0, setUps = 0, warm = 0, resets = 0;
@@ -49,6 +50,7 @@ public:
     void send(const Message &message) override {
         sent << message.text;
         sounds << message.sounds.size();
+        shown << int(message.pictures.size());
     }
     void answerTool(const QString &id, const Message &result, bool ok) override { answers << Answer{id, result.text, int(result.pictures.size()), ok}; }
     void steer(const Message &message) override {

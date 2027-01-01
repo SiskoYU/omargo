@@ -79,7 +79,8 @@ To keep prompts short and responses responsive, all providers in the **On this P
 - **Visible controls only:** Off-screen web controls and closed dropdown options are omitted — the model scrolls or opens dropdowns as needed.
 - **Waiting:** Fixed-delay waits only (no conditional text waits or background *"tell me when it's done"* watching).
 - **No self-review or AI settings changes:** Background self-checking (**Look over its own work**) and natural-language settings adjustments are disabled. Instant voice/text commands still work locally.
-- **Smaller screenshots & context trimming:** Screenshots are capped at `1280 px` (vs. `1568 px` for cloud providers). In Ollama, Omargo keeps earlier screenshots while they fit in context for faster KV-cache reuse, then trims old screenshots and turns safely without losing instructions. Other local servers receive only the latest screenshot.
+- **Instructions read ahead:** In Ollama the model reads Omargo's instructions while your PC is idle, so only your request and the screen are left when you ask. On the same PC a new task got its first word after 9.4 s in place of 17.4 s.
+- **Smaller screenshots & context trimming:** Screenshots are capped at `1280 px` (vs. `1568 px` for cloud providers). When the app names its controls, or the model may not click by sight, half the size of your screen is enough, with at least `960 px` so text stays readable: with `qwen3.5:4b` on a GTX 1660 Ti that took 3.5 s to read in place of 5.9 s, and it read all 10 of 10 made-up texts right. In Ollama, Omargo keeps earlier screenshots while they fit in context for faster KV-cache reuse, then trims old screenshots and turns safely without losing instructions. Other local servers receive only the latest screenshot.
 
 ## Trying a local model from the terminal
 

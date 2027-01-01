@@ -27,6 +27,9 @@ public:
         QRect area;
         // How long the picture's longest side may be, and what it is encoded as.
         int longest = 1568;
+        // Half the size the screen has, as long as that isn't under what text can still be
+        // read at. Listed: when the app names its controls, see isListed().
+        enum class Smaller { Never, Listed, Always } smaller = Smaller::Never;
         bool lossless = false;
         // Omargo's own panel: what is behind it is shown instead.
         QList<QRect> cover;
@@ -99,6 +102,15 @@ public:
     static qreal difference(const QImage &one, const QImage &other);
     // As the AI gets a picture of the screen.
     static QByteArray encoded(const QImage &picture);
+    // Whether there is hardly anything to find by sight: the app names all it has, and that is
+    // spread over its window. Of a game or a canvas it is often only what is along the edge.
+    static bool isListed(const Observation &seen);
+    // With a ring around one place on the desktop, and what is right around that place, as
+    // sharp as it is and without the ring, which would lie over what it is about.
+    struct Ringed {
+        QByteArray whole, close;
+    };
+    static Ringed ringed(const Observation &seen, const QPoint &place);
     // Blacks out the windows nobody may see, in a picture of region.
     static void mask(QImage *picture, const QRect &region, const QList<Window> &windows, const QStringList &privateApps);
 

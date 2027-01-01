@@ -2231,6 +2231,20 @@ private slots:
         QVERIFY(!desk.ai.instructions.contains("fill"));
     }
 
+    // One that clicks by sight only when there is a list to go by.
+    void aLocalModelGetsASmallerPicture() {
+        Desk desk;
+        desk.settings.setProvider("ollama");
+        desk.ai.ways.points = false;
+        ASKED(desk, "what does this say");
+        QCOMPARE(desk.eyes.requests.last().longest, 1280);
+        QVERIFY(desk.eyes.requests.last().smaller == Eyes::Request::Smaller::Always);
+        desk.assistant.stop();
+        desk.ai.ways.points = true;
+        ASKED(desk, "and this");
+        QVERIFY(desk.eyes.requests.last().smaller == Eyes::Request::Smaller::Listed);
+    }
+
     void movingTheMouseToYesIsNotTakingOver() {
         Desk desk;
         Element next = Desk::button("Next"), send = Desk::button("Send");
@@ -4628,6 +4642,110 @@ private slots:
         QVERIFY(desk.log.isEmpty());
         desk.assistant.clearMarks();
         QVERIFY(desk.assistant.marks().isEmpty());
+    }
+
+    // "What is this?"
+    void hearsWhereTheirMouseIs_data() {
+        QTest::addColumn<QPoint>("mouse");
+        QTest::addColumn<bool>("aloud");
+        QTest::addColumn<QString>("told");
+        const Element save = Desk::button("Save");
+        for (const bool aloud : {false, true}) {
+            QTest::addRow("on a button, %s", aloud ? "aloud" : "typed") << save.box.center() << aloud << "in this picture, on control 1 \"Save\", where Omargo drew the pink ring.";
+            QTest::addRow("on nothing known, %s", aloud ? "aloud" : "typed") << save.box.center() + QPoint(0, 300) << aloud << "in this picture, where Omargo drew the pink ring.";
+        }
+    }
+    void hearsWhereTheirMouseIs() {
+        QFETCH(QPoint, mouse);
+        QFETCH(bool, aloud);
+        QFETCH(QString, told);
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Save")};
+        if (aloud)
+            desk.listens();
+        desk.desktop.x = mouse.x();
+        desk.desktop.y = mouse.y();
+        if (aloud)
+            desk.says("what does this do");
+        else
+            desk.assistant.ask("what does this do");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        QVERIFY2(desk.ai.sent[0].contains("(Their mouse is at ") && desk.ai.sent[0].contains(told), qPrintable(desk.ai.sent[0]));
+        QCOMPARE(desk.ai.shown, QList<int>{2});
+        // Something else, while it thinks about that.
+        desk.desktop.x = mouse.x() + 1;
+        desk.desktop.y = mouse.y() + 150;
+        desk.assistant.ask("and this");
+        QTRY_COMPARE(desk.ai.steered.size(), 1);
+        QVERIFY2(desk.ai.steered[0].startsWith("and this") && desk.ai.steered[0].contains("(Their mouse is at "), qPrintable(desk.ai.steered[0]));
+    }
+
+    // It took a small one off what it was asked.
+    void aSmallModelHearsThatOnlyWithAShortRequest() {
+        for (const bool small : {true, false}) {
+            Desk desk;
+            if (!small)
+                isElsewhere(desk);
+            desk.desktop.x = 1300;
+            desk.desktop.y = 900;
+            ASKED(desk, "put the months in the first column and the visitors in the second");
+            QCOMPARE(desk.ai.sent[0].contains("Their mouse"), !small);
+            QCOMPARE(desk.ai.shown, QList<int>{small ? 1 : 2});
+        }
+    }
+
+    // Each time where it was at the end of what they said, and not where it went since.
+    void hearsWhereTheirMouseWas() {
+        const auto place = [](const QString &message) { return QRegularExpression("Their mouse is at (\\d+,\\d+)").match(message).captured(1); };
+        Desk desk;
+        isElsewhere(desk);
+        desk.weighs({{"kind", "something_else"}, {"order", "order"}});
+        desk.desktop.x = 1300;
+        desk.desktop.y = 900;
+        desk.saysSoFar("Make a new note about the garden and write");
+        QTRY_COMPARE(desk.ai.sent.size(), 1);
+        const QString first = place(desk.ai.sent[0]);
+        QVERIFY2(!first.isEmpty(), qPrintable(desk.ai.sent[0]));
+        desk.desktop.x = 1900;
+        connect(&desk.voice, &Voice::speakingChanged, &desk.desktop, [&desk] {
+            if (!desk.voice.speaking())
+                QTimer::singleShot(0, &desk.desktop, [&desk] { desk.desktop.x = 1500; });
+        });
+        desk.saysAll("Make a new note about the garden and write that this needs water.");
+        QTRY_COMPARE(desk.ai.steered.size(), 1);
+        const QString then = place(desk.ai.steered[0]);
+        QVERIFY2(!then.isEmpty() && then != first, qPrintable(desk.ai.steered[0]));
+        desk.desktop.x = 1900;
+        desk.assistant.ask("and this one");
+        QTRY_COMPARE(desk.ai.steered.size(), 2);
+        QCOMPARE(place(desk.ai.steered[1]), then);
+    }
+
+    // Where it was put by a click isn't what they point at.
+    void omargosOwnPlaceIsNotTheirs() {
+        Desk desk;
+        desk.eyes.elements = {Desk::button("Save")};
+        ASKED(desk, "save it for me");
+        desk.ai.act(R"([{"do":"click","element":1}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        emit desk.ai.turnFinished("It is saved.");
+        QTRY_VERIFY(!desk.assistant.busy());
+        desk.assistant.ask("and what does it say there");
+        QTRY_COMPARE(desk.ai.sent.size(), 2);
+        QVERIFY2(!desk.ai.sent[1].contains("Their mouse"), qPrintable(desk.ai.sent[1]));
+        // And where theirs just lies says something only once.
+        desk.ai.sent.clear();
+        desk.ai.shown.clear();
+        for (const bool first : {true, false}) {
+            emit desk.ai.turnFinished("It says so.");
+            QTRY_VERIFY(!desk.assistant.busy());
+            desk.desktop.x = 1300;
+            desk.desktop.y = 900;
+            desk.assistant.ask("what does it say");
+            QTRY_COMPARE(desk.ai.sent.size(), first ? 1 : 2);
+            QVERIFY(desk.ai.sent.last().contains("Their mouse is at ") && desk.ai.sent.last().contains("pink ring") == first);
+            QCOMPARE(desk.ai.shown.last(), first ? 2 : 1);
+        }
     }
 
     void marksGoWithWhatTheyPointAt_data() {
