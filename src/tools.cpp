@@ -445,7 +445,9 @@ QString Tools::instructions(const QString &own, const QString &shortcuts, const 
             "asks to be told, use `tell_when` and end your turn.\n"
             "- To explain how something works or what it looks like when it isn't on the screen (an engine, a house, a molecule, a move in a game), show it with `draw`: a model in 3D of "
             "simple parts, with labels, or a sketch. Build a real thing as it really is: its parts in the right place and proportion, a round housing cut open so that one sees inside, and what "
-            "turns in reality `spins`. It is quick, so don't ask first, and tell what there is to see in a few sentences. You get to see it: draw it once more only when something is plainly wrong.\n"
+            "turns in reality `spins`. It is quick, so don't ask first, and tell what there is to see in a few sentences. You get to see it: change it only when something is plainly wrong.\n"
+            "- What you drew stays when the user says something more, so never draw it all over again. Give each thing a `name`, and with the next letter in a game, another color, or something "
+            "that has to be there too, send only what is new or different, with `add`. What only points at something on the screen now is `about_screen`.\n"
             "- What you show with `mark` and `draw` lies over the screen and is part of no document. When they say something about your drawing, your marks or your labels (\"is this nicely shown?\", "
             "\"make that bigger\"), change that, with another `mark` or `draw`, and never their document. Keep what they want to read free: use `highlight`, and `legend` when there are many labels.\n"
             "- A question about Omargo itself, or something the user wants different about it (another or a faster model, talking back, its voice, its debug log): use "
@@ -573,7 +575,8 @@ QJsonArray Tools::definitions(Units units, bool roomy) {
             tools[1] = pointing;
             const auto flag = [](const QString &what) { return QJsonObject{{"type", "boolean"}, {"description", what}}; };
             const QJsonObject stroke = object(
-                {{"points", text(units == Units::Normalized ? "Where the pen goes: x,y x,y x,y and so on, on a 0 to 1000 scale of the newest picture. It makes a flowing line of them. With only one, the label is written there"
+                {{"name", text("What you call it, to change it or take it away later. Strokes that belong together, such as those of one letter, can have the same")},
+                 {"points", text(units == Units::Normalized ? "Where the pen goes: x,y x,y x,y and so on, on a 0 to 1000 scale of the newest picture. It makes a flowing line of them. With only one, the label is written there"
                                                             : "Where the pen goes: x,y x,y x,y and so on, in pixels of the newest picture. It makes a flowing line of them. With only one, the label is written there")},
                  {"color", QJsonObject{{"type", "string"}, {"enum", QJsonArray::fromStringList(markColors())}}},
                  {"width", whole("How thick, from 1 for a hairline to 60. 5 when left out")},
@@ -582,7 +585,7 @@ QJsonArray Tools::definitions(Units units, bool roomy) {
                  {"filled", flag("The inside gets the color too, and what is under it still shows")},
                  {"arrow", flag("An arrowhead at its end")},
                  {"label", text("A few words beside it")}},
-                {"points"});
+                {});
             const QJsonObject part = object(
                 {{"shape", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"box", "ball", "cylinder", "cone", "tube", "ring", "turned", "blades", "plate"}}}},
                  {"size", text("box: width,height,depth. ball: radius, or three of them. cylinder: length,radius. cone: length,radius,radius at the other end. tube: length,radius,inner radius. "
@@ -597,8 +600,9 @@ QJsonArray Tools::definitions(Units units, bool roomy) {
                  {"copies", whole("How often it is there, in a circle about the line `around` through 0,0,0")},
                  {"around", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"x", "y", "z"}}}},
                  {"spins", flag("It turns about its own axis all the time, as in the real thing")},
-                 {"label", text("What it is, in one to three words")}},
-                {"shape"});
+                 {"label", text("What it is, in one to three words")},
+                 {"name", text("What you call it, when that isn't its label")}},
+                {});
             const QJsonObject model = object(
                 {{"title", text("A few words over it")},
                  {"parts", QJsonObject{{"type", "array"}, {"items", part}, {"maxItems", Scene::mostParts}}},
@@ -608,12 +612,20 @@ QJsonArray Tools::definitions(Units units, bool roomy) {
                  {"height", whole("Height")},
                  {"turns", flag("It goes all the way round. Otherwise it turns to and fro, which is easier to read with labels")},
                  {"seen_from", text("From which side and how high, in degrees: -28,18 when left out")}},
-                {"parts"});
+                {});
             tools << QJsonObject{
                 {"name", "draw"},
                 {"description", "Draws over the screen as with a pen, and in 3D: to show what something looks like or how it works, to underline, connect or sketch, or when the user asks for a drawing that "
-                                "isn't for a document. It is there until you act, draw again or clear it. Replaces what you drew before; with nothing in it, it clears that. Returns how it looks."},
-                {"parameters", object({{"strokes", QJsonObject{{"type", "array"}, {"items", stroke}, {"maxItems", 80}}}, {"model", model}}, {})}};
+                                "isn't for a document. It is there until you do something on the screen or clear it. With `add` you go on with what is there; without, this takes the place of what you drew before, and with "
+                                "nothing in it, it clears that. Returns what is there by name, and how a model looks."},
+                {"parameters", object({{"add", flag("What you drew stays, and this comes with it. What has the name of something there changes that, and then needs only what is different, such as its name and "
+                                                    "color. Also brings back what went off the screen")},
+                                       {"remove", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}}, {"description", "The names of what goes away. The rest stays"}}},
+                                       {"strokes", QJsonObject{{"type", "array"}, {"items", stroke}, {"maxItems", 80}}},
+                                       {"model", model},
+                                       {"about_screen", flag("The strokes belong to what is on the screen there, such as a line under a word: they go when that changes, or with their next request. Not for a "
+                                                             "sketch or a game")}},
+                                      {})}};
             tools << QJsonObject{
                 {"name", "tell_when"},
                 {"description", "For what takes longer than half a minute, or when the user wants to be told: Omargo looks out for words in a window by itself and tells "
@@ -1059,82 +1071,280 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
     return found;
 }
 
-QList<Mark> Tools::drawing(const QJsonObject &arguments, const Observation &seen, QString *error) {
-    constexpr qsizetype mostStrokes = 80, mostPoints = 400;
-    QList<Mark> found;
-    const auto read = [&arguments](const char *key) {
-        const QJsonValue value = arguments.value(key);
+// What something in a drawing is called: its name, or else what is written at it.
+static QString nameOf(const QJsonObject &from) {
+    const QString name = shortened(from.value("name").toString().simplified(), 40);
+    return name.isEmpty() ? shortened(from.value("label").toString().simplified(), 40) : name;
+}
+static QString nameOf(const Mark &mark) { return mark.name; }
+
+static bool isCalled(const QString &one, const QString &other) { return !one.isEmpty() && one.compare(other, Qt::CaseInsensitive) == 0; }
+
+// Puts what is given with what is there. Under a new name it is added. Under one that is
+// there it changes that: as many as there are go one to one, one that doesn't say where is
+// about them all, and any other number takes their place. Returns how many went well.
+template <typename Thing, typename Change>
+static int putWith(QList<Thing> *there, const QJsonArray &given, const char *place, QStringList *changed, const Change &change) {
+    const qsizetype before = there->size();
+    QSet<qsizetype> gone;
+    QStringList done;
+    int well = 0;
+    const auto put = [&](Thing one, const QJsonObject &from, qsizetype number, qsizetype at) {
+        if (!change(&one, from, number))
+            return;
+        ++well;
+        if (!done.isEmpty() && !changed->contains(done.last(), Qt::CaseInsensitive) && isCalled(done.last(), nameOf(from)))
+            *changed << done.last();
+        if (at < 0)
+            *there << one;
+        else
+            (*there)[at] = one;
+    };
+    for (qsizetype i = 0; i < given.size(); ++i) {
+        const QJsonObject from = given[i].toObject();
+        const QString name = nameOf(from);
+        QList<qsizetype> old, alike;
+        for (qsizetype j = 0; j < before; ++j)
+            if (isCalled(name, nameOf(there->at(j))))
+                old << j;
+        if (old.isEmpty()) {
+            put(Thing(), from, i, -1);
+            continue;
+        }
+        if (done.contains(name, Qt::CaseInsensitive))
+            continue;
+        done << name;
+        for (qsizetype j = i; j < given.size(); ++j)
+            if (isCalled(name, nameOf(given[j].toObject())))
+                alike << j;
+        if (alike.size() == 1 && !from.contains(place)) {
+            for (const qsizetype j : std::as_const(old))
+                put(there->at(j), from, i, j);
+            continue;
+        }
+        for (qsizetype j = 0; j < alike.size(); ++j)
+            put(there->at(old[qMin(j, old.size() - 1)]), given[alike[j]].toObject(), alike[j], j < old.size() ? old[j] : -1);
+        for (qsizetype j = alike.size(); j < old.size(); ++j)
+            gone << old[j];
+    }
+    for (qsizetype j = before - 1; j >= 0; --j)
+        if (gone.contains(j))
+            there->removeAt(j);
+    return well;
+}
+
+QStringList Tools::named(const QList<Mark> &drawn) {
+    QStringList names;
+    for (const Mark &mark : drawn) {
+        if (mark.shape != "model") {
+            names << nameOf(mark);
+            continue;
+        }
+        for (const QJsonValue &part : mark.model.value("parts").toArray())
+            names << nameOf(part.toObject());
+    }
+    names.removeAll(QString());
+    names.removeDuplicates();
+    return names;
+}
+
+Tools::Drawing Tools::drawing(const QJsonObject &arguments, const Observation &seen, const QList<Mark> &before, QString *error) {
+    constexpr qsizetype mostStrokes = 80, mostTogether = 240, mostPoints = 400;
+    const auto inside = [](const QJsonValue &value) {
         if (!value.isString())
             return value;
-        const QJsonDocument inside = QJsonDocument::fromJson(value.toString().toUtf8());
-        return inside.isArray() ? QJsonValue(inside.array()) : inside.isObject() ? QJsonValue(inside.object()) : QJsonValue();
+        const QJsonDocument read = QJsonDocument::fromJson(value.toString().toUtf8());
+        return read.isArray() ? QJsonValue(read.array()) : read.isObject() ? QJsonValue(read.object()) : QJsonValue();
     };
-    const auto wrong = [error](const QString &what) {
+    Drawing found;
+    const auto wrong = [error, &found](const QString &what) {
         *error = what;
-        return QList<Mark>();
+        found.marks.clear();
+        return found;
     };
-    if (const QJsonObject model = read("model").toObject(); !model.isEmpty()) {
-        Mark mark;
-        mark.shape = "model";
-        if (Scene::read(model, error).isEmpty())
-            return {};
+    const QJsonArray strokes = inside(arguments.value("strokes")).toArray();
+    const QJsonObject model = inside(arguments.value("model")).toObject();
+    const QJsonArray parts = inside(model.value("parts")).toArray();
+    if (strokes.size() > mostStrokes)
+        return wrong(QStringLiteral("At most %1 strokes in one call.").arg(mostStrokes));
+
+    // Something that is there and isn't told all over again can only be a change to it.
+    const QStringList there = named(before);
+    const auto isPartly = [&there](const QJsonArray &given, const char *needed) {
+        return std::any_of(given.begin(), given.end(), [&](const QJsonValue &one) { return !one.toObject().contains(needed) && there.contains(nameOf(one.toObject()), Qt::CaseInsensitive); });
+    };
+    QStringList unwanted;
+    if (const QJsonValue remove = inside(arguments.value("remove")); remove.isArray()) {
+        for (const QJsonValue &name : remove.toArray())
+            unwanted << shortened(name.toString().simplified(), 40);
+    } else {
+        unwanted = alternatives(arguments.value("remove"));
+    }
+    unwanted.removeAll(QString());
+    found.goesOn = arguments.value("add").toBool() || !unwanted.isEmpty() || isPartly(strokes, "points") || isPartly(parts, "shape") || (!model.isEmpty() && parts.isEmpty() && !before.isEmpty());
+
+    Mark solid;
+    QList<Mark> lines;
+    for (const Mark &mark : found.goesOn ? before : QList<Mark>()) {
+        if (mark.shape == "model")
+            solid = mark;
+        else
+            lines << mark;
+    }
+    QJsonArray whole = solid.model.value("parts").toArray();
+    bool changed = false;
+    for (const QString &name : std::as_const(unwanted)) {
+        const qsizetype had = lines.size() + whole.size();
+        lines.removeIf([&name](const Mark &mark) { return isCalled(name, mark.name); });
+        whole = [&whole, &name] {
+            QJsonArray left;
+            for (const QJsonValue &part : std::as_const(whole))
+                if (!isCalled(name, nameOf(part.toObject())))
+                    left << part;
+            return left;
+        }();
+        if (lines.size() + whole.size() == had)
+            found.trouble << QStringLiteral("There is no %1 to take away.").arg(quoted(name, 40));
+        else
+            changed = true;
+    }
+
+    // — In 3D —
+    if (!parts.isEmpty()) {
+        QList<QJsonObject> all;
+        for (const QJsonValue &part : std::as_const(whole))
+            all << part.toObject();
+        changed |= putWith(&all, parts, "at", &found.changed, [&found](QJsonObject *part, const QJsonObject &from, qsizetype number) {
+            for (auto field = from.begin(); field != from.end(); ++field)
+                part->insert(field.key(), field.value());
+            QString trouble;
+            // By itself, so that one that is wrong doesn't keep the others off the screen.
+            if (!Scene::read({{"parts", QJsonArray{*part}}}, &trouble).isEmpty())
+                return true;
+            static const QRegularExpression first("^Part 1:? ?");
+            found.trouble << QStringLiteral("Part %1%2: %3").arg(number + 1).arg(nameOf(from).isEmpty() ? QString() : " (" + nameOf(from) + ')', trouble.remove(first));
+            return false;
+        }) > 0;
+        whole = {};
+        for (const QJsonObject &part : std::as_const(all))
+            whole << part;
+    }
+    if (!model.isEmpty() && parts.isEmpty() && whole.isEmpty())
+        return wrong(QStringLiteral("The model has no parts. Give at least one, such as {\"shape\": \"box\", \"size\": \"2,1,1\"}."));
+    if (!whole.isEmpty()) {
+        const QRect old = solid.shape == "model" ? solid.box : QRect();
+        solid.shape = "model";
+        for (auto field = model.begin(); field != model.end(); ++field)
+            if (field.key() != "parts") {
+                solid.model.insert(field.key(), field.value());
+                changed = true;
+            }
+        solid.model.insert("parts", whole);
         bool hasX = false, hasY = false, hasWidth = false, hasHeight = false;
         const QRectF written(numberIn(model, "x", &hasX), numberIn(model, "y", &hasY), numberIn(model, "width", &hasWidth), numberIn(model, "height", &hasHeight));
-        const QRect &all = seen.region;
-        if (hasX && hasY && hasWidth && hasHeight)
-            mark.box = areaOf(written, seen);
-        // So small that its names don't fit is no use to anybody.
-        const QSize least(qMin(420, all.width()), qMin(300, all.height()));
-        if (mark.box.isEmpty())
-            mark.box = QRect({}, QSize(qBound(least.width(), all.width() * 62 / 100, 1100), qBound(least.height(), all.height() * 66 / 100, 760)));
-        else
-            mark.box.setSize(mark.box.size().expandedTo(least));
-        if (!(hasX && hasY && hasWidth && hasHeight))
-            mark.box.moveCenter(all.center());
-        mark.box.moveLeft(qMax(all.left(), qMin(mark.box.left(), all.right() + 1 - mark.box.width())));
-        mark.box.moveTop(qMax(all.top(), qMin(mark.box.top(), all.bottom() + 1 - mark.box.height())));
-        mark.model = model;
-        found << mark;
+        const bool placed = hasX && hasY && hasWidth && hasHeight;
+        if (placed || old.isEmpty()) {
+            const QRect &all = seen.region;
+            solid.box = placed ? areaOf(written, seen) : QRect();
+            // So small that its names don't fit is no use to anybody.
+            const QSize least(qMin(420, all.width()), qMin(300, all.height()));
+            if (solid.box.isEmpty())
+                solid.box = QRect({}, QSize(qBound(least.width(), all.width() * 62 / 100, 1100), qBound(least.height(), all.height() * 66 / 100, 760)));
+            else
+                solid.box.setSize(solid.box.size().expandedTo(least));
+            if (!placed)
+                solid.box.moveCenter(all.center());
+            solid.box.moveLeft(qMax(all.left(), qMin(solid.box.left(), all.right() + 1 - solid.box.width())));
+            solid.box.moveTop(qMax(all.top(), qMin(solid.box.top(), all.bottom() + 1 - solid.box.height())));
+        }
     }
-    const QJsonArray strokes = read("strokes").toArray();
-    if (strokes.size() > mostStrokes)
-        return wrong(QStringLiteral("At most %1 strokes in one drawing.").arg(mostStrokes));
-    for (const QJsonValue &value : strokes) {
-        const QJsonObject from = value.toObject();
-        Mark mark;
-        mark.shape = "pen";
-        mark.color = from.value("color").toString().trimmed().toLower();
-        if (!markColors().contains(mark.color))
-            mark.color.clear();
-        mark.label = shortened(from.value("label").toString(), 140);
-        mark.closed = from.value("closed").toBool();
-        mark.filled = from.value("filled").toBool();
-        mark.straight = from.value("straight").toBool();
-        mark.arrow = from.value("arrow").toBool();
+
+    // — With a pen —
+    const bool about = arguments.value("about_screen").toBool();
+    changed |= putWith(&lines, strokes, "points", &found.changed, [&](Mark *mark, const QJsonObject &from, qsizetype number) {
+        const auto trouble = [&](const QString &what) {
+            found.trouble << QStringLiteral("Stroke %1%2: %3").arg(number + 1).arg(nameOf(from).isEmpty() ? QString() : " (" + nameOf(from) + ')', what);
+            return false;
+        };
+        // One that is there keeps what isn't said of it now.
+        const auto flag = [&from](const char *key, bool *value) {
+            if (from.contains(key))
+                *value = from.value(key).toBool();
+        };
+        if (from.contains("color")) {
+            mark->color = from.value("color").toString().trimmed().toLower();
+            if (!markColors().contains(mark->color))
+                mark->color.clear();
+        }
+        if (from.contains("label"))
+            mark->label = shortened(from.value("label").toString(), 140);
+        if (const QString name = nameOf(from); !name.isEmpty())
+            mark->name = name;
+        flag("closed", &mark->closed);
+        flag("filled", &mark->filled);
+        flag("straight", &mark->straight);
+        flag("arrow", &mark->arrow);
         bool hasWidth = false;
-        mark.thick = qBound(1, qRound(numberIn(from, "width", &hasWidth)), 60);
-        if (!hasWidth)
-            mark.thick = 5;
-        const QList<double> numbers = Scene::numbers(from.value("points"));
-        QRect around;
-        for (qsizetype i = 0; i + 1 < numbers.size() && mark.line.size() < mostPoints; i += 2) {
-            const std::optional<QPointF> pixel = Coordinates::point(seen.units, {numbers[i], numbers[i + 1]}, seen.image.size());
-            if (!pixel || !seen.isValid())
-                return wrong(QStringLiteral("Stroke %1: %2,%3 isn't inside the newest picture.").arg(found.size() + (found.value(0).shape == "model" ? 0 : 1)).arg(numbers[i]).arg(numbers[i + 1]));
-            const QPoint at = seen.toDesktop(*pixel).toPoint();
-            if (mark.line.isEmpty() || mark.line.last() != at)
-                mark.line << at;
-            around |= QRect(at, QSize(1, 1));
+        if (const double width = numberIn(from, "width", &hasWidth); hasWidth)
+            mark->thick = qBound(1, qRound(width), 60);
+        if (mark->shape.isEmpty() || from.contains("points")) {
+            mark->about = about;
+            mark->shape = "pen";
+            mark->line.clear();
+            mark->box = {};
+            const QList<double> numbers = Scene::numbers(from.value("points"));
+            for (qsizetype i = 0; i + 1 < numbers.size() && mark->line.size() < mostPoints; i += 2) {
+                const std::optional<QPointF> pixel = Coordinates::point(seen.units, {numbers[i], numbers[i + 1]}, seen.image.size());
+                if (!pixel || !seen.isValid())
+                    return trouble(QStringLiteral("%1,%2 isn't inside the newest picture.").arg(numbers[i]).arg(numbers[i + 1]));
+                const QPoint at = seen.toDesktop(*pixel).toPoint();
+                if (mark->line.isEmpty() || mark->line.last() != at)
+                    mark->line << at;
+                mark->box |= QRect(at, QSize(1, 1));
+            }
+            if (mark->line.isEmpty())
+                return trouble(QStringLiteral("give points, such as \"100,200 150,220 200,210\"."));
+            // Only words, at that place.
+            if (mark->line.size() == 1) {
+                mark->shape = "note";
+                mark->line.clear();
+            }
         }
-        if (mark.line.isEmpty() || (mark.line.size() == 1 && mark.label.isEmpty()))
-            return wrong(QStringLiteral("Stroke %1: give points, such as \"100,200 150,220 200,210\".").arg(found.size() + (found.value(0).shape == "model" ? 0 : 1)));
-        mark.box = around;
-        // Only words, at that place.
-        if (mark.line.size() == 1) {
-            mark.shape = "note";
-            mark.line.clear();
+        if (mark->shape == "note" && mark->label.isEmpty())
+            return trouble(QStringLiteral("give points, such as \"100,200 150,220 200,210\", or a label to write there."));
+        return true;
+    }) > 0;
+    if (!changed && !found.trouble.isEmpty())
+        return wrong(found.trouble.join(' '));
+    if (lines.size() > mostTogether)
+        return wrong(QStringLiteral("At most %1 strokes in one drawing. Take some away first.").arg(mostTogether));
+
+    // What has no name gets a number, or it couldn't be spoken of.
+    if (!whole.isEmpty())
+        found.marks << solid;
+    found.marks << lines;
+    const QStringList names = named(found.marks);
+    int number = 0;
+    const auto next = [&] {
+        while (names.contains(QString::number(++number)))
+            continue;
+        return QString::number(number);
+    };
+    for (Mark &mark : found.marks) {
+        if (mark.shape != "model") {
+            if (mark.name.isEmpty())
+                mark.name = next();
+            continue;
         }
-        found << mark;
+        for (qsizetype i = 0; i < whole.size(); ++i)
+            if (QJsonObject part = whole[i].toObject(); nameOf(part).isEmpty()) {
+                part["name"] = next();
+                whole[i] = part;
+            }
+        mark.model.insert("parts", whole);
+        // All of it together can be too much.
+        if (QString trouble; Scene::read(mark.model, &trouble).isEmpty())
+            return wrong(trouble);
     }
     return found;
 }

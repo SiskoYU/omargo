@@ -55,7 +55,7 @@ private:
     Style style() const { return {m_surface, m_ink, m_edge, m_radius, m_font}; }
 
     QVariantMap m_model;
-    std::shared_ptr<const Scene> m_scene = std::make_shared<Scene>();
+    std::shared_ptr<const Scene> m_scene = std::make_shared<Scene>(), m_shown = m_scene; // And the one that the picture is of.
     QColor m_surface{"#1d2027"}, m_ink{"#eef1f3"}, m_edge{"#5a616c"};
     qreal m_radius = 10;
     QFont m_font;

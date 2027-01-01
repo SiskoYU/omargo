@@ -7892,6 +7892,18 @@ private slots:
         QTRY_COMPARE(desk.assistant.marks().size(), 1);
         emit desk.ai.turnFinished("[done] Here it is.");
         QVERIFY(!desk.speaker.speaking());
+        // A drawing that is still there from before says nothing about the next question.
+        desk.says("Sketch me a house.");
+        QTRY_COMPARE(desk.ai.sent.size(), 4);
+        emit desk.ai.toolCall("2", "draw", QJsonDocument::fromJson(R"({"strokes":[{"name":"roof","points":"100,100 200,50 300,100"}]})").object());
+        QTRY_COMPARE(desk.assistant.marks().size(), 1);
+        emit desk.ai.turnFinished("[done] Here it is.");
+        QVERIFY(!desk.speaker.speaking());
+        desk.says("How warm is it in there now?");
+        QTRY_COMPARE(desk.ai.sent.size(), 5);
+        QCOMPARE(desk.assistant.marks().size(), 1);
+        emit desk.ai.turnFinished("[done] It is 22 degrees.");
+        QVERIFY(desk.speaker.speaking());
     }
 
     // What the user may well call by its name is told to what writes it down.
@@ -10704,7 +10716,7 @@ private slots:
         QCOMPARE(shapes(), QStringList("highlight"));
     }
 
-    // What they say next is often about the model, so it stays, until something is done.
+    // What they say next is often about the drawing, so it stays, until something is done.
     void aModelStaysForWhatTheyAskNext_data() {
         QTest::addColumn<QString>("then");
         for (const char *then : {"asks on", "does something", "stop", "later"})
@@ -10714,7 +10726,7 @@ private slots:
         QFETCH(QString, then);
         PlanDesk desk;
         ASKED(desk, "how does a wheel work?");
-        desk.ai.call("draw", QJsonDocument::fromJson(R"({"model":{"parts":[{"shape":"ring","size":"2,0.4","label":"Tyre"}]},"strokes":[{"points":"10,20 30,40 50,20"}]})").object());
+        desk.ai.call("draw", QJsonDocument::fromJson(R"({"model":{"parts":[{"shape":"ring","size":"2,0.4","label":"Tyre"}]},"strokes":[{"points":"10,20 30,40 50,20"}],"about_screen":true})").object());
         QTRY_COMPARE(desk.ai.answers.size(), 1);
         emit desk.ai.turnFinished("It rolls.");
         QTRY_COMPARE(desk.assistant.state(), QString("done"));
@@ -10739,6 +10751,101 @@ private slots:
         emit desk.ai.turnFinished("It grips.");
         QTRY_COMPARE(desk.assistant.state(), QString("done"));
         QCOMPARE(desk.assistant.marks().size(), then == "does something" ? 0 : 1);
+    }
+
+    // Each letter of a game is added to what is there, which stays on the screen as it is.
+    void aGameIsGoneOnWith() {
+        PlanDesk desk;
+        const auto named = [&] {
+            QHash<int, int> takes; // How long each is drawn for, by its number.
+            for (const QVariant &mark : desk.assistant.marks())
+                takes[mark.toMap().value("id").toInt()] = mark.toMap().value("takes").toInt();
+            return takes;
+        };
+        const auto draw = [&](const QByteArray &json) { desk.ai.call("draw", QJsonDocument::fromJson(json).object(), QString::number(desk.ai.answers.size() + 1)); };
+        ASKED(desk, "let's play hangman");
+        draw(R"({"strokes":[{"name":"gallows","points":"10,90 10,10 50,10"},{"name":"dash 1","points":"60,90 70,90"}]})");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].text.contains("by name: gallows, dash 1."), qPrintable(desk.ai.answers[0].text));
+        const QHash<int, int> first = named();
+        QVERIFY(first.size() == 2 && !first.contains(0) && first.values().at(0) > 0);
+        emit desk.ai.turnFinished("One letter.");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+
+        desk.assistant.ask("the letter A");
+        QTRY_VERIFY2(desk.ai.sent.last().contains("gallows, dash 1") && desk.ai.sent.last().contains("still on the screen"), qPrintable(desk.ai.sent.last()));
+        QCOMPARE(named(), first);
+        draw(R"({"add":true,"strokes":[{"name":"head","points":"45,20 55,20 50,28"}]})");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        const QHash<int, int> second = named();
+        QCOMPARE(second.size(), 3);
+        for (auto one = second.begin(); one != second.end(); ++one)
+            QVERIFY(first.contains(one.key()) ? one.value() == 0 : one.value() > 0);
+        // All of it sent once more is still the same drawing, with one thing new in it.
+        draw(R"({"strokes":[{"name":"post","points":"10,90 10,10 50,10"},{"name":"dash 1","points":"60,90 70,90"},{"name":"head","points":"45,20 55,20 50,28"},{"name":"body","points":"50,28 50,50"}]})");
+        QTRY_COMPARE(desk.ai.answers.size(), 3);
+        QCOMPARE(named().size(), 4);
+        for (const int id : second.keys())
+            QVERIFY(named().contains(id));
+
+        // Something else is done in between: it goes out of the way, and comes back with what is added.
+        desk.ai.act(R"([{"do":"click","element":1}])");
+        QTRY_COMPARE(desk.ai.answers.size(), 4);
+        QVERIFY(desk.assistant.marks().isEmpty());
+        emit desk.ai.turnFinished("Done.");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        desk.assistant.ask("the letter B");
+        QTRY_VERIFY2(desk.ai.sent.last().contains("went off the screen"), qPrintable(desk.ai.sent.last()));
+        draw(R"({"add":true,"strokes":[{"name":"arm","points":"50,30 60,40"}]})");
+        QTRY_COMPARE(desk.ai.answers.size(), 5);
+        QVERIFY2(desk.ai.answers[4].text.startsWith("Back on the screen") && desk.ai.answers[4].text.contains("post, dash 1, head, body, arm"), qPrintable(desk.ai.answers[4].text));
+        QCOMPARE(desk.assistant.marks().size(), 5);
+
+        // One that can't be drawn doesn't keep the rest away, and the AI hears of it.
+        draw(R"({"add":true,"strokes":[{"name":"leg","points":"50,50 60,60"},{"name":"foot","points":"50,50 99999,1"}]})");
+        QTRY_COMPARE(desk.ai.answers.size(), 6);
+        QVERIFY2(desk.ai.answers[5].ok && desk.ai.answers[5].text.contains("Not this, though: Stroke 2 (foot)"), qPrintable(desk.ai.answers[5].text));
+        // Cleared by them, it is gone for good.
+        desk.assistant.clearMarks();
+        draw(R"({"add":true,"strokes":[{"name":"leg","points":"50,50 60,60"}]})");
+        QTRY_COMPARE(desk.ai.answers.size(), 7);
+        QCOMPARE(desk.assistant.marks().size(), 1);
+    }
+
+    // They are at another monitor by then: it goes on where it is, and as it was begun.
+    void aGameGoesOnWhereItIs() {
+        PlanDesk desk;
+        bool second = false;
+        desk.eyes.screen = [&](const Eyes::Request &) {
+            Observation seen = twoWindows(desk.desktop);
+            if (second) {
+                seen.region = seen.monitors.last().geometry;
+                seen.image = QImage(250, 500, QImage::Format_RGB32);
+            }
+            return seen;
+        };
+        const auto last = [&] { return desk.assistant.marks().last().toMap().value("line").toList(); };
+        const Observation first = twoWindows(desk.desktop);
+        const auto at = [&first](double x, double y) { return QVariant(first.toDesktop(QPointF(x, y)).toPoint()); };
+        ASKED(desk, "let's play hangman");
+        desk.ai.call("draw", QJsonDocument::fromJson(R"({"strokes":[{"name":"gallows","points":"800,400 800,100"}]})").object());
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QCOMPARE(last(), QVariantList({at(800, 400), at(800, 100)}));
+        emit desk.ai.turnFinished("One letter.");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        second = true;
+        desk.assistant.ask("the letter A");
+        QTRY_VERIFY2(desk.ai.sent.last().contains("on another monitor than this picture"), qPrintable(desk.ai.sent.last()));
+        desk.ai.call("draw", QJsonDocument::fromJson(R"({"add":true,"strokes":[{"name":"head","points":"900,100 900,200"}]})").object(), "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY2(desk.ai.answers[1].ok, qPrintable(desk.ai.answers[1].text));
+        QCOMPARE(desk.assistant.marks().size(), 2);
+        QCOMPARE(last(), QVariantList({at(900, 100), at(900, 200)}));
+        // Another drawing is made where they are.
+        desk.ai.call("draw", QJsonDocument::fromJson(R"({"strokes":[{"name":"house","points":"100,100 200,100"}]})").object(), "3");
+        QTRY_COMPARE(desk.ai.answers.size(), 3);
+        QCOMPARE(desk.assistant.marks().size(), 1);
+        QVERIFY(QRect(2000, 0, 2000, 1000).contains(last().first().toPoint()));
     }
 
     void onlyRoomyModelsHaveTheTool() {

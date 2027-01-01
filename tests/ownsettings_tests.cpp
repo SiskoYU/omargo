@@ -281,7 +281,7 @@ private slots:
         const OwnSettings own = of(desk);
         all.addData(own.described().toUtf8());
         all.addData(OwnSettings::names().join(' ').toUtf8());
-        QCOMPARE(QString::fromLatin1(all.result().toHex()), QString("062a59c78a9e97e5d95d4488153cd71bf0b8cc54514bbfaf6731cab34788bc89"));
+        QCOMPARE(QString::fromLatin1(all.result().toHex()), QString("426a93993e17572a1c673c7d737febee38020dc17991313c21908b9e8499cc7c"));
     }
 };
 

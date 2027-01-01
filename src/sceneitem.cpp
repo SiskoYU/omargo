@@ -53,8 +53,9 @@ void SceneItem::setModel(const QVariantMap &model) {
     m_model = model;
     QString error;
     m_scene = std::make_shared<Scene>(Scene::read(QJsonObject::fromVariantMap(model), &error));
-    m_picture = {};
-    m_since.start();
+    // With a part more it goes on turning from where it was, and is there all the time.
+    if (m_picture.isNull() || m_since.elapsed() >= movesFor)
+        m_since.start();
     emit changed();
 }
 
@@ -95,6 +96,7 @@ void SceneItem::next() {
             // Another one came while this was being made.
             if (scene == self->m_scene) {
                 self->m_picture = picture;
+                self->m_shown = scene;
                 self->m_view = view;
                 self->update();
             }
@@ -192,6 +194,6 @@ QImage SceneItem::still(const Scene &scene, const QSize &size, const Style &styl
 }
 
 void SceneItem::paint(QPainter *painter) {
-    if (!m_scene->isEmpty() && !m_picture.isNull())
-        draw(painter, *m_scene, {width(), height()}, m_view, m_picture, style());
+    if (!m_shown->isEmpty() && !m_picture.isNull())
+        draw(painter, *m_shown, {width(), height()}, m_view, m_picture, style());
 }

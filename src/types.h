@@ -10,6 +10,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <tuple>
+
 #include "coordinates.h"
 
 // Every position in Omargo is in the compositor's global logical layout: a
@@ -233,6 +235,19 @@ struct Mark {
     int thick = 5;
     bool closed = false, filled = false, straight = false, arrow = false;
     QJsonObject model; // model: as Scene reads it.
+    // What is drawn can be gone on with: by what the AI calls it, and it is the same one on
+    // the screen for as long as it has the same number.
+    QString name;
+    int id = 0;
+    bool about = false; // It belongs to what is on the screen there, and goes with that.
+
+    // Whatever it is called.
+    bool looksLike(const Mark &other) const {
+        const auto all = [](const Mark &mark) {
+            return std::tie(mark.shape, mark.color, mark.box, mark.label, mark.number, mark.listed, mark.line, mark.thick, mark.closed, mark.filled, mark.straight, mark.arrow, mark.model, mark.about);
+        };
+        return all(*this) == all(other);
+    }
 };
 
 Q_DECLARE_METATYPE(Window)

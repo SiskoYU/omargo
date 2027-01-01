@@ -12,7 +12,7 @@
 - **Learns your personal names & watches in the background.** Ask *"Open my notes"* once and Omargo remembers what it opens locally so next time is instant without AI. Ask *"Tell me when the build finishes"* and it monitors that window or terminal command without burning AI calls.
 - **Native and fast.** A single ~6 MB C++ / Qt Quick app talking directly to Hyprland, Wayland, and the accessibility bus. Opens in ~3 ms, uses 0% CPU at rest, and follows your Omarchy theme live. See [Benchmarks](docs/performance.md).
 - **On-screen guidance when you just want directions.** Ask *"Where do I turn on dark mode?"* and Omargo marks the steps right over your window without clicking anything.
-- **Draws to explain.** Ask *"How does a jet engine work? Show me."* and Omargo sketches over your screen, or builds a turning 3D model with its parts named. Say what should be different and it changes the drawing.
+- **Draws to explain.** Ask *"How does a jet engine work? Show me."* and Omargo sketches over your screen, or builds a turning 3D model with its parts named. Say what should be different or what comes next, and it changes or adds only that, so you can also play a game of hangman on your screen.
 
 ## Install
 

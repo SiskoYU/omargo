@@ -1389,11 +1389,14 @@ private slots:
         // The new one does come in.
         const auto *repeated = first()->parentItem()->parentItem();
         QList<QQuickItem *> rings;
-        walk(repeated, [&](QQuickItem *ring) {
-            if (ring->objectName() == "ring")
-                rings << ring;
-        });
-        QCOMPARE(rings.size(), 2);
+        QTRY_VERIFY([&] {
+            rings.clear();
+            walk(repeated, [&](QQuickItem *ring) {
+                if (ring->objectName() == "ring")
+                    rings << ring;
+            });
+            return rings.size() == 2;
+        }());
         QVERIFY(rings[1]->scale() > 1);
     }
 
@@ -5162,6 +5165,54 @@ private slots:
         }
         ui.set("marks", QVariantList());
         QTRY_VERIFY(!left->isVisible());
+    }
+
+    // What is there isn't made anew when something comes with it, so nothing blinks.
+    void aDrawingIsAddedToBeforeTheirEyes() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left");
+        const auto pen = [](int id, const QPoint &from, const QPoint &to) {
+            return QVariantMap{{"shape", "pen"}, {"color", "red"}, {"x", from.x()}, {"y", from.y()}, {"width", to.x() - from.x() + 1}, {"height", to.y() - from.y() + 1}, {"label", ""},
+                               {"line", QVariantList{from, to}}, {"thick", 6}, {"begins", 0}, {"takes", 150}, {"id", id}};
+        };
+        const auto model = [](const QByteArray &more) {
+            QVariantMap one = mark("model", QRect(470, 140, 460, 320), "");
+            one["id"] = 1;
+            one["model"] = QJsonDocument::fromJson("{\"parts\":[{\"shape\":\"box\",\"size\":\"2,1,1\",\"label\":\"Body\"}" + more + "]}").object().toVariantMap();
+            return one;
+        };
+        const auto all = [&](const QString &name) {
+            QList<QQuickItem *> found;
+            walk(left->contentItem(), [&](QQuickItem *one) {
+                if (one->objectName() == name)
+                    found << one;
+            });
+            return found;
+        };
+        ui.set("marks", QVariantList{model(""), pen(2, {60, 200}, {200, 260}), pen(3, {60, 300}, {200, 360})});
+        QTRY_COMPARE(all("pen").size(), 2);
+        QTRY_VERIFY(all("pen")[0]->property("drawn").toReal() == 1 && all("pen")[1]->property("drawn").toReal() == 1);
+        const QList<QQuickItem *> lines = all("pen"), scenes = all("scene");
+        QCOMPARE(scenes.size(), 1);
+        QTest::qWait(300); // And the model is there.
+
+        // Another line before the last, another part, and the first line away.
+        QVariantMap again = pen(3, {60, 300}, {200, 360});
+        again["takes"] = 0;
+        ui.set("marks", QVariantList{model(",{\"shape\":\"ball\",\"size\":\"1\",\"at\":\"2,0,0\",\"label\":\"Head\"}"), pen(4, {60, 400}, {200, 460}), again});
+        QCOMPARE(lines[1]->property("drawn").toReal(), 1.0);
+        QCOMPARE(lines[1]->parentItem()->parentItem()->opacity(), 1.0);
+        QVERIFY(!left->grabWindow().isNull());
+        QTRY_COMPARE(all("pen").size(), 2);
+        QVERIFY(all("pen").contains(lines[1]) && all("scene") == scenes);
+        const QQuickItem *fresh = all("pen")[0] == lines[1] ? all("pen")[1] : all("pen")[0];
+        QVERIFY(fresh->property("drawn").toReal() < 1);
+        QTRY_COMPARE(fresh->property("drawn").toReal(), 1.0);
+        QCOMPARE(lines[1]->property("drawn").toReal(), 1.0);
+        QCOMPARE(scenes[0]->property("model").toMap().value("parts").toList().size(), 2);
+        ui.set("marks", QVariantList());
+        QTRY_VERIFY(!left->isVisible());
+        QTRY_VERIFY(all("pen").isEmpty());
     }
 
     void marksAreSeenOnEveryBackground() {

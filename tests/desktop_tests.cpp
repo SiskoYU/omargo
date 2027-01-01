@@ -1245,7 +1245,7 @@ private slots:
         QString error;
         const auto read = [&](const QByteArray &json) {
             error.clear();
-            return Tools::drawing(QJsonDocument::fromJson(json).object(), seen, &error);
+            return Tools::drawing(QJsonDocument::fromJson(json).object(), seen, {}, &error).marks;
         };
         QList<Mark> found = read(R"({"strokes":[{"points":"10,20 30,40, 50,20","color":"red","arrow":true,"label":"Here"},{"points":[[5,5],[9,9]],"width":900,"closed":true}]})");
         QVERIFY2(error.isEmpty() && found.size() == 2, qPrintable(error));
@@ -1267,6 +1267,76 @@ private slots:
         QVERIFY(seen.region.contains(found[0].box) && (found[0].box.center() - seen.region.center()).manhattanLength() < 3);
         found = read("{\"model\":{\"x\":600,\"y\":300,\"width\":30,\"height\":30," + parts + "}}");
         QVERIFY2(found.size() == 1 && seen.region.contains(found[0].box) && found[0].box.width() >= 400, qPrintable(error));
+    }
+
+    // A game, or a model that gets another part: only what is new or different is said.
+    void aDrawingIsGoneOnWith() {
+        FakeHyprland desktop;
+        const Observation seen = twoWindows(desktop);
+        QString error;
+        QList<Mark> drawn;
+        Tools::Drawing last;
+        const auto draw = [&](const QByteArray &json) {
+            error.clear();
+            last = Tools::drawing(QJsonDocument::fromJson(json).object(), seen, drawn, &error);
+            if (error.isEmpty())
+                drawn = last.marks;
+            return Tools::named(drawn).join('|');
+        };
+        const auto called = [&](const QString &name) {
+            QList<Mark> found;
+            std::copy_if(drawn.begin(), drawn.end(), std::back_inserter(found), [&](const Mark &mark) { return mark.name == name; });
+            return found;
+        };
+        QCOMPARE(draw(R"({"strokes":[{"name":"gallows","points":"10,90 10,10 50,10","straight":true},{"name":"dashes","points":"60,90 70,90"},{"name":"dashes","points":"80,90 90,90"},{"points":"5,5 9,9"}]})"), QString("gallows|dashes|1"));
+        QVERIFY(!last.goesOn && last.trouble.isEmpty());
+        const Mark gallows = drawn[0];
+        QCOMPARE(draw(R"({"add":true,"strokes":[{"name":"head","points":"45,20 55,20 50,28","closed":true}]})"), QString("gallows|dashes|1|head"));
+        QVERIFY(last.goesOn && last.changed.isEmpty() && drawn.size() == 5 && drawn[0].looksLike(gallows));
+        // In another color, with all else as it was. That it is about what is there shows by itself.
+        draw(R"({"strokes":[{"name":"Head","color":"red"}]})");
+        QCOMPARE(last.changed, QStringList("Head"));
+        QVERIFY(drawn.size() == 5 && called("Head").size() == 1 && called("Head")[0].color == "red" && called("Head")[0].closed && called("Head")[0].line.size() == 3);
+        // One that doesn't say where is about all with that name, and another number takes their place.
+        draw(R"({"add":true,"strokes":[{"name":"dashes","width":9}]})");
+        QVERIFY(called("dashes").size() == 2 && called("dashes")[0].thick == 9 && called("dashes")[1].thick == 9);
+        draw(R"({"add":true,"strokes":[{"name":"dashes","points":"60,95 70,95"},{"name":"dashes","points":"80,95 90,95"},{"name":"dashes","points":"100,95 110,95"}]})");
+        QVERIFY(called("dashes").size() == 3 && called("dashes")[2].thick == 9);
+        draw(R"({"add":true,"strokes":[{"name":"dashes","points":"60,95 70,95"}]})");
+        QCOMPARE(called("dashes").size(), 1);
+        // What is wrong with one doesn't keep the others away.
+        draw(R"({"add":true,"strokes":[{"name":"body","points":"50,28 50,50"},{"name":"arm","points":"50,30 99999,40"}]})");
+        QVERIFY2(error.isEmpty() && called("body").size() == 1 && called("arm").isEmpty(), qPrintable(error));
+        QVERIFY2(last.trouble.size() == 1 && last.trouble[0].startsWith("Stroke 2 (arm): 99999,40"), qPrintable(last.trouble.join(' ')));
+        // Away by name, and the rest stays. A name that isn't there is told.
+        QCOMPARE(draw(R"({"remove":["body","1","nose"]})"), QString("gallows|dashes|Head"));
+        QCOMPARE(last.trouble, QStringList("There is no \"nose\" to take away."));
+        const qsizetype there = drawn.size();
+        draw(R"({"remove":["nose"]})");
+        QVERIFY(!error.isEmpty() && drawn.size() == there);
+
+        // The same in 3D, beside the lines.
+        QCOMPARE(draw(R"({"add":true,"model":{"title":"Plane","parts":[{"shape":"cylinder","size":"4,0.5","label":"Body","color":"silver"},{"shape":"box","size":"1,0.1,6"},{"shape":"cone","size":"2","label":"Nose"}]}})"),
+                 QString("Body|1|gallows|dashes|Head"));
+        QVERIFY2(last.trouble.size() == 1 && last.trouble[0].startsWith("Part 3 (Nose): "), qPrintable(last.trouble.join(' ')));
+        const QRect place = drawn[0].box;
+        draw(R"({"model":{"parts":[{"name":"body","color":"red"}]}})");
+        QVERIFY2(error.isEmpty() && last.goesOn, qPrintable(error));
+        QJsonArray parts = drawn[0].model.value("parts").toArray();
+        QCOMPARE(parts.size(), 2);
+        QCOMPARE(parts[0].toObject().value("color").toString(), QString("red"));
+        QCOMPARE(parts[0].toObject().value("size").toString(), QString("4,0.5"));
+        QCOMPARE(drawn[0].model.value("title").toString(), QString("Plane"));
+        QCOMPARE(drawn[0].box, place);
+        draw(R"({"add":true,"model":{"title":"Jet"}})");
+        QCOMPARE(drawn[0].model.value("title").toString(), QString("Jet"));
+        QCOMPARE(draw(R"({"remove":["Body","1"]})"), QString("gallows|dashes|Head"));
+        // Without add it is another drawing, and nothing in it clears it.
+        QCOMPARE(draw(R"({"strokes":[{"name":"head","points":"1,1 2,2"}]})"), QString("head"));
+        QVERIFY(draw("{}").isEmpty() && error.isEmpty());
+        // What is only about the screen says so.
+        draw(R"({"about_screen":true,"strokes":[{"points":"1,1 2,2"}]})");
+        QVERIFY(drawn.size() == 1 && drawn[0].about);
     }
 
     void anErrand() {

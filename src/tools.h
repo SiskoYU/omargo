@@ -59,8 +59,18 @@ public:
     // A text with tabs, for where those go from one field to the next.
     static QList<Action> atTabs(Action action);
     static QList<Mark> marks(const QJsonObject &arguments, const Observation &seen, QString *error);
-    // What the `draw` tool draws over the screen: lines as with a pen, and a model in 3D.
-    static QList<Mark> drawing(const QJsonObject &arguments, const Observation &seen, QString *error);
+    // What the `draw` tool draws over the screen: lines as with a pen, and a model in 3D. It
+    // takes the place of what was there before, or goes on with that: then what has the name
+    // of something there changes it, and only in what is said of it.
+    struct Drawing {
+        QList<Mark> marks;
+        bool goesOn = false;
+        QStringList changed; // What was there already and is different now.
+        QStringList trouble; // What couldn't be drawn or taken away, while the rest was.
+    };
+    static Drawing drawing(const QJsonObject &arguments, const Observation &seen, const QList<Mark> &before, QString *error);
+    // What is in it, by name.
+    static QStringList named(const QList<Mark> &drawn);
     // What a "tell_when" call asks to look out for.
     struct Errand {
         QStringList done, failed; // The words for either.

@@ -24,12 +24,13 @@ Window {
             line: (mark.line || []).map(at => ({ x: at.x - corner.x, y: at.y - corner.y })), thick: mark.thick || 5, closed: mark.closed || false,
             filled: mark.filled || false, straight: mark.straight || false, arrow: mark.arrow || false, begins: mark.begins || 0, takes: mark.takes || 0
         },
-        model: mark.shape === "model" ? mark.model : null
+        model: mark.shape === "model" ? mark.model : null, id: mark.id || 0
     }))
     // Labels that go together at the side.
     readonly property var listed: assistant.marks.filter(mark => belongs(mark) && mark.listed && (mark.label || "") !== "")
-    // The marks that were here already: they stay as they are when another comes.
-    property var known: []
+    // Each mark by what it is. One that was here already stays as it is when another comes:
+    // it isn't made anew, so nothing blinks or is drawn a second time.
+    property var byKey: ({})
 
     objectName: "overlay"
     title: "Omargo"
@@ -61,10 +62,36 @@ Window {
         return holds(mark.x + (mark.width || 0) / 2, mark.y + (mark.height || 0) / 2);
     }
 
-    // Written out field by field: a mark that comes back from its item has them
-    // in another order.
-    function written(mark: var): string {
-        return JSON.stringify([mark.shape, mark.color, mark.x, mark.y, mark.width, mark.height, mark.label, mark.number, mark.pen, mark.model]);
+    function keyOf(mark: var): string {
+        return mark.id > 0 ? mark.shape + mark.id : JSON.stringify([mark.shape, mark.color, mark.x, mark.y, mark.width, mark.height, mark.label, mark.number, mark.pen, mark.model]);
+    }
+
+    function follow() {
+        const keys = [], now = {};
+        for (const mark of marks) {
+            let key = keyOf(mark);
+            while (now[key])
+                key += "+";
+            keys.push(key);
+            // Only a model can change and still be the same one.
+            now[key] = byKey[key] && mark.shape !== "model" ? byKey[key] : mark;
+        }
+        for (let i = rows.count - 1; i >= 0; --i)
+            if (!now[rows.get(i).key])
+                rows.remove(i);
+        // What goes is still asked about for a moment.
+        byKey = Object.assign({}, byKey, now);
+        keys.forEach((key, i) => {
+            let at = i;
+            while (at < rows.count && rows.get(at).key !== key)
+                ++at;
+            if (at === rows.count)
+                rows.insert(i, { key: key });
+            else if (at !== i)
+                rows.move(at, i, 1);
+        });
+        forgotten.keep = now;
+        soon.restart();
     }
 
     function arrange() {
@@ -72,15 +99,12 @@ Window {
         cleared = taken;
         for (let i = 0; i < repeater.count; ++i)
             items.push(repeater.itemAt(i));
-        const places = Marks.arrange(marks, items.map(item => item.plateSize), { width: width, height: height, top: taken });
-        items.forEach((item, i) => {
-            item.fresh = known.indexOf(written(item.mark)) < 0;
-            item.place = places[i];
-        });
-        known = marks.map(written);
+        const places = Marks.arrange(items.map(item => item.mark), items.map(item => item.plateSize), { width: width, height: height, top: taken });
+        items.forEach((item, i) => item.place = places[i]);
     }
 
-    onMarksChanged: soon.restart()
+    onMarksChanged: follow()
+    Component.onCompleted: follow()
     onWidthChanged: soon.restart()
     onHeightChanged: soon.restart()
     onTakenChanged: if (taken > cleared) soon.restart()
@@ -88,8 +112,16 @@ Window {
     Timer {
         id: soon
         interval: 0
-        onTriggered: overlay.arrange()
+        onTriggered: {
+            overlay.byKey = forgotten.keep;
+            overlay.arrange();
+        }
     }
+    QtObject {
+        id: forgotten
+        property var keep: ({})
+    }
+    ListModel { id: rows }
 
     // How many frames there were since the arrow came here. The first can be from
     // just before that, and the second is on the screen once there is a third.
@@ -108,10 +140,10 @@ Window {
 
     Repeater {
         id: repeater
-        model: overlay.marks
+        model: rows
         MarkItem {
-            required property var modelData
-            mark: modelData
+            required property string key
+            mark: overlay.byKey[key]
         }
     }
 
