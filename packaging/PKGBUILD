@@ -4,7 +4,7 @@
 pkgname=omargo
 pkgver=0.1.3
 pkgrel=1
-pkgdesc="Ask your desktop: an assistant for Hyprland that points things out or does them, with the AI you choose"
+pkgdesc="Control your Omarchy & Hyprland computer by voice or text, with your own AI"
 arch=(x86_64 aarch64)
 # The release workflow fills in the repository it runs in, for a copy of this one.
 url="${OMARGO_URL:-https://github.com/SiskoYU/omargo}"

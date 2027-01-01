@@ -2,7 +2,7 @@
 Type=Application
 Name=Omargo
 GenericName=Desktop Assistant
-Comment=Ask your desktop: it shows you where things are, or does them for you
+Comment=Control your computer by voice or text, with your own AI
 Exec=omargo
 Icon=omargo
 Terminal=false

@@ -1,6 +1,6 @@
 # Omargo
 
-**Tell your desktop what to do.** Press a shortcut, speak or type a task, and Omargo carries it out across your apps using your real mouse and keyboard — or highlights where to click when you'd rather do it yourself. Built for [Omarchy](https://omarchy.org) and compatible with any [Hyprland](https://hypr.land) desktop (0.55+ with Lua configuration). Bring your own AI: a local model on your GPU, an existing subscription, or an API key.
+**Tell your desktop what to do.** Omargo is an open-source alternative to OpenAI's Skydive for [Omarchy](https://omarchy.org) and [Hyprland](https://hypr.land) (0.55+ with Lua config). Press a shortcut, say or type what you want, and Omargo controls your computer using your mouse and keyboard, or shows you where to click if you'd rather do it yourself. Use whatever AI you want: a local model on your GPU, a subscription you already pay for, or an API key.
 
 ![Omargo carrying out a multi-step task across Thunderbird and LibreOffice Calc, showing live progress, voice input, and its accent-colored pointer clicking Attach](docs/omargo.png)
 
@@ -143,7 +143,7 @@ To cut a release, bump the version in `CMakeLists.txt` and `packaging/PKGBUILD` 
 
 ## Credits & license
 
-The interaction model is inspired by OpenAI's Skydive; [Freefall](https://github.com/walidboulanouar/freefall) and [Skyfall](https://github.com/PycKamil/skyfall) (both MIT) informed Omargo's instant commands and safety rules. Starter scaffolding comes from Omarchy's desktop apps.
+Inspired by OpenAI's Skydive and [HeyClicky](https://www.heyclicky.com), which showed how good a desktop assistant can be when it sees your screen, points things out, and helps by voice on macOS and Windows. [Freefall](https://github.com/walidboulanouar/freefall) and [Skyfall](https://github.com/PycKamil/skyfall) (both MIT) shaped Omargo's instant commands and safety rules, and the starter setup comes from Omarchy's own apps.
 
 Omargo is an independent project and is not affiliated with or endorsed by Omarchy, Hyprland, OpenAI, Anthropic, Google, xAI, or any other project or company mentioned here.
 
