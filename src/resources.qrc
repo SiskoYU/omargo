@@ -16,6 +16,7 @@
         <file>Look.qml</file>
         <file>Main.qml</file>
         <file>MarkItem.qml</file>
+        <file>MovingMarks.qml</file>
         <file>MarkList.qml</file>
         <file>Mark.qml</file>
         <file>Markdown.js</file>

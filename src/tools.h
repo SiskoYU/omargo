@@ -68,7 +68,20 @@ public:
         QStringList changed; // What was there already and is different now.
         QStringList trouble; // What couldn't be drawn or taken away, while the rest was.
     };
-    static Drawing drawing(const QJsonObject &arguments, const Observation &seen, const QList<Mark> &before, QString *error);
+    // What the AI goes by when a drawing goes on that was begun in another picture.
+    struct Glance {
+        const Observation *newest = nullptr; // Where something goes is in the measure of this one.
+        bool came = false; // What moved is in there by now: then so is what the AI draws at it.
+        bool aside = false; // It isn't on the screen, so it is in no picture.
+    };
+    static Drawing drawing(const QJsonObject &arguments, const Observation &seen, const QList<Mark> &before, QString *error, const Glance &glance);
+    static Drawing drawing(const QJsonObject &arguments, const Observation &seen, const QList<Mark> &before, QString *error) { return drawing(arguments, seen, before, error, Glance()); }
+    // Whether a `draw` call says where something is or goes, in the picture it was written for.
+    static bool goesByPicture(const QJsonObject &arguments);
+    // For the AI, where in that measure it is by then what moved since it was drawn.
+    static QString whereItWent(const QList<Mark> &drawn, const Observation &measure, const QDateTime &taken);
+    // Some of what moved is in this picture.
+    static bool cameInto(const QList<Mark> &drawn, const Observation &seen);
     // What is in it, by name.
     static QStringList named(const QList<Mark> &drawn);
     // What a "tell_when" call asks to look out for.

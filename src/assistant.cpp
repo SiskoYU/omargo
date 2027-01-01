@@ -521,7 +521,7 @@ struct Assistant::Private : QObject {
 
     Private(Assistant *q, const Parts &parts)
         : q(q), parts(parts), soon(parts.hyprland, parts.eyes, [this](const Window &window) { return mayLookAt(window); }, parts.lookEvery), ordinary(parts.hyprland) {
-        for (QTimer *timer : {&slow, &leaves, &away, &holding, &still, &keyPause, &marksCheck, &drawingStays, &placing, &room})
+        for (QTimer *timer : {&slow, &leaves, &away, &holding, &still, &keyPause, &marksCheck, &drawingStays, &flown, &placing, &room})
             timer->setSingleShot(true);
         slow.setInterval(slowAfter);
         talkEnds.setSingleShot(true);
@@ -638,7 +638,8 @@ struct Assistant::Private : QObject {
         if (parts.debug)
             connect(parts.debug, &DebugLog::markedChanged, this, &Private::noteMoment);
         connect(&marksCheck, &QTimer::timeout, this, &Private::checkMarks);
-        connect(&drawingStays, &QTimer::timeout, this, &Private::layAside);
+        connect(&drawingStays, &QTimer::timeout, this, [this] { layAside(); });
+        connect(&flown, &QTimer::timeout, this, &Private::isGone);
         connect(parts.hyprland, &Hyprland::happened, this, [this](const QString &name) {
             if (name != "custom" && !this->q->m_marks.isEmpty() && !marksCheck.isActive())
                 marksCheck.start(60);
@@ -4300,7 +4301,7 @@ struct Assistant::Private : QObject {
         }
         if (next.name == "act")
             startSteps(next.id, next.arguments, old);
-        else if (next.name == "draw" && old && next.arguments.contains("strokes"))
+        else if (next.name == "draw" && old && Tools::goesByPicture(next.arguments))
             reply(next.id, {tooOld(), {}}, false);
         else if (next.name == "draw")
             draw(next.id, next.arguments);
@@ -4355,7 +4356,7 @@ struct Assistant::Private : QObject {
         // They can be at another monitor by now. It goes on where it is, and in the picture in
         // which it was begun, for that is what the AI goes by.
         const bool elsewhere = !before.isEmpty() && !isHere(drawnIn);
-        Tools::Drawing drawing = Tools::drawing(arguments, elsewhere ? drawnIn : seen, before, &error);
+        Tools::Drawing drawing = Tools::drawing(arguments, elsewhere ? drawnIn : seen, before, &error, {&seen, Tools::cameInto(drawn, seen), drawn.isEmpty()});
         if (elsewhere && !drawing.goesOn) {
             error.clear();
             drawing = Tools::drawing(arguments, seen, before, &error);
@@ -4380,16 +4381,19 @@ struct Assistant::Private : QObject {
             // Its size is enough: what was on the screen isn't kept.
             drawnIn.image = QImage(seen.image.size(), QImage::Format_Mono);
         }
+        drawnIn.monitors = seen.monitors;
         // What is there already stays as it is on the screen, also when the AI sent it once more.
         newFrom = lastMark + 1;
         for (Mark &mark : drawn) {
             const auto same = std::find_if(before.begin(), before.end(), [&](const Mark &old) {
-                return old.id > 0 && (old.looksLike(mark) || (drawing.goesOn && mark.shape == "model" && old.shape == "model"));
+                // What sets off can be told from another place than before.
+                return old.id > 0 && (old.looksLike(mark) || (drawing.goesOn && mark.shape == "model" && old.shape == "model") || (mark.id == old.id && mark.way.isValid() && mark.way.began() == 0));
             });
             mark.id = same == before.end() ? ++lastMark : std::exchange(same->id, 0);
         }
+        const QStringList setOff = sendOff(wasGone);
         showMarks(pointed);
-        drawingStays.start(300000);
+        staysUp();
         if (drawn.isEmpty()) {
             reply(id, {QStringLiteral("Cleared."), {}}, true);
             return;
@@ -4398,6 +4402,8 @@ struct Assistant::Private : QObject {
         const qsizetype strokes = drawn.size() - (model.isEmpty() ? 0 : 1);
         noteStep((drawing.goesOn ? QStringLiteral("went on with the drawing: now %1 strokes, %3 of them new, and %2 parts in 3D") : QStringLiteral("drew %1 strokes and %2 parts in 3D, %3 strokes of it new"))
                      .arg(strokes).arg(model.parts().size()).arg(std::count_if(drawn.begin(), drawn.end(), [this](const Mark &mark) { return mark.shape != "model" && mark.id >= newFrom; })));
+        if (!setOff.isEmpty())
+            noteStep(QStringLiteral("%1 things in it move").arg(setOff.size()));
         if (!drawing.trouble.isEmpty())
             noteStep(QStringLiteral("left out of the drawing: %1"), {reason(drawing.trouble.join(' '))});
         Engine::Message told{wasGone ? QStringLiteral("Back on the screen, with this in it: the user sees it now. ") : QStringLiteral("Drawn on the screen: the user sees it now. "), {}};
@@ -4406,13 +4412,99 @@ struct Assistant::Private : QObject {
             told.text += QStringLiteral(" Not this, though: %1 The rest is there, so put only that right, with `add`.").arg(drawing.trouble.join(' '));
         if (!drawing.changed.isEmpty())
             told.text += QStringLiteral(" Changed, as it was there already: %1.").arg(drawing.changed.join(", "));
+        if (!setOff.isEmpty())
+            told.text += QStringLiteral(" On its way by itself, so there is nothing to wait for or to look at: %1.").arg(setOff.join("; "));
         if (!model.isEmpty()) {
             SceneItem::Style style;
             style.font.setPixelSize(13);
-            told.text += QStringLiteral(" This is how the model looks; it also turns.");
+            style.bare = drawn.first().way.isValid();
+            told.text += style.bare ? QStringLiteral(" This is how the model looks on its way, before it turns with that.") : QStringLiteral(" This is how the model looks; it also turns.");
             told.pictures << Engine::Picture{Eyes::encoded(SceneItem::still(model, drawn.first().box.size().scaled(760, 560, Qt::KeepAspectRatio), style)), "image/jpeg"};
         }
         reply(id, told, true);
+    }
+    // What has a way and isn't on it yet sets off now, all of it at the same moment. Returns
+    // what the AI hears of each.
+    QStringList sendOff(bool again) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        // What was stopped goes no further with what it went with.
+        QList<Way> parted;
+        for (Mark &mark : drawn) {
+            const int id = mark.way.id();
+            if (!mark.way.isValid() || id == 0)
+                continue;
+            const auto isIts = [id](const Mark &other) { return other.way.isValid() && other.way.id() == id; };
+            auto keeps = std::find_if(drawn.begin(), drawn.end(), [&](const Mark &other) { return isIts(other) && !other.way.isStopped(); });
+            if (keeps == drawn.end())
+                keeps = std::find_if(drawn.begin(), drawn.end(), isIts);
+            if (keeps->way.isTogether(mark.way))
+                continue;
+            const auto one = std::find_if(parted.begin(), parted.end(), [&mark](const Way &other) { return other.isTogether(mark.way); });
+            mark.way.setId(one == parted.end() ? ++lastWay : one->id());
+            if (one == parted.end())
+                parted << mark.way;
+        }
+        QList<std::pair<Way, QStringList>> goes;
+        for (Mark &mark : drawn) {
+            // Of what comes back only what had left the screen comes by again.
+            if (!mark.way.isValid() || (mark.way.began() > 0 && !(again && mark.way.leaves())))
+                continue;
+            const auto one = std::find_if(goes.begin(), goes.end(), [&mark](const auto &other) { return other.first.isTogether(mark.way); });
+            // A picture can still be of the time before that it came by.
+            if (mark.way.began() > 0 && mark.until < mark.way.began()) {
+                mark.was = mark.way;
+                mark.until = now;
+                mark.anew = {};
+            }
+            if (one == goes.end()) {
+                mark.way.begin(++lastWay, now);
+                goes << std::pair(mark.way, Tools::named({mark}));
+            } else {
+                mark.way = one->first;
+                one->second << Tools::named({mark});
+            }
+        }
+        QStringList told;
+        for (auto &[way, names] : goes) {
+            names.removeDuplicates();
+            QStringList over;
+            for (const Monitor &monitor : std::as_const(drawnIn.monitors))
+                if (way.reaches(monitor.geometry))
+                    over << monitor.name;
+            told << QStringLiteral("%1 (%2 on %3%4)").arg(names.mid(0, 4).join(", ") + (names.size() > 4 ? QStringLiteral(" and the rest") : QString()),
+                                                       way.isEndless() ? QStringLiteral("on and on until you clear it, for half an hour at most,") : QStringLiteral("%1 seconds").arg((way.ends() - now) / 1000.0, 0, 'f', 1), over.join(" and "),
+                                                       way.isEndless() ? QString() : way.leaves() ? QStringLiteral(", and then it is off the screen") : QStringLiteral(", and then it stays there"));
+        }
+        return told;
+    }
+    int lastWay = 0;
+    bool isOnItsWay() const {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        return std::any_of(drawn.begin(), drawn.end(), [now](const Mark &mark) { return mark.way.isEndless() || mark.way.ends() > now; });
+    }
+    // When all there was has gone off the screen by itself, nothing is left to show. It isn't
+    // forgotten: "again!" is what they say then.
+    QTimer flown;
+    bool flewOff = false;
+    void waitForEnd() {
+        flown.stop();
+        if (drawn.isEmpty() || !std::all_of(drawn.begin(), drawn.end(), [](const Mark &mark) { return mark.way.leaves(); }))
+            return;
+        qint64 last = 0;
+        for (const Mark &mark : std::as_const(drawn))
+            last = qMax(last, mark.way.ends());
+        flown.start(int(qMax<qint64>(0, last - QDateTime::currentMSecsSinceEpoch())) + 50);
+    }
+    void isGone() {
+        if (pointed.isEmpty()) {
+            flewOff = layAside();
+            return;
+        }
+        // What points at something stays as it is.
+        flewOff = putAside();
+        drawn.clear();
+        drawingStays.stop();
+        showMarks(pointed);
     }
     QList<Mark> pointed, drawn;
     bool showsIt = false; // In this request: what was drawn before it says nothing about that.
@@ -4421,20 +4513,35 @@ struct Assistant::Private : QObject {
     bool isHere(const Observation &picture) const { return monitorAt(seen.region.center()).geometry.contains(picture.region.center()); }
     // Nobody looks at it that long without a word, and it may lie over what they do next.
     QTimer drawingStays;
+    void staysUp() {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        qint64 most = 300000;
+        for (const Mark &mark : std::as_const(drawn))
+            if (mark.way.isValid())
+                most = qMax(most, mark.way.isEndless() ? 1800000 : mark.way.ends() - now + 60000);
+        drawingStays.start(int(most));
+    }
     // Out of the way of what had to be done, but a game goes on after the music was turned down.
     QList<Mark> laidAside;
     QElapsedTimer sinceAside;
-    void layAside() {
+    bool layAside() {
+        const bool any = putAside();
+        wipe();
+        return any;
+    }
+    bool putAside() {
         QList<Mark> aside = drawn;
         aside.removeIf([](const Mark &mark) { return mark.about; });
-        if (!aside.isEmpty()) {
-            laidAside = aside;
-            sinceAside.start();
-        }
-        wipe();
+        flewOff = false;
+        if (aside.isEmpty())
+            return false;
+        laidAside = aside;
+        sinceAside.start();
+        return true;
     }
     void wipe() {
         drawingStays.stop();
+        flown.stop();
         pointed.clear();
         drawn.clear();
         set(&Assistant::m_marks, QVariantList(), &Assistant::marksChanged);
@@ -4448,10 +4555,23 @@ struct Assistant::Private : QObject {
     QString yourDrawing() const {
         if (lastDrawn().isEmpty())
             return {};
-        return (drawn.isEmpty() ? QStringLiteral("\n(What you drew went off the screen for something else. In it, by name: %1. When they go on with it, `draw` with `add` brings it back, with what you add.)")
-                                : QStringLiteral("\n(What you drew is still on the screen%2. In it, by name: %1. To go on with it or change it, send only what is new or different, with `add`. When this is about something "
-                                                 "else, clear it with `draw` and nothing in it.)").arg("%1", isHere(drawnIn) ? QStringLiteral(", also in this picture") : QStringLiteral(", on another monitor than this picture, and its places are those of the picture you drew it in")))
-            .arg(inTheDrawing());
+        const QString inIt = inTheDrawing();
+        if (drawn.isEmpty() && flewOff)
+            return QStringLiteral("\n(What you drew moved off the screen, as you had it. In it, by name: %1. To show it once more, `draw` with `add` and nothing else; what you add to that or change comes with it. A path for it is in the measure of this picture.)").arg(inIt);
+        if (drawn.isEmpty()) {
+            const bool moved = std::any_of(laidAside.begin(), laidAside.end(), [](const Mark &mark) { return mark.way.began() > 0; });
+            return QStringLiteral("\n(What you drew went off the screen for something else. In it, by name: %1. When they go on with it, `draw` with `add` brings it back, with what you add.%2)")
+                .arg(inIt, moved ? QStringLiteral(" What moved comes back where it was, but the places you give for it are still those of where you drew it; only a path is in the measure of this picture.") : QString());
+        }
+        // Where it is in this picture, or else in the one it was begun in.
+        const bool here = isHere(drawnIn), came = !here && Tools::cameInto(drawn, seen);
+        const QString went = Tools::whereItWent(drawn, here || came ? seen : drawnIn, seen.taken);
+        const QString where = here ? QStringLiteral(", also in this picture")
+            : came                 ? QStringLiteral(", and some of it came to this picture from another monitor. Places for what moved and for what you add are those of this picture; for what stands still on the other monitor they are those of the picture you drew it in")
+                                   : QStringLiteral(", on another monitor than this picture, and its places are those of the picture you drew it in. Only a path is in the measure of this one");
+        return QStringLiteral("\n(What you drew is still on the screen%2.%3 In it, by name: %1. To go on with it or change it, send only what is new or different, with `add`. When this is about something "
+                              "else, clear it with `draw` and nothing in it.)")
+            .arg(inIt, where, went.isEmpty() ? QString() : QStringLiteral(" What moved isn't where you drew it any more, and places for it count from where it is now: %1.").arg(went));
     }
     // What points at something goes with the request it was for. A drawing stays, for what
     // they say next is often about that.
@@ -4460,7 +4580,7 @@ struct Assistant::Private : QObject {
         showsIt = false;
         if (pointed.isEmpty() && std::none_of(drawn.begin(), drawn.end(), points)) {
             if (!drawn.isEmpty())
-                drawingStays.start(300000);
+                staysUp();
             return;
         }
         drawn.erase(std::remove_if(drawn.begin(), drawn.end(), points), drawn.end());
@@ -4486,7 +4606,7 @@ struct Assistant::Private : QObject {
             return all;
         };
         // What is there already isn't drawn once more.
-        const auto isNew = [this](const Mark &mark) { return mark.shape == "pen" && mark.id >= newFrom; };
+        const auto isNew = [this](const Mark &mark) { return mark.shape == "pen" && mark.id >= newFrom && !mark.way.isValid(); };
         for (const Mark &mark : std::as_const(drawn))
             length += isNew(mark) ? lengthOf(mark) : 0;
         const double each = qMin(0.7, 2600 / qMax(1.0, length));
@@ -4499,9 +4619,17 @@ struct Assistant::Private : QObject {
             shown << QVariantMap{{"shape", mark.shape}, {"color", mark.color}, {"x", mark.box.x()}, {"y", mark.box.y()}, {"width", mark.box.width()}, {"height", mark.box.height()},
                                  {"label", mark.label}, {"number", 0}, {"line", line}, {"thick", mark.thick}, {"closed", mark.closed}, {"filled", mark.filled}, {"straight", mark.straight},
                                  {"arrow", mark.arrow}, {"begins", qRound(begins)}, {"takes", qRound(takes)}, {"model", mark.model.toVariantMap()}, {"id", mark.id}};
+            if (mark.way.isValid()) {
+                QVariantMap last = shown.takeLast().toMap();
+                last["way"] = QVariant::fromValue(mark.way);
+                // Ways are the same when they go along the same places. This tells when it set off.
+                last["since"] = QStringLiteral("%1 %2 %3").arg(mark.way.id()).arg(mark.way.began()).arg(mark.way.stopped());
+                shown << last;
+            }
             begins += takes;
         }
         set(&Assistant::m_marks, shown, &Assistant::marksChanged);
+        waitForEnd();
         marked.clear();
         QList<Mark> all = marks;
         // A drawing stands by itself, unless it is about a place in a window.
@@ -8209,7 +8337,7 @@ void Assistant::finishListening() {
 void Assistant::stop() {
     // Whether there was anything else to stop.
     const bool closing = d->lookingOver == Private::Closing, idle = !d->running && !closing && d->voicePhase.isEmpty() && !(d->parts.speaker && d->parts.speaker->speaking());
-    if (!d->running && !d->drawn.isEmpty())
+    if ((!d->running || d->isOnItsWay()) && !d->drawn.isEmpty())
         clearMarks();
     d->parts.hands->halt();
     d->parts.eyes->cancel();

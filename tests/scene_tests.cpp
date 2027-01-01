@@ -1,5 +1,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPainter>
 #include <QtTest>
 
 #include "scene.h"
@@ -216,6 +217,113 @@ private slots:
         for (int i = 0; i < 5; ++i)
             QVERIFY(!scene.picture(room.size().toSize(), SceneItem::after(scene, i * 500)).isNull());
         qInfo("%lld triangles, %lld ms each", qint64(scene.triangles()), took.elapsed() / 5);
+    }
+
+    // On its way there is only the model, and how far that leans in the picture is known.
+    void byItself() {
+        const QByteArray plane = R"({"shape":"cylinder","size":"6,0.3","color":"red","label":"Body"})";
+        const Scene scene = made(plane, R"(,"title":"Jet")"), flat = made(plane, R"(,"seen_from":"0,18")"), round = made(plane, R"(,"turns":true)");
+        SceneItem::Style style;
+        style.bare = true;
+        QCOMPARE(SceneItem::room(scene, {300, 200}, style), QRectF(0, 0, 300, 200));
+        const QSize all(300, 200);
+        QImage picture(all, QImage::Format_ARGB32_Premultiplied);
+        picture.fill(Qt::transparent);
+        QPainter painter(&picture);
+        SceneItem::draw(&painter, scene, all, scene.rest(), scene.picture(all, scene.rest()), style);
+        painter.end();
+        QVERIFY(qAlpha(picture.pixel(2, 2)) == 0 && covered(picture) > 500);
+        // Where it is halfway, at either end.
+        const auto heightAt = [&](int x) {
+            double sum = 0, count = 0;
+            for (int y = 0; y < picture.height(); ++y)
+                if (qAlpha(picture.pixel(x, y)) > 128) {
+                    sum += y;
+                    ++count;
+                }
+            return sum / qMax(1.0, count);
+        };
+        const double leans = qRadiansToDegrees(std::atan((heightAt(240) - heightAt(60)) / 180));
+        QVERIFY2(std::abs(leans - SceneItem::leanOf(scene)) < 2.5 && leans > 5, qPrintable(QString("%1, %2").arg(leans).arg(SceneItem::leanOf(scene))));
+        QCOMPARE(SceneItem::leanOf(flat), 0.0);
+        QCOMPARE(SceneItem::leanOf(round), 0.0);
+        // It sways less than when it stands there to be looked at.
+        for (int now = 0; now < 11000; now += 500)
+            QVERIFY(std::abs(SceneItem::after(scene, now, true).side - scene.rest().side) < 10);
+    }
+
+    // The one that sets off shows the picture of the one that stood there, until it has its own.
+    void goesOnWithThePicture() {
+        const QVariantMap model = QJsonDocument::fromJson(R"({"parts":[{"shape":"box","size":"2,1,1","color":"red"}]})").object().toVariantMap();
+        const auto shows = [](SceneItem &item) {
+            QImage picture(200, 120, QImage::Format_ARGB32_Premultiplied);
+            picture.fill(Qt::transparent);
+            QPainter painter(&picture);
+            item.paint(&painter);
+            painter.end();
+            return covered(picture) > 500;
+        };
+        struct Shown : SceneItem {
+            using SceneItem::classBegin, SceneItem::componentComplete;
+        };
+        const auto begin = [&model](Shown *item, bool goesOn) {
+            item->classBegin();
+            item->setSize({200, 120});
+            item->setProperty("bare", true);
+            item->setProperty("goesOn", goesOn);
+            item->setModel(model);
+            item->componentComplete();
+        };
+        Shown stood, sets, fresh;
+        begin(&stood, false);
+        QTRY_VERIFY(shows(stood));
+        begin(&sets, true);
+        begin(&fresh, false);
+        QVERIFY(shows(sets) && !shows(fresh));
+
+        // Nobody sees it yet, and it still gets a picture of its own: it may be another by now.
+        QVariantMap blue = model;
+        blue["parts"] = QJsonDocument::fromJson(R"([{"shape":"box","size":"2,1,1","color":"blue"}])").array().toVariantList();
+        const auto middle = [](SceneItem &item) {
+            QImage picture(200, 120, QImage::Format_ARGB32_Premultiplied);
+            picture.fill(Qt::transparent);
+            QPainter painter(&picture);
+            item.paint(&painter);
+            painter.end();
+            return picture.pixelColor(100, 60);
+        };
+        Shown comes;
+        comes.setVisible(false);
+        comes.setProperty("bare", true);
+        comes.classBegin();
+        comes.setSize({200, 120});
+        comes.setProperty("goesOn", true);
+        comes.setModel(blue);
+        comes.componentComplete();
+        QVERIFY(middle(comes).red() > middle(comes).blue());
+        QTRY_VERIFY(middle(comes).blue() > middle(comes).red());
+        // The last one that was made is the one that they saw, and not the last that is there.
+        Shown after;
+        begin(&after, true);
+        QVERIFY(middle(after).blue() > middle(after).red());
+    }
+
+    // For a moment it shows the one that was made for its panel, which has another shape.
+    void isNotStretched() {
+        const Scene ball = made(R"({"shape":"ball","size":"2","color":"red"})", "");
+        SceneItem::Style style;
+        style.bare = true;
+        QImage picture(400, 120, QImage::Format_ARGB32_Premultiplied);
+        picture.fill(Qt::transparent);
+        QPainter painter(&picture);
+        SceneItem::draw(&painter, ball, picture.size(), ball.rest(), ball.picture({120, 120}, ball.rest()), style);
+        painter.end();
+        QRect found;
+        for (int y = 0; y < picture.height(); ++y)
+            for (int x = 0; x < picture.width(); ++x)
+                if (qAlpha(picture.pixel(x, y)) > 128)
+                    found |= QRect(x, y, 1, 1);
+        QVERIFY2(std::abs(found.width() - found.height()) < 6 && std::abs(found.center().x() - 200) < 4, qPrintable(QDebug::toString(found)));
     }
 };
 

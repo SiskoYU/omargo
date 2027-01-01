@@ -9,14 +9,24 @@ import "Marks.js" as Marks
 Item {
     id: marked
 
-    // {shape, color, x, y, width, height, label, number}, on this monitor.
+    // {shape, color, x, y, width, height, label, number, there}, on this monitor.
     required property var mark
     // {side, x, y, width, height} of the label, once it has a place.
     property var place: null
     property bool fresh: true
+    // It comes up once, and not again each time that everything gets its place. What was there
+    // already, and only sets off, doesn't.
+    property bool cameUp: !!mark.there
+    // On its way it can be as in a mirror, and between that and 1 it turns round. What is
+    // written there stays readable.
+    property real flip: 1
+    property bool moves: false
+    property bool sideways: false
+    property bool passing: false
 
     readonly property var around: Marks.outline(mark)
-    readonly property size plateSize: Qt.size(plate.visible ? plate.width : 0, plate.visible ? plate.height : 0)
+    // Also while it is on another monitor.
+    readonly property size plateSize: plate.shown ? Qt.size(plate.width, plate.height) : Qt.size(0, 0)
     readonly property color ink: Look.inks[mark.color] || theme.accent
     // Black or white, whichever that stands out from: with it, a line is seen on
     // every background.
@@ -28,7 +38,8 @@ Item {
     opacity: place ? 1 : 0
 
     NumberAnimation {
-        running: marked.fresh && marked.place !== null
+        running: marked.fresh && !marked.cameUp && marked.place !== null
+        onFinished: marked.cameUp = true
         target: marked
         property: "opacity"
         from: 0
@@ -53,6 +64,7 @@ Item {
 
     Loader {
         active: !!marked.mark.pen
+        transform: Scale { xScale: marked.flip }
         sourceComponent: PenLine {
             pen: marked.mark.pen
             ink: marked.ink
@@ -65,8 +77,14 @@ Item {
         active: !!marked.mark.model
         x: marked.mark.x
         y: marked.mark.y
+        transform: Scale { origin.x: -marked.mark.x; xScale: marked.flip }
         sourceComponent: SceneItem {
             objectName: "scene"
+            goesOn: !!marked.mark.there
+            bare: marked.moves
+            passing: marked.passing
+            // So that its front points right where it goes.
+            rotation: marked.sideways ? -lean : 0
             width: marked.mark.width
             height: marked.mark.height
             model: marked.mark.model
@@ -102,7 +120,7 @@ Item {
 
         // It closes in on what it marks, once.
         NumberAnimation on scale {
-            running: marked.fresh && marked.ring && marked.place !== null
+            running: marked.fresh && !marked.cameUp && marked.ring && marked.place !== null
             from: 1 + 24 / Math.max(80, outer.width)
             to: 1
             duration: 180
@@ -127,12 +145,14 @@ Item {
         id: plate
         objectName: "plate"
         readonly property bool numbered: marked.mark.number > 0
+        readonly property bool worded: words.text !== ""
+        readonly property bool shown: worded || numbered
 
-        visible: words.text !== "" || numbered
-        x: marked.place ? marked.place.x : 0
+        visible: shown
+        x: !marked.place ? 0 : marked.flip < 0 ? -marked.place.x - width : marked.place.x
         y: marked.place ? marked.place.y : 0
-        width: row.width + (words.visible ? (numbered ? 18 : 24) : 8)
-        height: Math.max(row.height + (words.visible ? 14 : 8), 32)
+        width: row.width + (worded ? (numbered ? 18 : 24) : 8)
+        height: Math.max(row.height + (worded ? 14 : 8), 32)
         color: Look.surface
         radius: theme.radius
         border.width: 2
@@ -140,14 +160,14 @@ Item {
 
         Row {
             id: row
-            x: words.visible && !plate.numbered ? 12 : words.visible ? 7 : 4
+            x: plate.worded && !plate.numbered ? 12 : plate.worded ? 7 : 4
             anchors.verticalCenter: parent.verticalCenter
             spacing: 9
             LayoutMirroring.enabled: Application.layoutDirection === Qt.RightToLeft
 
             Rectangle {
                 visible: plate.numbered
-                anchors.verticalCenter: words.visible ? undefined : parent.verticalCenter
+                anchors.verticalCenter: plate.worded ? undefined : parent.verticalCenter
                 width: Math.max(24, number.implicitWidth + 10)
                 height: 24
                 radius: Math.max(0, theme.radius - 3)

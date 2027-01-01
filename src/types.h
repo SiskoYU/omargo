@@ -9,10 +9,12 @@
 #include <QRect>
 #include <QString>
 #include <QStringList>
+#include <QTransform>
 
 #include <tuple>
 
 #include "coordinates.h"
+#include "way.h"
 
 // Every position in Omargo is in the compositor's global logical layout: a
 // monitor's own position plus its size after rotation and scale. Pictures are
@@ -240,8 +242,14 @@ struct Mark {
     QString name;
     int id = 0;
     bool about = false; // It belongs to what is on the screen there, and goes with that.
+    Way way; // For what moves. All that goes together has the same one.
+    // The way it was on before, and until when: what the AI says can be about a picture of then.
+    // And how its places were told anew at that moment.
+    Way was;
+    qint64 until = 0;
+    QTransform anew;
 
-    // Whatever it is called.
+    // Whatever it is called, and wherever it goes.
     bool looksLike(const Mark &other) const {
         const auto all = [](const Mark &mark) {
             return std::tie(mark.shape, mark.color, mark.box, mark.label, mark.number, mark.listed, mark.line, mark.thick, mark.closed, mark.filled, mark.straight, mark.arrow, mark.model, mark.about);

@@ -10949,6 +10949,118 @@ private slots:
         QCOMPARE(desk.assistant.marks().size(), 1);
     }
 
+    // It goes over both monitors and off the screen, and then nothing is there any more. But
+    // "again!" is what they say then.
+    void aPlaneFliesOffTheScreen() {
+        PlanDesk desk;
+        const auto draw = [&](const QByteArray &json) { desk.ai.call("draw", QJsonDocument::fromJson(json).object(), QString::number(desk.ai.answers.size() + 1)); };
+        const auto way = [&](int i) { return desk.assistant.marks().value(i).toMap().value("way").value<Way>(); };
+        ASKED(desk, "let a plane fly over my screens");
+        draw(R"({"model":{"parts":[{"shape":"cylinder","size":"4,0.5","label":"Body"}]},"strokes":[{"name":"banner","points":"100,100 200,100"}],
+                 "moves":[{"what":["Body","banner"],"path":"-100,250 800,200 2500,100","seconds":0.8,"front":"right"}]})");
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        QVERIFY2(desk.ai.answers[0].ok && desk.ai.answers[0].text.contains("Body, banner (0.8 seconds on A and B, and then it is off the screen)"), qPrintable(desk.ai.answers[0].text));
+        QCOMPARE(desk.ai.answers[0].pictures, 1);
+        QCOMPARE(desk.assistant.marks().size(), 2);
+        QVERIFY(way(0).isValid() && way(0) == way(1) && way(0).id() == way(1).id() && way(0).began() == way(1).began() && way(0).began() > 0);
+        // It isn't drawn by hand on its way.
+        QCOMPARE(desk.assistant.marks().at(1).toMap().value("takes").toInt(), 0);
+        emit desk.ai.turnFinished("There it goes.");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.assistant.marks().size(), 2);
+        QTRY_VERIFY(desk.assistant.marks().isEmpty());
+        QCOMPARE(desk.assistant.state(), QString("done"));
+        QCOMPARE(desk.assistant.answer(), QString("There it goes."));
+
+        desk.assistant.ask("the same once more, please");
+        QTRY_VERIFY2(desk.ai.sent.last().contains("moved off the screen") && desk.ai.sent.last().contains("Body, banner"), qPrintable(desk.ai.sent.last()));
+        const qint64 before = QDateTime::currentMSecsSinceEpoch();
+        draw(R"({"add":true})");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QVERIFY2(desk.ai.answers[1].text.startsWith("Back on the screen") && desk.ai.answers[1].text.contains("0.8 seconds"), qPrintable(desk.ai.answers[1].text));
+        QVERIFY(way(0).began() >= before);
+        // Something beside it stays when it has gone, and it goes on while that is drawn.
+        const Way goes = way(0);
+        draw(R"({"add":true,"strokes":[{"name":"tree","points":"300,300 300,400"}]})");
+        QTRY_COMPARE(desk.ai.answers.size(), 3);
+        QVERIFY(!desk.ai.answers[2].text.contains("On its way"));
+        QVERIFY(way(0).id() == goes.id() && way(0).began() == goes.began() && desk.assistant.marks().size() == 3);
+        QTest::qWait(1000);
+        QCOMPARE(desk.assistant.marks().size(), 3);
+        // Stopped by them it is gone, wherever it is.
+        draw(R"({"moves":[{"what":["Body"],"path":"100,100 900,400","times":0}]})");
+        QTRY_COMPARE(desk.ai.answers.size(), 4);
+        QVERIFY2(desk.ai.answers[3].text.contains("Body (on and on until you clear it, for half an hour at most, on A)"), qPrintable(desk.ai.answers[3].text));
+        desk.assistant.stop();
+        QVERIFY(desk.assistant.marks().isEmpty());
+        QTest::qWait(200);
+        QVERIFY(desk.assistant.marks().isEmpty());
+    }
+
+    // What points at a place stays there when something else flies off.
+    void whatPointsStaysWhenItHasGone() {
+        PlanDesk desk;
+        ASKED(desk, "where is the button, and let a bird fly by");
+        desk.ai.call("draw", QJsonDocument::fromJson(R"({"strokes":[{"name":"bird","points":"100,100 130,80 160,100"}],"moves":[{"path":"500,250 500,-300","seconds":0.4}]})").object());
+        QTRY_COMPARE(desk.ai.answers.size(), 1);
+        desk.ai.call("mark", QJsonDocument::fromJson(R"({"marks":[{"shape":"circle","element":1,"label":"Here"}]})").object(), "2");
+        QTRY_COMPARE(desk.ai.answers.size(), 2);
+        QCOMPARE(desk.assistant.marks().size(), 2);
+        // It isn't gone for a moment, or it would come up once more.
+        QSignalSpy changes(&desk.assistant, &Assistant::marksChanged);
+        QTRY_COMPARE(desk.assistant.marks().size(), 1);
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(desk.assistant.marks().first().toMap().value("shape").toString(), QString("circle"));
+    }
+
+    // "Stop it", and "again": what is on the screen has to hear of that, though it goes the
+    // same way.
+    void whatMovesStopsAndGoesAgain() {
+        PlanDesk desk;
+        const auto draw = [&](const QByteArray &json) {
+            const int had = int(desk.ai.answers.size());
+            desk.ai.call("draw", QJsonDocument::fromJson(json).object(), QString::number(had + 1));
+            return QTest::qWaitFor([&] { return desk.ai.answers.size() > had; }) && desk.ai.answers.last().ok;
+        };
+        const auto way = [&](int i) { return desk.assistant.marks().value(i).toMap().value("way").value<Way>(); };
+        ASKED(desk, "let a boat and a bird go to and fro");
+        QVERIFY(draw(R"({"strokes":[{"name":"boat","points":"100,300 200,300"},{"name":"bird","points":"120,100 160,100"}],"moves":[{"path":"150,200 800,200","back":true,"times":0,"seconds":2}]})"));
+        QVERIFY(way(0).isEndless() && way(1).isEndless() && way(0).id() == way(1).id());
+        // One of them stops, and the other goes on as it did.
+        const int id = way(0).id();
+        QSignalSpy changes(&desk.assistant, &Assistant::marksChanged);
+        QVERIFY(draw(R"({"moves":[{"what":["bird"]}]})"));
+        QCOMPARE(changes.size(), 1);
+        QVERIFY(way(0).isEndless() && !way(1).isEndless() && way(0).id() == id && way(1).id() != id);
+        QVERIFY(draw(R"({"moves":[{}]})"));
+        QCOMPARE(changes.size(), 2);
+        QVERIFY(!way(0).isEndless() && way(0).id() == id);
+
+        // Laid aside for something else and brought back, it is still where it was.
+        const Way::Place there = way(0).at(QDateTime::currentMSecsSinceEpoch(), {});
+        emit desk.ai.turnFinished("They are still.");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        desk.assistant.ask("press the button");
+        desk.ai.call("act", QJsonDocument::fromJson(R"({"steps":[{"do":"click","element":1}]})").object(), "99");
+        QTRY_VERIFY(desk.assistant.marks().isEmpty());
+        QTRY_VERIFY(!desk.ai.answers.isEmpty() && desk.ai.answers.last().id == "99");
+        QVERIFY(draw(R"({"add":true})"));
+        QCOMPARE(desk.assistant.marks().size(), 2);
+        QVERIFY2(!way(0).isEndless() && !desk.ai.answers.last().text.contains("On its way"), qPrintable(desk.ai.answers.last().text));
+        const Way::Place now = way(0).at(QDateTime::currentMSecsSinceEpoch(), {});
+        QVERIFY(now.x == there.x && now.y == there.y);
+
+        // What went somewhere and stayed goes there again when it is asked for.
+        const QByteArray roll = R"({"moves":[{"what":["boat"],"path":"100,300 800,300","seconds":0.3}]})";
+        QVERIFY(draw(roll));
+        const qint64 began = way(0).began();
+        QTest::qWait(400);
+        changes.clear();
+        QVERIFY(draw(roll));
+        QVERIFY(way(0).began() > began && changes.size() == 1);
+        QVERIFY(desk.ai.answers.last().text.contains("On its way"));
+    }
+
     // They are at another monitor by then: it goes on where it is, and as it was begun.
     void aGameGoesOnWhereItIs() {
         PlanDesk desk;
@@ -10983,6 +11095,59 @@ private slots:
         QTRY_COMPARE(desk.ai.answers.size(), 3);
         QCOMPARE(desk.assistant.marks().size(), 1);
         QVERIFY(QRect(2000, 0, 2000, 1000).contains(last().first().toPoint()));
+    }
+
+    // A car drove to the other monitor, and so did they: it is in that picture, and the AI hears
+    // where. What it draws at it there is there, and drives along.
+    void drawnWhereItDroveTo() {
+        PlanDesk desk;
+        bool second = false;
+        desk.eyes.screen = [&](const Eyes::Request &) {
+            Observation seen = twoWindows(desk.desktop);
+            if (second) {
+                seen.region = seen.monitors.last().geometry;
+                seen.image = QImage(500, 250, QImage::Format_RGB32);
+            }
+            seen.taken = QDateTime::currentDateTimeUtc();
+            return seen;
+        };
+        const auto marks = [&] { return desk.assistant.marks(); };
+        const auto shown = [&](int i) {
+            const QVariantMap mark = marks().value(i).toMap();
+            const QPointF at = mark.value("line").toList().value(0).toPoint();
+            const Way way = mark.value("way").value<Way>();
+            return way.isValid() ? way.shown(at, QDateTime::currentMSecsSinceEpoch()) : at;
+        };
+        const auto draw = [&](const QByteArray &json) {
+            const int had = int(desk.ai.answers.size());
+            desk.ai.call("draw", QJsonDocument::fromJson(json).object(), QString::number(had + 1));
+            return QTest::qWaitFor([&] { return desk.ai.answers.size() > had; }) && desk.ai.answers.last().ok;
+        };
+        ASKED(desk, "let a car drive to my other screen");
+        const Observation first = twoWindows(desk.desktop);
+        const QRect other = first.monitors.last().geometry;
+        // In the measure of the picture of this monitor.
+        const QPointF far = QPointF(other.center() - first.region.topLeft()) * 1000 / first.region.width();
+        QVERIFY(draw(QStringLiteral(R"({"strokes":[{"name":"car","points":"100,300 200,300"}],"moves":[{"path":"150,300 %1,%2","seconds":0.3,"front":"right"}]})").arg(far.x()).arg(far.y()).toUtf8()));
+        QVERIFY(!desk.ai.sent.last().contains("What moved"));
+        emit desk.ai.turnFinished("Off it goes.");
+        QTRY_COMPARE(desk.assistant.state(), QString("done"));
+        QTest::qWait(400);
+
+        second = true;
+        desk.assistant.ask("give it a driver");
+        QTRY_VERIFY2(desk.ai.sent.last().contains("some of it came to this picture") && desk.ai.sent.last().contains("car has its middle at "), qPrintable(desk.ai.sent.last()));
+        const QPointF there = other.topLeft() + QPointF(200.5 * other.width() / 500, 100.5 * other.height() / 250);
+        QVERIFY(draw(R"({"add":true,"strokes":[{"name":"car","points":"200,100 250,100"},{"name":"driver","points":"200,100 205,100"}]})"));
+        QCOMPARE(marks().size(), 2);
+        QVERIFY2((shown(0) - there).manhattanLength() < 4 && (shown(1) - there).manhattanLength() < 4, qPrintable(QDebug::toString(shown(0)) + QDebug::toString(shown(1)) + QDebug::toString(there)));
+        // It was there, so it isn't another one when it drives off.
+        const int driver = marks().at(1).toMap().value("id").toInt();
+        QVERIFY(draw(R"({"moves":[{"path":"400,200","seconds":0.3}]})"));
+        QCOMPARE(marks().at(1).toMap().value("id").toInt(), driver);
+        QVERIFY((shown(0) - shown(1)).manhattanLength() < 4 && (shown(1) - there).manhattanLength() < 60);
+        QTest::qWait(400);
+        QVERIFY((shown(0) - shown(1)).manhattanLength() < 4 && (shown(1) - there).manhattanLength() > 200);
     }
 
     void onlyRoomyModelsHaveTheTool() {

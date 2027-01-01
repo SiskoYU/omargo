@@ -6,6 +6,7 @@
 #include <QSet>
 
 #include <algorithm>
+#include <functional>
 #include <optional>
 #include <xkbcommon/xkbcommon.h>
 
@@ -104,6 +105,26 @@ std::optional<QPointF> spotOf(const QPointF &written, const Observation &seen) {
 QRect areaOf(const QRectF &written, const Observation &seen) {
     const std::optional<QRectF> pixels = Coordinates::area(seen.units, written, seen.image.size());
     return pixels ? seen.toDesktop(*pixels).toRect() & seen.region : QRect();
+}
+
+// As written in the picture's own measure, also where that is beside the picture: another
+// monitor has its place there too.
+QPointF beyond(const QPointF &written, const Observation &seen) {
+    const QSizeF all = seen.units == Units::Normalized ? QSizeF(Coordinates::full, Coordinates::full) : QSizeF(seen.image.size());
+    return QPointF(seen.region.topLeft()) + QPointF(written.x() * seen.region.width() / all.width(), written.y() * seen.region.height() / all.height());
+}
+// Nothing has to be further away than this.
+QRectF farFrom(const Observation &seen) {
+    QRect all = seen.region;
+    for (const Monitor &monitor : seen.monitors)
+        all |= monitor.geometry;
+    return QRectF(all).adjusted(-all.width(), -all.height(), all.width(), all.height());
+}
+QPointF within(const QRectF &area, const QPointF &at) { return {qBound(area.left(), at.x(), area.right()), qBound(area.top(), at.y(), area.bottom())}; }
+QPoint asBeyond(const QPointF &desktop, const Observation &seen) {
+    const QSizeF all = seen.units == Units::Normalized ? QSizeF(Coordinates::full, Coordinates::full) : QSizeF(seen.image.size());
+    const QPointF from = desktop - QPointF(seen.region.topLeft());
+    return {qRound(from.x() * all.width() / seen.region.width()), qRound(from.y() * all.height() / seen.region.height())};
 }
 
 // As Look.qml draws them.
@@ -613,16 +634,31 @@ QJsonArray Tools::definitions(Units units, bool roomy) {
                  {"turns", flag("It goes all the way round. Otherwise it turns to and fro, which is easier to read with labels")},
                  {"seen_from", text("From which side and how high, in degrees: -28,18 when left out")}},
                 {});
+            const auto number = [](const QString &what) { return QJsonObject{{"type", "number"}, {"description", what}}; };
+            const QJsonObject move = object(
+                {{"what", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}}, {"description", "The names of what moves, as one thing: strokes, or the model by any name in it. All of the drawing when left out"}}},
+                 {"path", text("Where its middle goes: x,y x,y x,y and so on, in the measure of the newest picture. It makes a flowing line of them. It may go beside the picture: to another monitor, or well outside of them all to "
+                               "come from there or to leave the screen. With only one, it goes there from where it is. Without any, it stops")},
+                 {"seconds", number("How long that takes. At an easy speed when left out")},
+                 {"waits", number("Seconds before it sets off")},
+                 {"front", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"right", "left", "up", "down"}}, {"description", "Where its front points as you drew it, for what has one, such as a plane, a car or a rocket: it turns "
+                                                                                                                      "with where it goes. A plane is best drawn from the side, with its nose to the right"}}},
+                 {"size", text("How large it is along the way, such as 0.3,1 for what comes closer. 1 is as you drew it")},
+                 {"times", whole("How often. 0 is on and on. Once when left out")},
+                 {"back", flag("Each time also back the same way")}},
+                {});
             tools << QJsonObject{
                 {"name", "draw"},
                 {"description", "Draws over the screen as with a pen, and in 3D: to show what something looks like or how it works, to underline, connect or sketch, or when the user asks for a drawing that "
                                 "isn't for a document. It is there until you do something on the screen or clear it. With `add` you go on with what is there; without, this takes the place of what you drew before, and with "
-                                "nothing in it, it clears that. Returns what is there by name, and how a model looks."},
+                                "nothing in it, it clears that. What is in `moves` moves by itself, also to another monitor and off the screen: send it once, and don't wait for it. Returns what is there by name, and how a model looks."},
                 {"parameters", object({{"add", flag("What you drew stays, and this comes with it. What has the name of something there changes that, and then needs only what is different, such as its name and "
                                                     "color. Also brings back what went off the screen")},
                                        {"remove", QJsonObject{{"type", "array"}, {"items", QJsonObject{{"type", "string"}}}, {"description", "The names of what goes away. The rest stays"}}},
                                        {"strokes", QJsonObject{{"type", "array"}, {"items", stroke}, {"maxItems", 80}}},
                                        {"model", model},
+                                       {"moves", QJsonObject{{"type", "array"}, {"items", move}, {"maxItems", 12}, {"description", "What moves, and how. Something with a body, such as a plane, looks best as a model. One that moves is there by itself, without its title and labels, and "
+                                                                                                                                 "only its width and height count"}}},
                                        {"about_screen", flag("The strokes belong to what is on the screen there, such as a line under a word: they go when that changes, or with their next request. Not for a "
                                                              "sketch or a game")}},
                                       {})}};
@@ -705,6 +741,15 @@ QString Tools::describe(const Observation &seen, const QStringList &privateApps,
             others << monitor.name + " (" + about.join(", ") + ')';
         }
         lines << "Other monitors, not in the picture: " + others.join("; ") + '.';
+        if (roomy && seen.isValid()) {
+            QStringList places;
+            for (const Monitor &monitor : seen.monitors)
+                if (monitor.name != here) {
+                    const QPoint from = asBeyond(monitor.geometry.topLeft(), seen), to = asBeyond(monitor.geometry.bottomRight() + QPoint(1, 1), seen);
+                    places << QStringLiteral("%1 from %2,%3 to %4,%5").arg(monitor.name).arg(from.x()).arg(from.y()).arg(to.x()).arg(to.y());
+                }
+            lines.last() += " Only for what moves in `draw`, in the measure of this picture: " + places.join("; ") + '.';
+        }
         if (pictured.block >= 0)
             lines.last() += " Each has its own workspaces: a step that names one by number means the monitor where the user is.";
     }
@@ -1148,8 +1193,252 @@ QStringList Tools::named(const QList<Mark> &drawn) {
     return names;
 }
 
-Tools::Drawing Tools::drawing(const QJsonObject &arguments, const Observation &seen, const QList<Mark> &before, QString *error) {
-    constexpr qsizetype mostStrokes = 80, mostTogether = 240, mostPoints = 400;
+static QList<QRect> screensOf(const Observation &seen) {
+    QList<QRect> screens;
+    for (const Monitor &monitor : seen.monitors)
+        screens << monitor.geometry;
+    return screens.isEmpty() ? QList<QRect>{seen.region} : screens;
+}
+
+// What they take up together, and the same with what is written at them.
+static std::pair<QRectF, QRectF> takenUp(const QList<const Mark *> &those) {
+    QRectF body, whole;
+    for (const Mark *mark : those) {
+        const QSizeF words = mark->label.isEmpty() ? QSizeF() : QSizeF(qMin<qreal>(330, 30 + 9.0 * double(mark->label.size())), 36 + 20.0 * double(mark->label.size() / 34));
+        const double wide = mark->shape == "pen" ? mark->thick / 2.0 + 2 + (mark->arrow ? 9 + mark->thick * 2.2 : 0) : 0;
+        const QRectF own = mark->shape == "note" ? QRectF(mark->box.topLeft(), words) : QRectF(mark->box).adjusted(-wide, -wide, wide, wide);
+        body |= own;
+        whole |= own;
+        if (mark->shape == "pen" && !words.isEmpty())
+            whole |= QRectF(QPointF(own.center().x() - words.width() / 2, own.bottom()), words + QSizeF(0, 8));
+    }
+    return {body, whole};
+}
+// Something on that way isn't where it was drawn any more, for somebody who sees it at that
+// moment. What has left the screen isn't in any picture, so what is said of that is still
+// about where it was drawn.
+static bool hasMoved(const Way &way, qint64 when) { return way.isValid() && way.began() > 0 && when > way.began() && !(way.leaves() && way.ends() <= when); }
+static const Way &wayAt(const Mark &mark, qint64 when) { return when < mark.until ? mark.was : mark.way; }
+static qint64 timeOf(const Observation &seen) { return seen.taken.isValid() ? seen.taken.toMSecsSinceEpoch() : 0; }
+// From where it is in a picture of that moment to its place in the drawing as that is now.
+static QTransform backFrom(const Mark &mark, qint64 when) {
+    const Way &way = wayAt(mark, when);
+    const QTransform back = hasMoved(way, when) ? way.puts(when).inverted() : QTransform();
+    return when < mark.until ? back * mark.anew : back;
+}
+static double sizeOf(const QTransform &by) { return std::sqrt(std::abs(by.determinant())); }
+// Tells its places anew. A model stays upright: only its middle and its size are told.
+static void put(Mark *mark, const QTransform &by) {
+    if (by.isIdentity())
+        return;
+    if (mark->shape == "pen") {
+        mark->box = {};
+        for (QPoint &at : mark->line) {
+            at = by.map(QPointF(at)).toPoint();
+            mark->box |= QRect(at, QSize(1, 1));
+        }
+        mark->thick = qBound(1, qRound(mark->thick * sizeOf(by)), 60);
+        return;
+    }
+    const QPointF middle = by.map(QRectF(mark->box).center());
+    if (mark->shape == "model")
+        mark->box.setSize((QSizeF(mark->box.size()) * sizeOf(by)).toSize().expandedTo({1, 1}));
+    mark->box.moveTopLeft((middle - QPointF(mark->box.width(), mark->box.height()) / 2).toPoint());
+}
+// On another way from now on. The AI may go on by a picture of before that, so what it goes
+// by there stays known.
+static void sendBy(Mark *mark, const Way &way, const QTransform &anew, qint64 now, qint64 when) {
+    if (when >= mark->until || mark->until == 0) {
+        mark->was = mark->way;
+        mark->until = now;
+        mark->anew = {};
+    }
+    mark->anew = mark->anew * anew;
+    mark->way = way;
+}
+static double reachOf(const QRectF &whole, const QPointF &middle) {
+    double reach = 0;
+    for (const QPointF &corner : {whole.topLeft(), whole.topRight(), whole.bottomLeft(), whole.bottomRight()})
+        reach = qMax(reach, std::hypot(corner.x() - middle.x(), corner.y() - middle.y()));
+    return reach;
+}
+
+// Puts what has one of the names on its way, all of it together. Returns what is wrong.
+template <typename IsIn>
+static QString setOff(QList<Mark> *marks, const QJsonObject &move, const QStringList &names, const Observation &seen, qint64 when, const IsIn &isIn, QSet<const Mark *> *sent) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QList<Mark *> those;
+    for (Mark &mark : *marks)
+        if (isIn(mark, names))
+            those << &mark;
+    for (const QString &name : names)
+        if (std::none_of(marks->begin(), marks->end(), [&](const Mark &mark) { return isIn(mark, {name}); }))
+            return QStringLiteral("there is no %1 in the drawing. In it is: %2.").arg(Tools::quoted(name, 40), [marks] {
+                QStringList there;
+                for (const QString &one : Tools::named(*marks))
+                    there << Tools::quoted(one, 40);
+                return there.join(", ");
+            }());
+    if (those.isEmpty())
+        return QStringLiteral("there is nothing in the drawing yet.");
+
+    Way::Asked asked;
+    const QList<double> numbers = Scene::numbers(move.value("path"));
+    const QList<QRect> screens = screensOf(seen);
+    for (qsizetype i = 0; i + 1 < numbers.size() && asked.points.size() < 100; i += 2)
+        if (qIsFinite(numbers[i]) && qIsFinite(numbers[i + 1])) {
+            asked.points << within(farFrom(seen), beyond({numbers[i], numbers[i + 1]}, seen));
+        }
+    if (asked.points.isEmpty()) {
+        if (!move.value("path").isUndefined() && !move.value("path").isNull())
+            return QStringLiteral("give its path as \"100,200 400,150 900,300\".");
+        for (Mark *mark : those)
+            if (mark->way.isValid())
+                mark->way.stop(now);
+        return {};
+    }
+    if (std::any_of(those.begin(), those.end(), [sent](const Mark *mark) { return sent->contains(mark); }))
+        return QStringLiteral("it moves already, by the move before this one. Give it one path, with all its places.");
+    const QString front = move.value("front").toString().trimmed().toLower();
+    if (QStringList({"right", "left", "up", "down"}).contains(front))
+        asked.front = front;
+    for (const double size : Scene::numbers(move.value("size")).mid(0, 50))
+        if (qIsFinite(size))
+            asked.sizes << qBound(0.02, size, 4.0);
+    bool given = false;
+    if (const double seconds = numberIn(move, "seconds", &given); given && seconds > 0)
+        asked.takes = qRound(qBound(0.3, seconds, 120.0) * 1000);
+    if (const double seconds = numberIn(move, "waits", &given); given)
+        asked.waits = qRound(qBound(0.0, seconds, 120.0) * 1000);
+    if (const double times = numberIn(move, "times", &given); given)
+        asked.times = int(qBound(0.0, times, 100.0));
+    asked.back = move.value("back").toBool();
+
+    // What already went somewhere, and what was drawn at it there: they go on together from
+    // where they are. What is new was drawn by the picture, in which that may still have been.
+    QList<Mark> all;
+    for (const Mark *mark : those)
+        all << *mark;
+    QList<QTransform> anew(all.size());
+    const Mark *going = nullptr;
+    for (const bool model : {true, false})
+        for (const Mark &mark : std::as_const(all))
+            if (!going && mark.id > 0 && (mark.shape == "model") == model && (hasMoved(mark.way, now) || hasMoved(wayAt(mark, when), when)))
+                going = &mark;
+    Way with;
+    if (going) {
+        with = going->way;
+        const QTransform fresh = backFrom(*going, when), shows = hasMoved(with, now) ? with.puts(now) : QTransform();
+        QList<const Mark *> own;
+        for (const Mark &mark : std::as_const(all))
+            if (mark.way.isTogether(with))
+                own << &mark;
+        const QRectF there = takenUp(own).first;
+        const double beside = qMax(20.0, qMax(there.width(), there.height()) * sizeOf(shows) / 4);
+        const QRectF around = shows.mapRect(there).adjusted(-beside, -beside, beside, beside);
+        bool apart = false;
+        QList<bool> alone(all.size(), false);
+        for (qsizetype i = 0; i < all.size(); ++i) {
+            if (all[i].way.isTogether(with))
+                continue;
+            const QTransform its = hasMoved(all[i].way, now) ? all[i].way.puts(now) : QTransform();
+            const QRectF at = its.mapRect(takenUp({&all[i]}).first);
+            alone[i] = all[i].id > 0 && !(hasMoved(with, now) && around.intersects(at));
+            apart = apart || alone[i];
+            anew[i] = all[i].id == 0 ? fresh : alone[i] ? QTransform() : its * shows.inverted();
+        }
+        // Something else stands far from it. Turned or as in a mirror round the middle of them
+        // all, that would be thrown to another place: so each is told from where it shows now.
+        if (apart) {
+            const auto upright = [now](const Way &way, const QPointF &middle) {
+                const QPointF at = way.shown(middle, now);
+                return QTransform::fromTranslate(-middle.x(), -middle.y()) * QTransform::fromScale(way.sizeAt(now), way.sizeAt(now)) * QTransform::fromTranslate(at.x(), at.y());
+            };
+            for (qsizetype i = 0; i < all.size(); ++i) {
+                if (!alone[i] && hasMoved(with, now))
+                    anew[i] = anew[i] * upright(with, there.center());
+                else if (alone[i] && hasMoved(all[i].way, now))
+                    anew[i] = upright(all[i].way, takenUp({&all[i]}).first.center());
+            }
+            with = Way();
+        }
+        for (qsizetype i = 0; i < all.size(); ++i)
+            put(&all[i], anew[i]);
+    } else {
+        for (const Mark &mark : std::as_const(all))
+            if (!with.isValid())
+                with = mark.way;
+    }
+
+    // Its middle, and how far from there it goes: with what is written at it.
+    QList<const Mark *> together;
+    for (const Mark &mark : std::as_const(all))
+        together << &mark;
+    const auto [body, whole] = takenUp(together);
+    const QPointF middle = body.center();
+    // As large as it is there, when nothing is said of that.
+    const double size = with.isValid() && (asked.points.size() == 1 || hasMoved(with, now)) ? with.sizeAt(now) : 1;
+    if (asked.points.size() == 1) {
+        // From where it is, also when it is still on its way. It may have been part of something
+        // larger.
+        asked.points.prepend(with.isValid() ? with.shown(middle, now) : middle);
+        if (asked.sizes.size() == 1)
+            asked.sizes.prepend(size);
+    }
+    if (asked.sizes.isEmpty() && !qFuzzyCompare(size, 1.0))
+        asked.sizes = {size};
+    const Way way(asked, middle, reachOf(whole, middle), screens);
+    if (std::none_of(screens.begin(), screens.end(), [&way](const QRect &screen) { return way.reaches(screen); })) {
+        QRect whole;
+        for (const QRect &screen : screens)
+            whole |= screen;
+        const QPoint from = asBeyond(whole.topLeft(), seen), to = asBeyond(whole.bottomRight(), seen);
+        return QStringLiteral("it would never be on a screen. All of them together are from %1,%2 to %3,%4.").arg(from.x()).arg(from.y()).arg(to.x()).arg(to.y());
+    }
+    for (qsizetype i = 0; i < those.size(); ++i) {
+        *those[i] = all[i];
+        sendBy(those[i], way, anew[i], now, when);
+        *sent << those[i];
+    }
+    return {};
+}
+
+QString Tools::whereItWent(const QList<Mark> &drawn, const Observation &measure, const QDateTime &taken) {
+    const qint64 when = taken.isValid() ? taken.toMSecsSinceEpoch() : 0;
+    QList<Way> told;
+    QStringList all;
+    for (const Mark &mark : drawn) {
+        if (when < mark.until || !hasMoved(mark.way, when) || std::any_of(told.begin(), told.end(), [&mark](const Way &way) { return way.isTogether(mark.way); }))
+            continue;
+        told << mark.way;
+        QList<const Mark *> those;
+        QList<Mark> with;
+        for (const Mark &other : drawn)
+            if (other.way.isTogether(mark.way)) {
+                those << &other;
+                with << other;
+            }
+        const QStringList names = named(with);
+        const QPoint at = asBeyond(mark.way.shown(takenUp(those).first.center(), when), measure);
+        all << QStringLiteral("%1 has its middle at %2,%3").arg(names.mid(0, 4).join(", ") + (names.size() > 4 ? QStringLiteral(" and the rest") : QString())).arg(at.x()).arg(at.y());
+        if (all.size() == 6)
+            break;
+    }
+    return all.join("; ");
+}
+
+bool Tools::cameInto(const QList<Mark> &drawn, const Observation &seen) {
+    const qint64 when = timeOf(seen);
+    return std::any_of(drawn.begin(), drawn.end(), [&](const Mark &mark) { return hasMoved(wayAt(mark, when), when) && wayAt(mark, when).at(when, seen.region).here; });
+}
+
+bool Tools::goesByPicture(const QJsonObject &arguments) {
+    const QJsonValue moves = arguments.value("moves");
+    return arguments.contains("strokes") || (moves.isString() ? moves.toString() : QString::fromUtf8(QJsonDocument(QJsonArray{moves}).toJson())).contains("\"path\"");
+}
+
+Tools::Drawing Tools::drawing(const QJsonObject &arguments, const Observation &seen, const QList<Mark> &before, QString *error, const Glance &glance) {
+    constexpr qsizetype mostStrokes = 80, mostTogether = 240, mostPoints = 400, mostMoves = 12;
     const auto inside = [](const QJsonValue &value) {
         if (!value.isString())
             return value;
@@ -1165,6 +1454,9 @@ Tools::Drawing Tools::drawing(const QJsonObject &arguments, const Observation &s
     const QJsonArray strokes = inside(arguments.value("strokes")).toArray();
     const QJsonObject model = inside(arguments.value("model")).toObject();
     const QJsonArray parts = inside(model.value("parts")).toArray();
+    QJsonArray moves = inside(arguments.value("moves")).toArray();
+    if (const QJsonValue one = inside(arguments.value("moves")); one.isObject())
+        moves << one;
     if (strokes.size() > mostStrokes)
         return wrong(QStringLiteral("At most %1 strokes in one call.").arg(mostStrokes));
 
@@ -1181,7 +1473,8 @@ Tools::Drawing Tools::drawing(const QJsonObject &arguments, const Observation &s
         unwanted = alternatives(arguments.value("remove"));
     }
     unwanted.removeAll(QString());
-    found.goesOn = arguments.value("add").toBool() || !unwanted.isEmpty() || isPartly(strokes, "points") || isPartly(parts, "shape") || (!model.isEmpty() && parts.isEmpty() && !before.isEmpty());
+    found.goesOn = arguments.value("add").toBool() || !unwanted.isEmpty() || isPartly(strokes, "points") || isPartly(parts, "shape") || (!model.isEmpty() && parts.isEmpty() && !before.isEmpty())
+        || (!moves.isEmpty() && strokes.isEmpty() && model.isEmpty() && !before.isEmpty());
 
     Mark solid;
     QList<Mark> lines;
@@ -1208,6 +1501,43 @@ Tools::Drawing Tools::drawing(const QJsonObject &arguments, const Observation &s
         else
             changed = true;
     }
+
+    // What a move is about; nothing is all of it.
+    const auto movedBy = [&inside](const QJsonValue &move) {
+        const QJsonValue what = move.toObject().value("what");
+        QJsonArray all = inside(what).toArray();
+        if (all.isEmpty() && what.isString())
+            all << what;
+        QStringList names;
+        for (const QJsonValue &name : std::as_const(all))
+            names << shortened(name.toString().simplified(), 40);
+        names.removeAll(QString());
+        return names;
+    };
+    const auto isIn = [](const Mark &mark, const QStringList &names) {
+        QStringList own{mark.name};
+        if (mark.shape == "model")
+            own = named({mark}) << QStringLiteral("model") << shortened(mark.model.value("title").toString().simplified(), 40);
+        return names.isEmpty() || std::any_of(names.begin(), names.end(), [&own](const QString &name) { return own.contains(name, Qt::CaseInsensitive); });
+    };
+    // Without a path it stops, or it makes no sense.
+    const auto setsOff = [&](const Mark &mark) {
+        return std::any_of(moves.begin(), moves.end(), [&](const QJsonValue &move) { return Scene::numbers(move.toObject().value("path")).size() > 1 && isIn(mark, movedBy(move)); });
+    };
+    std::function<QRect(bool)> boxOf; // Of the model, when it sets off or when it doesn't.
+    // In which picture a place is that the AI gives for it, and of when that is.
+    const Observation &newest = glance.newest ? *glance.newest : seen, &fresh = glance.came ? newest : seen;
+    const qint64 when = glance.aside ? 0 : timeOf(newest);
+    const auto pictureOf = [&](const Mark &mark) -> const Observation & {
+        const bool stands = mark.id > 0 && !hasMoved(wayAt(mark, when), when);
+        return stands ? (newest.region.contains(mark.box.center()) ? newest : seen) : fresh;
+    };
+    // Its next move has one that says how large it is, or it goes on as large as it is.
+    const auto isSized = [&](const Mark &mark) {
+        return std::any_of(moves.begin(), moves.end(), [&](const QJsonValue &move) {
+            return Scene::numbers(move.toObject().value("path")).size() > 1 && !Scene::numbers(move.toObject().value("size")).isEmpty() && isIn(mark, movedBy(move));
+        });
+    };
 
     // — In 3D —
     if (!parts.isEmpty()) {
@@ -1242,21 +1572,38 @@ Tools::Drawing Tools::drawing(const QJsonObject &arguments, const Observation &s
         solid.model.insert("parts", whole);
         bool hasX = false, hasY = false, hasWidth = false, hasHeight = false;
         const QRectF written(numberIn(model, "x", &hasX), numberIn(model, "y", &hasY), numberIn(model, "width", &hasWidth), numberIn(model, "height", &hasHeight));
-        const bool placed = hasX && hasY && hasWidth && hasHeight;
-        if (placed || old.isEmpty()) {
-            const QRect &all = seen.region;
-            solid.box = placed ? areaOf(written, seen) : QRect();
-            // So small that its names don't fit is no use to anybody.
-            const QSize least(qMin(420, all.width()), qMin(300, all.height()));
-            if (solid.box.isEmpty())
-                solid.box = QRect({}, QSize(qBound(least.width(), all.width() * 62 / 100, 1100), qBound(least.height(), all.height() * 66 / 100, 760)));
-            else
-                solid.box.setSize(solid.box.size().expandedTo(least));
-            if (!placed)
-                solid.box.moveCenter(all.center());
-            solid.box.moveLeft(qMax(all.left(), qMin(solid.box.left(), all.right() + 1 - solid.box.width())));
-            solid.box.moveTop(qMax(all.top(), qMin(solid.box.top(), all.bottom() + 1 - solid.box.height())));
-        }
+        const bool sized = hasWidth && hasHeight, placed = hasX && hasY && sized, goes = solid.way.isValid();
+        const bool moved = hasMoved(wayAt(solid, when), when), keeps = !isSized(solid);
+        boxOf = [&by = pictureOf(solid), old, written, sized, placed, goes, moved, keeps, back = backFrom(solid, when)](bool setsOff) {
+            const QRect &all = by.region;
+            QRect box = old;
+            if (setsOff || (goes && sized)) {
+                // By itself, without a panel and names around it, it can be as small as it has to be.
+                QSize size = sized ? areaOf(QRectF({}, written.size()), by).size().expandedTo({40, 30}) : QSize();
+                // As large as that is how it shows, and it goes on as it is there.
+                if (size.isValid() && (keeps || !setsOff))
+                    size = (QSizeF(size) * sizeOf(back)).toSize();
+                if (!size.isValid())
+                    size = goes ? old.size() : QSize(qMin(620, all.width() * 34 / 100), qMin(420, all.height() * 34 / 100));
+                const QPoint middle = placed && (moved || setsOff) ? back.map(within(farFrom(by), beyond(written.center(), by))).toPoint() : old.isEmpty() ? all.center() : old.center();
+                box = QRect({}, size);
+                box.moveCenter(middle);
+            } else if (!goes && (placed || old.isEmpty())) {
+                box = placed ? areaOf(written, by) : QRect();
+                // So small that its names don't fit is no use to anybody.
+                const QSize least(qMin(420, all.width()), qMin(300, all.height()));
+                if (box.isEmpty())
+                    box = QRect({}, QSize(qBound(least.width(), all.width() * 62 / 100, 1100), qBound(least.height(), all.height() * 66 / 100, 760)));
+                else
+                    box.setSize(box.size().expandedTo(least));
+                if (!placed)
+                    box.moveCenter(all.center());
+                box.moveLeft(qMax(all.left(), qMin(box.left(), all.right() + 1 - box.width())));
+                box.moveTop(qMax(all.top(), qMin(box.top(), all.bottom() + 1 - box.height())));
+            }
+            return box;
+        };
+        solid.box = boxOf(setsOff(solid));
     }
 
     // — With a pen —
@@ -1286,18 +1633,23 @@ Tools::Drawing Tools::drawing(const QJsonObject &arguments, const Observation &s
         flag("arrow", &mark->arrow);
         bool hasWidth = false;
         if (const double width = numberIn(from, "width", &hasWidth); hasWidth)
-            mark->thick = qBound(1, qRound(width), 60);
+            mark->thick = qBound(1, qRound(width * sizeOf(backFrom(*mark, when))), 60);
         if (mark->shape.isEmpty() || from.contains("points")) {
             mark->about = about;
             mark->shape = "pen";
             mark->line.clear();
             mark->box = {};
+            // What moves can be drawn where it sets off: on another monitor, or beside them all.
+            const bool goes = mark->way.isValid() || setsOff(*mark);
+            const Observation &by = pictureOf(*mark);
+            const QTransform back = backFrom(*mark, when);
             const QList<double> numbers = Scene::numbers(from.value("points"));
             for (qsizetype i = 0; i + 1 < numbers.size() && mark->line.size() < mostPoints; i += 2) {
-                const std::optional<QPointF> pixel = Coordinates::point(seen.units, {numbers[i], numbers[i + 1]}, seen.image.size());
-                if (!pixel || !seen.isValid())
+                const std::optional<QPointF> pixel = Coordinates::point(by.units, {numbers[i], numbers[i + 1]}, by.image.size());
+                if (!by.isValid() || !qIsFinite(numbers[i]) || !qIsFinite(numbers[i + 1]) || (!pixel && !goes))
                     return trouble(QStringLiteral("%1,%2 isn't inside the newest picture.").arg(numbers[i]).arg(numbers[i + 1]));
-                const QPoint at = seen.toDesktop(*pixel).toPoint();
+                const QPointF there = pixel ? by.toDesktop(*pixel) : within(farFrom(by), beyond({numbers[i], numbers[i + 1]}, by));
+                const QPoint at = back.map(there).toPoint();
                 if (mark->line.isEmpty() || mark->line.last() != at)
                     mark->line << at;
                 mark->box |= QRect(at, QSize(1, 1));
@@ -1346,6 +1698,39 @@ Tools::Drawing Tools::drawing(const QJsonObject &arguments, const Observation &s
         if (QString trouble; Scene::read(mark.model, &trouble).isEmpty())
             return wrong(trouble);
     }
+
+    // — What moves —
+    bool moved = false;
+    QSet<const Mark *> sent;
+    for (qsizetype i = 0; i < moves.size() && i < mostMoves; ++i) {
+        const QString trouble = setOff(&found.marks, moves[i].toObject(), movedBy(moves[i]), newest, when, isIn, &sent);
+        if (trouble.isEmpty())
+            moved = true;
+        else
+            found.trouble << QStringLiteral("Move %1: %2").arg(i + 1).arg(trouble);
+    }
+    // It stays after all, and is as large as what stands there.
+    if (boxOf && !sent.contains(&found.marks.first()))
+        found.marks.first().box = boxOf(false);
+    // What is on its way can have become larger: then it is off the screen later than it was.
+    for (const Mark &mark : std::as_const(found.marks)) {
+        if (!mark.way.isValid())
+            continue;
+        QList<const Mark *> those;
+        for (const Mark &other : std::as_const(found.marks))
+            if (other.way.isTogether(mark.way))
+                those << &other;
+        const double reach = reachOf(takenUp(those).second, mark.way.middle());
+        if (reach < mark.way.reach() + 1)
+            continue;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const Way was = mark.way, way = was.reaching(reach, screensOf(newest), now);
+        for (Mark &other : found.marks)
+            if (other.way.isTogether(was))
+                sendBy(&other, way, {}, now, when);
+    }
+    if (!changed && !moved && !found.trouble.isEmpty())
+        return wrong(found.trouble.join(' '));
     return found;
 }
 

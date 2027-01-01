@@ -1399,6 +1399,391 @@ private slots:
         QVERIFY(drawn.size() == 1 && drawn[0].about);
     }
 
+    // What moves: where it goes is in the measure of the picture, also beside it.
+    void whatMoves() {
+        FakeHyprland desktop;
+        const QRectF anywhere(-100000, -100000, 200000, 200000);
+        for (const Units units : {Units::Pixels, Units::Normalized}) {
+            Observation seen = twoWindows(desktop);
+            seen.units = units;
+            const QRect first = seen.monitors.first().geometry, second = seen.monitors.last().geometry;
+            // How much of the desktop one step of that measure is.
+            const double wide = first.width() / (units == Units::Pixels ? 1000.0 : 1000.0), high = first.height() / (units == Units::Pixels ? 500.0 : 1000.0);
+            QString error;
+            QList<Mark> drawn;
+            Tools::Drawing last;
+            const auto draw = [&](const QByteArray &json) {
+                error.clear();
+                last = Tools::drawing(QJsonDocument::fromJson(json).object(), seen, drawn, &error);
+                if (error.isEmpty())
+                    drawn = last.marks;
+                return error.isEmpty();
+            };
+            QVERIFY2(draw(R"({"model":{"title":"Jet","parts":[{"shape":"cylinder","size":"4,0.5","label":"Body"},{"shape":"box","size":"1,0.1,6","label":"Wing"}]},
+                              "strokes":[{"name":"cloud","points":"100,100 200,120"}],
+                              "moves":[{"what":["jet"],"path":"-50,200 500,150 1200,100 2500,50","seconds":"8","front":"Right","size":"0.5,1"}]})"), qPrintable(error));
+            QVERIFY2(last.trouble.isEmpty() && drawn.size() == 2, qPrintable(last.trouble.join(' ')));
+            const Way way = drawn[0].way;
+            QVERIFY(way.isValid() && !drawn[1].way.isValid() && way.leaves() && way.takes() == 8000);
+            QVERIFY(way.reaches(first) && way.reaches(second) && way.began() == 0);
+            // By itself it may be small, and it isn't where it is drawn that counts.
+            QVERIFY2(drawn[0].box.width() <= 620 && drawn[0].box.width() >= first.width() / 4, qPrintable(QString::number(drawn[0].box.width())));
+            QCOMPARE(way.middle(), QRectF(drawn[0].box).center());
+            QCOMPARE(way.at(0, anywhere).size, 0.5);
+            QVERIFY(way.at(0, anywhere).x < first.left() && way.at(8000, anywhere).x > second.right());
+
+            // What goes together has one way, and the rest stays as it is.
+            QVERIFY(draw(R"({"strokes":[{"name":"hull","points":"100,300 200,300","width":8},{"name":"mast","points":"150,300 150,200"},{"name":"sun","points":"800,50 820,50"}],
+                             "moves":[{"what":["hull","Mast"],"path":"150,250 850,250","back":true,"times":0}]})"));
+            QVERIFY(drawn[0].way == drawn[1].way && drawn[0].way.isEndless() && !drawn[2].way.isValid());
+            const QPointF middle = drawn[0].way.middle();
+            QVERIFY2(std::abs(middle.x() - first.left() - 150 * wide) < 4 && std::abs(middle.y() - first.top() - 250 * high) < 6, qPrintable(QString("%1,%2").arg(middle.x()).arg(middle.y())));
+            QVERIFY(std::abs(drawn[0].way.at(0, anywhere).x - first.left() - 150 * wide) < 3);
+            // Only that it moves is about what is there. One place is from where it is.
+            QVERIFY(draw(R"({"moves":{"what":"sun","path":"810,400","seconds":2}})"));
+            QVERIFY(last.goesOn && drawn.size() == 3 && drawn[2].way.takes() == 2000 && drawn[0].way.isEndless());
+            QVERIFY(std::abs(drawn[2].way.at(0, anywhere).y - first.top() - 50 * high) < 4 && std::abs(drawn[2].way.at(2000, anywhere).y - first.top() - 400 * high) < 4);
+            // And without a place it stops.
+            QVERIFY(draw(R"({"moves":[{"what":["hull","mast"]}]})"));
+            QVERIFY(!drawn[0].way.isEndless() && !drawn[0].way.leaves() && drawn[2].way.takes() == 2000);
+            // Another color doesn't take it off its way.
+            QVERIFY(draw(R"({"strokes":[{"name":"sun","color":"yellow"}]})"));
+            QVERIFY(drawn[2].way.takes() == 2000 && drawn[2].color == "yellow");
+
+            // What sets off on the other monitor can be drawn there, and only that.
+            QVERIFY(draw(R"({"strokes":[{"name":"balloon","points":"1300,300 1350,350 1300,400"},{"name":"string","points":"1300,400 1e300,500"},{"name":"sun","points":"1300,50 1320,50"}],
+                             "moves":[{"what":["balloon","string"],"path":"1300,300 1300,-700"}]})"));
+            QVERIFY2(last.trouble.size() == 1 && last.trouble[0].contains("(sun)") && last.trouble[0].contains("isn't inside"), qPrintable(last.trouble.join(' ')));
+            QVERIFY(drawn.size() == 2 && drawn[0].way.reaches(second) && std::abs(drawn[0].box.left() - first.left() - 1300 * wide) < 3);
+            QVERIFY(drawn[1].box.width() < 10 * (first.width() + second.width()));
+
+            // What can't be is told, and the rest is there.
+            QVERIFY(draw(R"({"strokes":[{"name":"kite","points":"100,300 200,300"}],"moves":[{"what":["dragon"],"path":"1,1 5,5"},{"path":"nowhere"}]})"));
+            QVERIFY2(last.trouble.size() == 2 && last.trouble[0].contains("no \"dragon\"") && last.trouble[0].contains("kite") && last.trouble[1].startsWith("Move 2: give its path"), qPrintable(last.trouble.join(' ')));
+            QVERIFY(draw(R"({"strokes":[{"name":"kite","points":"100,300 200,300"}],"moves":[{"path":"200,-900 400,-900"}]})"));
+            QVERIFY2(last.trouble.value(0).contains("never be on a screen") && !drawn[0].way.isValid(), qPrintable(last.trouble.join(' ')));
+            QVERIFY(!draw(R"({"moves":[{"what":["dragon"],"path":"1,1 5,5"}]})") && error.contains("dragon"));
+            drawn.clear();
+            QVERIFY(!draw(R"({"moves":[{"path":"1,1 5,5"}]})"));
+            // Nobody waits for hours, and a number that is none is no number.
+            QVERIFY(draw(R"({"strokes":[{"name":"kite","points":"100,300 200,300"}],"moves":[{"path":[[100,300],[1e300,300]],"seconds":1e9,"waits":-5,"times":1e9,"size":"0,99"}]})"));
+            QVERIFY(drawn[0].way.takes() == 120000 && drawn[0].way.at(0, anywhere).size > 0 && drawn[0].way.at(120000, anywhere).size <= 4);
+        }
+    }
+
+    // A model that stood there with its names gets going: then it is smaller, and by itself.
+    void aModelThatSetsOff() {
+        FakeHyprland desktop;
+        const Observation seen = twoWindows(desktop);
+        QString error;
+        const auto draw = [&](const QByteArray &json, const QList<Mark> &before) { return Tools::drawing(QJsonDocument::fromJson(json).object(), seen, before, &error).marks; };
+        const QList<Mark> stands = draw(R"({"model":{"parts":[{"shape":"box","size":"2,1,1","label":"Body"}]}})", {});
+        QCOMPARE(stands.size(), 1);
+        const QList<Mark> goes = draw(R"({"moves":[{"path":"100,100 900,400"}]})", stands);
+        QVERIFY2(goes.size() == 1 && goes[0].way.isValid() && goes[0].box.width() < stands[0].box.width(), qPrintable(error));
+        QVERIFY((goes[0].box.center() - stands[0].box.center()).manhattanLength() < 4);
+        const QList<Mark> red = draw(R"({"model":{"parts":[{"name":"Body","color":"red"}]}})", goes);
+        QVERIFY(red[0].box == goes[0].box && red[0].way == goes[0].way);
+        const QList<Mark> small = draw(R"({"model":{"width":60,"height":40,"parts":[{"shape":"box","size":"2,1,1"}]},"moves":[{"path":"100,100 900,400"}]})", {});
+        QCOMPARE(small[0].box.size(), QSize(120, 80));
+    }
+
+    // To stop, or to go where nothing can go, doesn't make it smaller.
+    void aModelThatStaysIsAsLargeAsItWas() {
+        FakeHyprland desktop;
+        const Observation seen = twoWindows(desktop);
+        QString error;
+        Tools::Drawing last;
+        const auto draw = [&](const QByteArray &json, const QList<Mark> &before) {
+            error.clear();
+            last = Tools::drawing(QJsonDocument::fromJson(json).object(), seen, before, &error);
+            return last.marks;
+        };
+        const QList<Mark> stands = draw(R"({"model":{"parts":[{"shape":"box","size":"2,1,1","label":"Body"}]},"strokes":[{"name":"ball","points":"100,100 120,100"}],"moves":[{"what":"ball","path":"100,100 900,100","times":0}]})", {});
+        QVERIFY(stands.size() == 2 && !stands[0].way.isValid() && stands[1].way.isValid());
+        QCOMPARE(draw(R"({"moves":[{}]})", stands).value(0).box, stands[0].box);
+        QCOMPARE(draw(R"({"add":true,"strokes":[{"name":"sun","points":"100,100 120,100"}],"moves":[{"what":"Body","path":"200,-900 400,-900"}]})", stands).value(0).box, stands[0].box);
+        QVERIFY(last.trouble.value(0).contains("never be on a screen"));
+        const QList<Mark> fresh = draw(R"({"model":{"parts":[{"shape":"box","size":"2,1,1","label":"Body"}]},"moves":[{"path":"200,-900 400,-900"}]})", {});
+        QCOMPARE(fresh.value(0).box, stands[0].box);
+
+        // Larger on its way it is so where it is, and not where all of what goes together is.
+        const QList<Mark> goes = draw(R"({"model":{"x":200,"y":200,"width":100,"height":50,"parts":[{"shape":"box","size":"2,1,1","label":"Body"}]},"strokes":[{"name":"banner","points":"20,225 120,225"}],
+                                          "moves":[{"path":"100,100 900,400 2500,400","front":"right"}]})", {});
+        QVERIFY(goes.size() == 2 && goes[0].way.isTogether(goes[1].way));
+        const QList<Mark> large = draw(R"({"model":{"width":300,"height":200}})", goes);
+        QCOMPARE(large[0].box.size(), QSize(600, 400));
+        QVERIFY((large[0].box.center() - goes[0].box.center()).manhattanLength() < 4);
+        // And it is off the screen only when all of that is.
+        QVERIFY(large[0].way.isTogether(large[1].way) && large[0].way.middle() == goes[0].way.middle());
+        QVERIFY2(large[0].way.reach() > goes[0].way.reach() + 50, qPrintable(QString("%1, %2").arg(large[0].way.reach()).arg(goes[0].way.reach())));
+        QVERIFY(large[0].way.leaves() && large[0].way.at(1e9, {}).x > goes[0].way.at(1e9, {}).x + 50);
+        QVERIFY(draw(R"({"model":{"parts":[{"name":"Body","color":"red"}]}})", goes)[0].way.isTogether(draw(R"({"add":true})", goes)[1].way));
+    }
+
+    // One of some that go together goes on from where it is itself.
+    void goesOnFromWhereItIs() {
+        FakeHyprland desktop;
+        const Observation seen = twoWindows(desktop);
+        const QRectF anywhere(-100000, -100000, 200000, 200000);
+        QString error;
+        const auto draw = [&](const QByteArray &json, const QList<Mark> &before) { return Tools::drawing(QJsonDocument::fromJson(json).object(), seen, before, &error); };
+        QList<Mark> all = draw(R"({"strokes":[{"name":"red","points":"100,200 110,200"},{"name":"green","points":"300,200 310,200"},{"name":"blue","points":"500,200 510,200"}],
+                                   "moves":[{"path":"305,200 305,100","seconds":5,"size":"1,0.5"}]})", {}).marks;
+        QCOMPARE(all.size(), 3);
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (Mark &mark : all)
+            mark.way.begin(1, now - 60000);
+        // It is half as large by now, so half as far from the middle of them.
+        const QPointF middle(all[0].way.at(now, anywhere).x, all[0].way.at(now, anywhere).y);
+        const QList<Mark> one = draw(R"({"moves":[{"what":["red"],"path":"105,-300"}]})", all).marks;
+        const Way::Place from = one[0].way.at(0, anywhere);
+        QVERIFY2(std::abs(from.x - middle.x() + 200) < 4 && std::abs(from.y - middle.y()) < 4 && from.size == 0.5, qPrintable(QString("%1,%2 at %3, from %4,%5").arg(from.x).arg(from.y).arg(from.size).arg(middle.x()).arg(middle.y())));
+        QVERIFY(one[1].way.isTogether(all[1].way) && !one[0].way.isTogether(one[1].way));
+
+        // Two moves for one thing can't both be.
+        const Tools::Drawing twice = draw(R"({"strokes":[{"name":"car","points":"100,200 110,200"}],"moves":[{"what":["car"],"path":"100,300 500,300"},{"path":"500,100","waits":2}]})", {});
+        QVERIFY2(twice.trouble.size() == 1 && twice.trouble[0].startsWith("Move 2: it moves already"), qPrintable(twice.trouble.join(' ')));
+        QVERIFY(std::abs(twice.marks[0].way.at(1e9, anywhere).y - seen.toDesktop(QPointF(500, 300)).y()) < 4);
+
+        // Its path is in the newest picture, also when the drawing was begun in another.
+        Observation newest = seen;
+        newest.region = seen.monitors.last().geometry;
+        newest.image = QImage(250, 500, QImage::Format_RGB32);
+        const QList<Mark> there = Tools::drawing(QJsonDocument::fromJson(R"({"add":true,"strokes":[{"name":"sun","points":"10,10 20,10"}],"moves":[{"what":["red"],"path":"10,250 240,250"}]})").object(), seen, all, &error, {&newest}).marks;
+        QVERIFY(there[0].way.reaches(newest.region) && !there[0].way.reaches(seen.region));
+        QCOMPARE(there.last().line.first(), seen.toDesktop(QPointF(10, 10)).toPoint());
+
+        // What the log hides is only what is in quotes.
+        QVERIFY2(draw(R"({"strokes":[{"name":"my plan","points":"1,1 5,5"}],"moves":[{"what":["cat"],"path":"1,1 5,5"}]})", {}).trouble.value(0).contains("In it is: \"my plan\"."), qPrintable(error));
+        const auto byPicture = [](const QByteArray &json) { return Tools::goesByPicture(QJsonDocument::fromJson(json).object()); };
+        QVERIFY(byPicture(R"({"strokes":[]})") && byPicture(R"({"moves":[{"path":"1,1"}]})") && byPicture(R"({"moves":{"path":"1,1"}})") && Tools::goesByPicture({{"moves", QString::fromUtf8(R"([{"path":"1,1"}])")}}));
+        QVERIFY(!byPicture(R"({"moves":[{"what":["cat"]}]})") && !byPicture(R"({"add":true})"));
+    }
+
+    // What went somewhere is there in the picture, so that is where the AI draws on it.
+    void drawnWhereItWent() {
+        FakeHyprland desktop;
+        Observation seen = twoWindows(desktop);
+        const double wide = seen.region.width() / 1000.0, high = seen.region.height() / 500.0;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        QString error;
+        const auto draw = [&](const QByteArray &json, const QList<Mark> &before) {
+            error.clear();
+            const QList<Mark> marks = Tools::drawing(QJsonDocument::fromJson(json).object(), seen, before, &error).marks;
+            if (!error.isEmpty())
+                qWarning() << error;
+            return marks;
+        };
+        // In the measure of the picture, where a point of it is shown.
+        const auto shown = [&](const Mark &mark, const QPointF &at, qint64 when) {
+            const QPointF there = mark.way.isValid() ? mark.way.shown(at, when) : at;
+            return QPointF((there.x() - seen.region.left()) / wide, (there.y() - seen.region.top()) / high);
+        };
+        const auto isAt = [](const QPointF &at, double x, double y) { return std::abs(at.x() - x) < 3 && std::abs(at.y() - y) < 3; };
+        const auto went = [&](QList<Mark> marks, qint64 ago) {
+            int id = 0;
+            for (Mark &mark : marks) {
+                mark.id = ++id;
+                mark.until = qMin(mark.until, now - ago);
+                if (mark.way.isValid())
+                    mark.way.begin(1, now - ago);
+            }
+            return marks;
+        };
+        const QList<Mark> car = went(draw(R"({"strokes":[{"name":"car","points":"100,300 200,300"}],"moves":[{"path":"150,300 750,300","seconds":1,"front":"right"}]})", {}), 60000);
+        // The picture is from before it set off: then its places are those of then.
+        seen.taken = QDateTime::fromMSecsSinceEpoch(now - 70000);
+        QVERIFY(Tools::whereItWent(car, seen, seen.taken).isEmpty());
+        QCOMPARE(draw(R"({"strokes":[{"name":"car","points":"100,280 200,280"}]})", car)[0].line.first(), seen.toDesktop(QPointF(100, 280)).toPoint());
+        seen.taken = QDateTime::fromMSecsSinceEpoch(now);
+        QVERIFY2(Tools::whereItWent(car, seen, seen.taken).startsWith("car has its middle at 750,300"), qPrintable(Tools::whereItWent(car, seen, seen.taken)));
+        // Drawn anew, it is where it was drawn.
+        const QList<Mark> roof = draw(R"({"strokes":[{"name":"car","points":"700,290 800,290"}]})", car);
+        QVERIFY2(isAt(shown(roof[0], roof[0].line.first(), now), 700, 290) && isAt(shown(roof[0], roof[0].line.last(), now), 800, 290), qPrintable(QDebug::toString(shown(roof[0], roof[0].line.first(), now))));
+
+        // With a driver in it, they drive back together.
+        const QList<Mark> two = went(draw(R"({"add":true,"strokes":[{"name":"driver","points":"760,280 770,280"}]})", car), 60000);
+        QVERIFY(two.size() == 2 && !two[1].way.isValid());
+        const QList<Mark> back = went(draw(R"({"moves":[{"what":["car","driver"],"path":"150,300","seconds":1,"front":"right"}]})", two), 0);
+        QVERIFY(back[0].way.isTogether(back[1].way));
+        QVERIFY2(isAt(shown(back[1], back[1].line.first(), now - 1), 740, 280) || isAt(shown(back[1], back[1].line.first(), now - 1), 760, 280), qPrintable(QDebug::toString(shown(back[1], back[1].line.first(), now - 1))));
+        for (const qint64 when : {now, now + 500, now + 5000}) {
+            const QPointF one = shown(back[0], back[0].line.first(), when), other = shown(back[1], back[1].line.first(), when);
+            QVERIFY2(std::abs(std::abs(other.x() - one.x()) - 60) < 4 && std::abs(one.y() - other.y() - 20) < 3, qPrintable(QDebug::toString(one) + QDebug::toString(other)));
+        }
+        // It went nowhere when that couldn't be.
+        QVERIFY(draw(R"({"add":true,"strokes":[{"name":"sun","points":"10,10 20,10"}],"moves":[{"what":["car","driver"],"path":"200,-900 400,-900"}]})", two)[1].line == two[1].line);
+
+        // A model that is made larger there, and goes up from there.
+        const QList<Mark> plane = went(draw(R"({"model":{"x":100,"y":250,"width":100,"height":60,"parts":[{"shape":"box","size":"2,1,1","name":"body"}]},"moves":[{"path":"150,280 750,280","seconds":1}]})", {}), 60000);
+        const QList<Mark> up = went(draw(R"({"add":true,"model":{"x":650,"y":220,"width":200,"height":120},"moves":[{"path":"750,100","seconds":1}]})", plane), 0);
+        QVERIFY2(isAt(shown(up[0], QRectF(up[0].box).center(), now), 750, 280) && isAt(shown(up[0], QRectF(up[0].box).center(), now + 5000), 750, 100), qPrintable(QDebug::toString(shown(up[0], QRectF(up[0].box).center(), now))));
+        QCOMPARE(up[0].box.size(), QSizeF(200 * wide, 120 * high).toSize());
+        // And one that only gets another place is there.
+        const QList<Mark> aside = draw(R"({"add":true,"model":{"x":200,"y":320,"width":100,"height":60}})", plane);
+        QVERIFY2(isAt(shown(aside[0], QRectF(aside[0].box).center(), now), 250, 350), qPrintable(QDebug::toString(shown(aside[0], QRectF(aside[0].box).center(), now))));
+        // What is off the screen is in no picture.
+        const QList<Mark> gone = went(draw(R"({"strokes":[{"name":"kite","points":"100,300 200,300"}],"moves":[{"path":"150,300 5000,300","seconds":1}]})", {}), 60000);
+        QVERIFY(gone[0].way.leaves() && Tools::whereItWent(gone, seen, seen.taken).isEmpty());
+        QCOMPARE(draw(R"({"strokes":[{"name":"kite","points":"100,280 200,280"}]})", gone)[0].line.first(), seen.toDesktop(QPointF(100, 280)).toPoint());
+    }
+
+private:
+    // A desk for what follows: one picture, of some time ago, and what was drawn before it.
+    struct Sketch {
+        FakeHyprland desktop;
+        Observation seen = twoWindows(desktop);
+        const double wide = seen.region.width() / 1000.0, high = seen.region.height() / 500.0;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        QList<Mark> all;
+        Tools::Glance glance;
+        int ways = 0;
+        // As Assistant does: what is new gets a number, and what has a new way sets off, some time ago.
+        bool draw(const QByteArray &json, qint64 ago) {
+            QString error;
+            const Tools::Drawing drawing = Tools::drawing(QJsonDocument::fromJson(json).object(), seen, all, &error, glance);
+            if (!error.isEmpty() || !drawing.trouble.isEmpty())
+                qWarning() << error << drawing.trouble;
+            all = drawing.marks;
+            int last = 0;
+            for (const Mark &mark : std::as_const(all))
+                last = qMax(last, mark.id);
+            QList<std::pair<Way, Way>> sent;
+            for (Mark &mark : all) {
+                if (mark.id == 0)
+                    mark.id = ++last;
+                if (!mark.way.isValid() || mark.way.began() > 0)
+                    continue;
+                const auto one = std::find_if(sent.begin(), sent.end(), [&mark](const auto &other) { return other.first.isTogether(mark.way); });
+                if (one == sent.end()) {
+                    const Way asked = mark.way;
+                    mark.way.begin(++ways, now - ago);
+                    sent << std::pair(asked, mark.way);
+                } else {
+                    mark.way = one->second;
+                }
+            }
+            if (ago > 0)
+                for (Mark &mark : all)
+                    mark.until = qMin(mark.until, now - ago);
+            return error.isEmpty() && drawing.trouble.isEmpty();
+        }
+        void look(qint64 ago) { seen.taken = QDateTime::fromMSecsSinceEpoch(now - ago); }
+        // In the measure of the picture, from left to right, all of what shows of it then.
+        QRectF shows(const QString &name, qint64 when) const {
+            for (const Mark &mark : all)
+                if (mark.name == name || (mark.shape == "model" && name == "model")) {
+                    const QRectF there = (mark.way.isValid() ? mark.way.puts(when) : QTransform()).mapRect(QRectF(mark.box));
+                    return {(there.x() - seen.region.left()) / wide, (there.y() - seen.region.top()) / high, there.width() / wide, there.height() / high};
+                }
+            return {};
+        }
+        bool isFrom(const QString &name, qint64 when, double left, double right, double top) const {
+            const QRectF is = shows(name, when);
+            const bool well = std::abs(is.left() - left) < 4 && std::abs(is.right() - right) < 4 && std::abs(is.top() - top) < 5;
+            if (!well)
+                qWarning() << name << is << "and not" << left << right << top;
+            return well;
+        }
+    };
+
+private slots:
+    // The AI goes on by the picture that it has, also when it sent something off since then.
+    void drawnByAnEarlierPicture() {
+        Sketch car;
+        QVERIFY(car.draw(R"({"strokes":[{"name":"car","points":"100,300 200,300"},{"name":"wheel","points":"110,305 120,305"}],"moves":[{"path":"150,300 750,300","seconds":1}]})", 60000));
+        car.look(5000);
+        QVERIFY(car.draw(R"({"moves":[{"path":"750,100","seconds":1}]})", 0));
+        QVERIFY(car.draw(R"({"add":true,"strokes":[{"name":"car","points":"700,300 800,300"}]})", 0));
+        QVERIFY(car.isFrom("car", car.now + 9000, 700, 800, 97) && car.isFrom("wheel", car.now + 9000, 710, 720, 102));
+        QVERIFY(car.draw(R"({"add":true,"strokes":[{"name":"flag","points":"800,300 810,300"}],"moves":[{"path":"750,400","seconds":1}]})", 0));
+        // The middle of them all is at 750, and with the flag at it that is a little to the right.
+        QVERIFY(car.isFrom("flag", car.now + 9000, 795, 805, 399) && car.isFrom("car", car.now + 9000, 695, 795, 399));
+
+        // It flew on and off the screen while the AI was thinking: what it drew behind it is there.
+        Sketch plane;
+        QVERIFY(plane.draw(R"({"strokes":[{"name":"plane","points":"100,200 200,200"}],"moves":[{"path":"150,200 2600,200","seconds":5}]})", 6000));
+        plane.look(4000);
+        const QRectF was = plane.shows("plane", plane.now - 4000);
+        QVERIFY2(was.left() > 300 && plane.all[0].way.leaves() && plane.all[0].way.ends() < plane.now, qPrintable(QDebug::toString(was)));
+        QVERIFY(plane.draw(QStringLiteral(R"({"add":true,"strokes":[{"name":"banner","points":"%1,200 %2,200"}],"moves":[{"path":"150,200 2600,200","seconds":5}]})").arg(was.left() - 70).arg(was.left() - 10).toUtf8(), 0));
+        const QRectF nose = plane.shows("plane", plane.now + 2500), behind = plane.shows("banner", plane.now + 2500);
+        QVERIFY2(std::abs(nose.left() - behind.right() - 10) < 4, qPrintable(QDebug::toString(nose) + QDebug::toString(behind)));
+
+        // What was laid aside is in no picture, so that goes by where it was drawn.
+        Sketch aside;
+        QVERIFY(aside.draw(R"({"strokes":[{"name":"body","points":"100,300 200,300"},{"name":"wheel","points":"110,305 120,305"}],"moves":[{"path":"150,302 750,302","seconds":1}]})", 60000));
+        aside.look(5000);
+        aside.glance.aside = true;
+        QVERIFY(aside.draw(R"({"add":true,"strokes":[{"name":"body","points":"100,290 200,290"}]})", 0));
+        QVERIFY(aside.isFrom("body", aside.now, 700, 800, 290) && aside.isFrom("wheel", aside.now, 710, 720, 305));
+    }
+
+    // What becomes larger there is as large as the AI says, also when it is smaller there already.
+    void asLargeAsItShows() {
+        for (const QByteArray &moves : {QByteArray(), QByteArray(R"(,"moves":[{"path":"750,100","seconds":1}])"), QByteArray(R"(,"moves":[{"path":"750,280 750,100","seconds":1}])")}) {
+            Sketch plane;
+            QVERIFY(plane.draw(R"({"model":{"x":100,"y":250,"width":200,"height":120,"parts":[{"shape":"box","size":"2,1,1","name":"body"}]},"moves":[{"path":"150,280 750,280","seconds":1,"size":"1,0.5"}]})", 60000));
+            plane.look(5000);
+            QVERIFY(plane.isFrom("model", plane.now, 700, 800, 250));
+            QVERIFY(plane.draw(R"({"add":true,"model":{"x":650,"y":220,"width":200,"height":120})" + moves + '}', 0));
+            QVERIFY(plane.isFrom("model", plane.now + 9000, 650, 850, moves.isEmpty() ? 220 : 40));
+        }
+        // Nothing is said of its size: then it stays as it is.
+        Sketch kite;
+        QVERIFY(kite.draw(R"({"strokes":[{"name":"kite","points":"100,300 200,300"}],"moves":[{"path":"150,300 750,300","seconds":1,"size":"1,0.5"}]})", 60000));
+        QVERIFY(kite.draw(R"({"moves":[{"path":"750,300 750,100","seconds":1}]})", 0));
+        QVERIFY(kite.isFrom("kite", kite.now + 9000, 725, 775, 99));
+
+        // On another monitor its size is in the same measure as its place.
+        Sketch other;
+        QVERIFY(other.draw(R"({"model":{"x":100,"y":250,"width":100,"height":60,"parts":[{"shape":"box","size":"2,1,1","name":"body"}]},"moves":[{"path":"150,280 750,280","seconds":1}]})", 60000));
+        Observation newest = other.seen;
+        newest.region = other.seen.monitors.last().geometry;
+        newest.image = QImage(400, 800, QImage::Format_RGB32);
+        newest.taken = QDateTime::fromMSecsSinceEpoch(other.now - 5000);
+        QVERIFY(!Tools::cameInto(other.all, newest));
+        other.glance.newest = &newest;
+        QVERIFY(Tools::whereItWent(other.all, other.seen, newest.taken).startsWith("body has its middle at 750,280"));
+        QVERIFY(other.draw(R"({"add":true,"model":{"x":600,"y":220,"width":300,"height":120}})", 0));
+        QVERIFY(other.isFrom("model", other.now, 600, 900, 220));
+    }
+
+    // All of it goes on, and something stood far from what had moved: each goes on from where
+    // it shows, as large as it is.
+    void whatStandsFarFromItGoesOnToo() {
+        Sketch sky;
+        QVERIFY(sky.draw(R"({"strokes":[{"name":"sun","points":"100,100 200,100"},{"name":"plane","points":"300,300 400,300"}],"moves":[{"what":["plane"],"path":"350,300 800,100","seconds":1,"size":"1,0.2"}]})", 60000));
+        sky.look(5000);
+        QVERIFY(sky.isFrom("plane", sky.now, 790, 810, 100));
+        QVERIFY(sky.draw(R"({"moves":[{"path":"455,250 455,400","seconds":1}]})", 0));
+        QVERIFY(sky.isFrom("sun", sky.now + 9000, 100, 200, 400) && sky.isFrom("plane", sky.now + 9000, 790, 810, 400));
+
+        // The car came from the right, as in a mirror. The house stays on its side of it.
+        Sketch street;
+        QVERIFY(street.draw(R"({"strokes":[{"name":"car","points":"600,300 700,300"},{"name":"house","points":"600,200 700,200"}],"moves":[{"what":["car"],"path":"650,300 250,300","seconds":1,"front":"right"}]})", 60000));
+        street.look(5000);
+        QVERIFY(street.isFrom("car", street.now, 200, 300, 300));
+        QVERIFY(street.draw(R"({"moves":[{"path":"450,350","seconds":1}]})", 0));
+        QVERIFY(street.isFrom("house", street.now, 600, 700, 200) && street.isFrom("car", street.now, 200, 300, 300));
+        QVERIFY(street.isFrom("house", street.now + 9000, 600, 700, 300) && street.isFrom("car", street.now + 9000, 200, 300, 400));
+    }
+
+    // Where the other monitor is, for what goes there.
+    void theOtherMonitorsPlace() {
+        FakeHyprland desktop;
+        Observation seen = twoWindows(desktop);
+        const QString place = QStringLiteral("B from %1,%2 to %3,%4.");
+        const QRect other = seen.monitors.last().geometry.translated(-seen.region.topLeft());
+        QVERIFY2(Tools::describe(seen, {}, true).contains(place.arg(other.left() / 2).arg(other.top() / 2).arg((other.right() + 1) / 2).arg((other.bottom() + 1) / 2)), qPrintable(Tools::describe(seen, {}, true).left(600)));
+        QVERIFY(!Tools::describe(seen, {}, false).contains("`draw`"));
+        seen.units = Units::Normalized;
+        QVERIFY2(Tools::describe(seen, {}, true).contains(place.arg(other.left() / 2).arg(other.top()).arg((other.right() + 1) / 2).arg(other.bottom() + 1)), qPrintable(Tools::describe(seen, {}, true).left(600)));
+        seen.monitors.removeLast();
+        QVERIFY(!Tools::describe(seen, {}, true).contains("`draw`"));
+    }
+
     void anErrand() {
         FakeHyprland desktop;
         const Observation seen = twoWindows(desktop);

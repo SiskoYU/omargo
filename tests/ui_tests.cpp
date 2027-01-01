@@ -33,6 +33,7 @@
 
 #include "panelwindow.h"
 #include "theme.h"
+#include "way.h"
 
 namespace {
 
@@ -5205,6 +5206,11 @@ private slots:
         QVERIFY(!left->grabWindow().isNull());
         QTRY_COMPARE(all("pen").size(), 2);
         QVERIFY(all("pen").contains(lines[1]) && all("scene") == scenes);
+        // Nor does it come up once more when everything gets its place again.
+        for (int i = 0; i < 12; ++i) {
+            QCOMPARE(lines[1]->parentItem()->parentItem()->opacity(), 1.0);
+            QTest::qWait(10);
+        }
         const QQuickItem *fresh = all("pen")[0] == lines[1] ? all("pen")[1] : all("pen")[0];
         QVERIFY(fresh->property("drawn").toReal() < 1);
         QTRY_COMPARE(fresh->property("drawn").toReal(), 1.0);
@@ -5213,6 +5219,260 @@ private slots:
         ui.set("marks", QVariantList());
         QTRY_VERIFY(!left->isVisible());
         QTRY_VERIFY(all("pen").isEmpty());
+    }
+
+    // From one monitor to the next, with each of them showing the part that is on it, and
+    // then off the screen. It is drawn once, and nobody's desktop is drawn for nothing.
+    void whatMovesGoesOverBothMonitors() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left"), *right = ui.overlay("right");
+        const QRect one = left->screen()->geometry(), other = right->screen()->geometry();
+        // Also what isn't on that monitor now.
+        const std::function<QList<QQuickItem *>(QQuickItem *, const QString &)> within = [&within](QQuickItem *of, const QString &name) {
+            QList<QQuickItem *> found;
+            for (QQuickItem *child : of->childItems())
+                found += (child->objectName() == name ? QList<QQuickItem *>{child} : QList<QQuickItem *>()) + within(child, name);
+            return found;
+        };
+        const auto moving = [&within](QQuickWindow *window) { return within(window->contentItem(), "moving").value(0); };
+        QVariantMap model = mark("model", QRect(300, 200, 300, 180), "");
+        model["id"] = 1;
+        model["model"] = QJsonDocument::fromJson(R"({"title":"Jet","parts":[{"shape":"cylinder","size":"4,0.45","color":"silver","label":"Body"},{"shape":"cone","size":"1,0.45,0.05","at":"2.5,0,0","color":"red"},
+            {"shape":"box","size":"1,0.1,5","color":"blue","label":"Wing"},{"shape":"box","size":"0.6,1,0.1","at":"-1.8,0.6,0","color":"red"}]})").object().toVariantMap();
+        QVariantMap tail{{"shape", "pen"}, {"color", "orange"}, {"x", 200}, {"y", 290}, {"width", 80}, {"height", 1}, {"label", "HELLO"}, {"line", QVariantList{QPoint(200, 290), QPoint(279, 290)}},
+                         {"thick", 6}, {"begins", 0}, {"takes", 0}, {"id", 2}};
+        Way::Asked asked;
+        asked.points = {{one.left() - 100.0, 400}, {one.center().x() + 0.0, 300}, {other.center().x() + 0.0, 350}, {other.right() + 200.0, 200}};
+        asked.front = "right";
+        asked.takes = 2600;
+        Way way(asked, QRectF(200, 200, 400, 180).center(), 220, {one, other});
+        way.begin(7, QDateTime::currentMSecsSinceEpoch());
+        model["way"] = tail["way"] = QVariant::fromValue(way);
+        ui.set("marks", QVariantList{model, tail});
+        QTRY_VERIFY(left->isVisible() && right->isVisible());
+        QTRY_VERIFY(moving(left) && moving(right));
+        QQuickItem *first = moving(left), *second = moving(right);
+        // What it is made of is there on both, without a panel around it, and it stays the same.
+        const QList<QQuickItem *> scenes = within(first, "scene") + within(second, "scene"), pens = within(first, "pen") + within(second, "pen");
+        QCOMPARE(scenes.size(), 2);
+        QCOMPARE(pens.size(), 2);
+        QVERIFY(scenes[0]->property("bare").toBool() && pens[0]->property("drawn").toReal() == 1);
+        QTRY_VERIFY(first->isVisible());
+        QVERIFY(!second->isVisible());
+        const QPointF still(second->x(), second->y());
+        const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES");
+        const auto keep = [&](const QString &name) {
+            if (path.isEmpty())
+                return;
+            QImage picture(one.united(other).size(), QImage::Format_RGB32);
+            picture.fill(QColor("#e9ecef"));
+            QPainter painter(&picture);
+            painter.drawImage(one.topLeft() - one.united(other).topLeft(), left->grabWindow());
+            painter.drawImage(other.topLeft() - one.united(other).topLeft(), right->grabWindow());
+            painter.end();
+            picture.save(path + "/plane-" + name + ".png");
+        };
+        QTest::qWait(450);
+        keep("1");
+        QVERIFY(!second->isVisible() && still == QPointF(second->x(), second->y()));
+        QTRY_VERIFY(first->isVisible() && second->isVisible());
+        // At the same place for both.
+        const Way::Place at = way.at(QDateTime::currentMSecsSinceEpoch(), one);
+        QVERIFY2(std::abs(first->x() + one.left() - at.x) < 60 && std::abs(second->x() + other.left() - first->x() - one.left()) < 60, qPrintable(QString::number(first->x() + one.left() - at.x)));
+        // Another thing drawn beside it changes nothing about it.
+        QVariantMap tree = tail;
+        tree.remove("way");
+        tree["id"] = 3;
+        ui.set("marks", QVariantList{model, tail, tree});
+        QTest::qWait(60);
+        QVERIFY(moving(left) == first && moving(right) == second);
+        QCOMPARE(within(first, "scene") + within(second, "scene"), scenes);
+        QCOMPARE(scenes[0]->parentItem()->parentItem()->opacity(), 1.0);
+        keep("2");
+        QTRY_VERIFY(!first->isVisible() && second->isVisible());
+        const QPointF last(first->x(), first->y());
+        QTest::qWait(150);
+        keep("3");
+        QCOMPARE(QPointF(first->x(), first->y()), last);
+        QTRY_VERIFY(!second->isVisible() && second->property("over").toBool());
+        ui.set("marks", QVariantList());
+        QTRY_VERIFY(!left->isVisible() && !right->isVisible());
+        QTRY_VERIFY(!moving(left) && !moving(right));
+    }
+
+    // What comes from the other monitor has its words where they belong, the monitor it left has
+    // nothing over it any more, and a change to one of them leaves the others as they are.
+    // What stands there sets off, or a part of what goes stops: nothing of it is gone for a
+    // moment, and the overlay isn't taken away and put back.
+    void whatSetsOffDoesNotBlink() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left"), *right = ui.overlay("right");
+        const QRect one = left->screen()->geometry(), other = right->screen()->geometry();
+        const std::function<QList<QQuickItem *>(QQuickItem *, const QString &)> within = [&within](QQuickItem *of, const QString &name) {
+            QList<QQuickItem *> found;
+            for (QQuickItem *child : of->childItems())
+                found += (child->objectName() == name ? QList<QQuickItem *>{child} : QList<QQuickItem *>()) + within(child, name);
+            return found;
+        };
+        QVariantMap model = mark("model", QRect(300, 200, 300, 180), "");
+        model["id"] = 1;
+        model["model"] = QJsonDocument::fromJson(R"({"parts":[{"shape":"cylinder","size":"4,0.45","color":"silver"}]})").object().toVariantMap();
+        QVariantMap banner{{"shape", "pen"}, {"color", "orange"}, {"x", 400}, {"y", 400}, {"width", 100}, {"height", 1}, {"label", ""}, {"line", QVariantList{QPoint(400, 400), QPoint(499, 400)}},
+                           {"thick", 6}, {"begins", 0}, {"takes", 0}, {"id", 2}};
+        ui.set("marks", QVariantList{model, banner});
+        QTRY_VERIFY(left->isVisible() && within(left->contentItem(), "scene").size() == 1);
+        QTest::qWait(400);
+
+        QSignalSpy seen(left, &QWindow::visibleChanged);
+        // How much of each shows: of the item itself, and of all that it is in.
+        const auto least = [&](const QString &name) {
+            qreal most = 0;
+            for (QQuickItem *item : within(left->contentItem(), name)) {
+                qreal all = 1;
+                for (QQuickItem *at = item; at; at = at->parentItem())
+                    all *= at->isVisible() ? at->opacity() : 0;
+                most = qMax(most, all);
+            }
+            return most;
+        };
+        const auto stays = [&] {
+            for (int i = 0; i < 12; ++i) {
+                if (least("scene") < 1 || least("pen") < 1)
+                    return false;
+                QTest::qWait(20);
+            }
+            return true;
+        };
+        Way::Asked asked;
+        asked.points = {{one.center().x() - 100.0, 300}, {one.center().x() + 100.0, 300}};
+        asked.times = 0;
+        asked.back = true;
+        asked.takes = 3000;
+        Way way(asked, QRectF(300, 200, 300, 200).center(), 220, {one, other});
+        way.begin(1, QDateTime::currentMSecsSinceEpoch());
+        model["way"] = banner["way"] = QVariant::fromValue(way);
+        ui.set("marks", QVariantList{model, banner});
+        QVERIFY(stays());
+        QVERIFY(within(left->contentItem(), "scene").last()->property("goesOn").toBool());
+        // The banner stays behind.
+        way.stop(QDateTime::currentMSecsSinceEpoch());
+        way.setId(2);
+        banner["way"] = QVariant::fromValue(way);
+        banner["since"] = "2";
+        ui.set("marks", QVariantList{model, banner});
+        QVERIFY(stays());
+        QCOMPARE(within(left->contentItem(), "moving").size(), 2);
+        QCOMPARE(seen.size(), 0);
+        // And when it is all taken away, so is the overlay.
+        ui.set("marks", QVariantList());
+        QTRY_VERIFY(!left->isVisible());
+        QCOMPARE(seen.size(), 1);
+    }
+
+    void whatComesFromTheOtherMonitor() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left"), *right = ui.overlay("right");
+        const QRect one = left->screen()->geometry(), other = right->screen()->geometry();
+        const std::function<QList<QQuickItem *>(QQuickItem *, const QString &)> within = [&within](QQuickItem *of, const QString &name) {
+            QList<QQuickItem *> found;
+            for (QQuickItem *child : of->childItems())
+                found += (child->objectName() == name ? QList<QQuickItem *>{child} : QList<QQuickItem *>()) + within(child, name);
+            return found;
+        };
+        QVariantMap model = mark("model", QRect(300, 200, 300, 180), "");
+        model["id"] = 1;
+        model["model"] = QJsonDocument::fromJson(R"({"parts":[{"shape":"cylinder","size":"4,0.45","color":"silver"}]})").object().toVariantMap();
+        QVariantMap banner{{"shape", "pen"}, {"color", "orange"}, {"x", 400}, {"y", 400}, {"width", 100}, {"height", 1}, {"label", "Happy birthday"}, {"line", QVariantList{QPoint(400, 400), QPoint(499, 400)}},
+                           {"thick", 6}, {"begins", 0}, {"takes", 0}, {"id", 2}};
+        Way::Asked asked;
+        asked.points = {{one.center().x() + 0.0, 300}, {other.center().x() + 0.0, 300}};
+        asked.front = "up";
+        asked.takes = 700;
+        Way way(asked, QRectF(300, 200, 300, 200).center(), 220, {one, other});
+        way.begin(3, QDateTime::currentMSecsSinceEpoch());
+        const auto put = [&] {
+            model["way"] = banner["way"] = QVariant::fromValue(way);
+            model["since"] = banner["since"] = QString::number(way.stopped()) + QString::number(way.id());
+            ui.set("marks", QVariantList{model, banner});
+        };
+        put();
+        QTRY_VERIFY(left->isVisible() && right->isVisible());
+        QTRY_VERIFY(!left->isVisible());
+        QVERIFY(right->isVisible());
+        QQuickItem *moving = within(right->contentItem(), "moving").value(0), *scene = within(right->contentItem(), "scene").value(0);
+        QVERIFY(moving && scene && moving->isVisible());
+        QTRY_VERIFY(moving->property("over").toBool());
+        // Under the middle of its stroke, and that is where the middle of all of it is.
+        const auto words = [&] { return within(moving, "plate").last()->mapRectToItem(moving, QRectF({}, within(moving, "plate").last()->size())); };
+        QVERIFY2(words().width() > 60 && std::abs(words().center().x()) < 12, qPrintable(QString("%1 wide, at %2").arg(words().width()).arg(words().center().x())));
+        // Up is up: only what lies flat in the picture leans.
+        QCOMPARE(scene->rotation(), 0.0);
+
+        banner["color"] = "blue";
+        banner["id"] = 3;
+        put();
+        QTest::qWait(300);
+        QCOMPARE(within(right->contentItem(), "moving").value(0), moving);
+        QCOMPARE(within(moving, "scene"), QList<QQuickItem *>{scene});
+        QCOMPARE(within(moving, "pen").size(), 1);
+        QVERIFY(std::abs(words().center().x()) < 12);
+
+        // Back to the first, with a new number: then that one shows it again.
+        asked.points = {{other.center().x() + 0.0, 300}, {one.center().x() + 0.0, 300}};
+        asked.front = "right";
+        way = Way(asked, QRectF(300, 200, 300, 200).center(), 220, {one, other});
+        way.begin(4, QDateTime::currentMSecsSinceEpoch());
+        put();
+        QTRY_VERIFY(left->isVisible());
+        QTRY_VERIFY(!right->isVisible());
+        QVERIFY(left->isVisible());
+        QVERIFY(within(left->contentItem(), "scene").value(0)->rotation() != 0);
+        ui.set("marks", QVariantList());
+        QTRY_VERIFY(!left->isVisible() && !right->isVisible());
+    }
+
+    // To the left it is as in a mirror, but what is written there is still to be read.
+    void whatGoesBackTurnsRound() {
+        Ui ui;
+        QQuickWindow *left = ui.overlay("left");
+        const QRect one = left->screen()->geometry();
+        QVariantMap bird{{"shape", "pen"}, {"color", "red"}, {"x", 100}, {"y", 100}, {"width", 100}, {"height", 60}, {"label", "Tweet"}, {"line", QVariantList{QPoint(100, 130), QPoint(199, 100), QPoint(180, 159)}},
+                         {"thick", 6}, {"closed", true}, {"begins", 0}, {"takes", 0}, {"id", 1}};
+        Way::Asked asked;
+        asked.points = {{one.left() + 700.0, one.top() + 200.0}, {one.left() + 300.0, one.top() + 200.0}};
+        asked.front = "right";
+        asked.takes = 400;
+        Way way(asked, {150, 130}, 90, {one});
+        way.begin(1, QDateTime::currentMSecsSinceEpoch());
+        bird["way"] = QVariant::fromValue(way);
+        ui.set("marks", QVariantList{bird});
+        QQuickItem *moving = nullptr, *plate = nullptr;
+        const auto look = [&] {
+            walk(left->contentItem(), [&](QQuickItem *item) {
+                moving = item->objectName() == "moving" ? item : moving;
+                plate = item->objectName() == "plate" && item->isVisible() ? item : plate;
+            });
+            return moving && moving->property("over").toBool() && plate;
+        };
+        QTRY_VERIFY(look());
+        QCOMPARE(moving->property("flip").toReal(), -1.0);
+        QCOMPARE(QPointF(moving->x(), moving->y()), QPointF(300, 200));
+        QTest::qWait(250);
+        // Under its middle, and as wide as ever.
+        const QRectF words = plate->mapRectToScene(QRectF(0, 0, plate->width(), plate->height()));
+        QVERIFY2(words.width() > 0 && std::abs(words.center().x() - 300) < 12 && words.top() > 220, qPrintable(QString("%1,%2").arg(words.center().x()).arg(words.top())));
+        // Its point is on the left now.
+        const QImage picture = left->grabWindow();
+        const qreal ratio = picture.devicePixelRatio();
+        const auto red = [&](const QPoint &at) { const QColor c = picture.pixelColor(QPoint(qRound(at.x() * ratio), qRound(at.y() * ratio))); return c.red() > 150 && c.green() < 130; };
+        const auto any = [&](const QRect &in) {
+            for (int y = in.top(); y <= in.bottom(); ++y)
+                for (int x = in.left(); x <= in.right(); ++x)
+                    if (red({x, y}))
+                        return true;
+            return false;
+        };
+        QVERIFY(any(QRect(244, 160, 14, 24)) && !any(QRect(342, 160, 14, 24)));
     }
 
     void marksAreSeenOnEveryBackground() {

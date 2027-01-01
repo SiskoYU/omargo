@@ -2,7 +2,8 @@
 
 // Where the labels of the marks go, and from which side an arrow points. Every
 // box here is {x, y, width, height} on the overlay's own monitor. An area is the
-// {width, height} of that monitor, and the top of it that is taken by a strip.
+// {width, height} of that monitor, and the top of it that is taken by a strip; on the left
+// it begins at 0 when it doesn't say.
 
 const gap = 8;
 const reach = 56;
@@ -15,7 +16,7 @@ function overlap(a, b) {
 
 function kept(box, area) {
     return {
-        x: Math.round(Math.max(gap, Math.min(area.width - box.width - gap, box.x))),
+        x: Math.round(Math.max((area.left || 0) + gap, Math.min(area.width - box.width - gap, box.x))),
         y: Math.round(Math.max(area.top + gap, Math.min(area.height - box.height - gap, box.y))),
         width: box.width, height: box.height
     };
@@ -159,4 +160,22 @@ function arrow(label, box) {
     const angle = Math.atan2(to.y - bend.y, to.x - bend.x), wing = 11;
     const back = turn => ({ x: to.x - wing * Math.cos(angle + turn), y: to.y - wing * Math.sin(angle + turn) });
     return { from: from, to: to, bend: bend, one: back(0.55), other: back(-0.55) };
+}
+
+// Makes a list hold these keys, in this order. What was in it already stays, and so does what
+// is shown for it: nothing blinks or is made a second time.
+function follow(list, wanted) {
+    const all = new Set(wanted);
+    for (let i = list.count - 1; i >= 0; --i)
+        if (!all.has(list.get(i).key))
+            list.remove(i);
+    wanted.forEach((key, i) => {
+        let at = i;
+        while (at < list.count && list.get(at).key !== key)
+            ++at;
+        if (at === list.count)
+            list.insert(i, { key: key });
+        else if (at !== i)
+            list.move(at, i, 1);
+    });
 }

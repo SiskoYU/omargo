@@ -21,7 +21,6 @@
 namespace {
 
 const QString qwen = "qwen3.5:4b";
-using Way = BestSettings::Way;
 
 // The window of the requests that everything here is about, on the fake desktop.
 QList<Element> gallery() {
@@ -135,6 +134,7 @@ const LocalProfile fast = profile(true, 8192, true, true);
 class LocalModelsTests : public QObject {
     Q_OBJECT
 
+    using Way = BestSettings::Way;
     QTemporaryDir m_runtime;
 
 private slots:
