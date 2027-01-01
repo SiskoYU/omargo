@@ -2202,13 +2202,14 @@ private slots:
             QCOMPARE(found[0].text, QString(table).remove('\r'));
         }
         QVERIFY(Tools::describe(seen, {}).contains("one type step fills in a whole table"));
+        // A small model keeps to an example: in a sheet one of a form had it go from cell to cell.
+        QVERIFY(!Tools::describe(seen, {}, false).contains("Put all steps for this in one call"));
         QVERIFY(steps({{"do", "fill"}, {"text", "7=1"}}, &error).isEmpty() && error.contains("whole sheet"));
         // Nobody knows which cell that would be.
         seen.elements.last().focused = false;
         QVERIFY(steps({{"do", "type"}, {"text", table}, {"element", 7}}, &error).isEmpty() && error.contains("click the cell"));
     }
 
-    // "Type this in B1" goes there, and not on where the last text ended.
     // In any app: the AI says where its text goes, and the keyboard is somewhere else.
     void aTextGoesToTheFieldThatIsNamed() {
         FakeHyprland desktop;
@@ -2230,6 +2231,8 @@ private slots:
         add(15, "Name", "text field");
         add(16, "Name", "text field");
         add(17, "Notes", "label", false);
+        // Only for an AI that needs one.
+        QVERIFY(Tools::describe(seen, {}, false).contains("Put all steps for this in one call") && !Tools::describe(seen, {}, true).contains("Put all steps for this in one call"));
         seen.elements[2].focused = true;
         QString error;
         const auto steps = [&](const QByteArray &json) {
@@ -2245,6 +2248,14 @@ private slots:
         // All of a form, each in its own place.
         QCOMPARE(steps(R"([{"do":"type","target":"To","text":"Ada"},{"do":"type","target":"Subject","text":"Lunch"},{"do":"type","target":"Message","text":"At one?"}])"),
                  QString("click 11, type Ada, click 12, type Lunch, click 13, type At one?"));
+        // Written as in the list, with its number in the place of its name.
+        QCOMPARE(steps(R"([{"do":"type","target":"[11]","text":"Ada"},{"do":"type","target":"[15] text field","text":"Lunch"},{"do":"click","target":"[14]"}])"), QString("click 11, type Ada, click 15, type Lunch, click 14"));
+        QVERIFY2(steps(R"([{"do":"type","target":"[99]","text":"Ada"}])").contains("there is no control 99"), qPrintable(error));
+        // Going to a field by its name is going to that field, and not to a window.
+        QCOMPARE(steps(R"([{"do":"focus","target":"Subject"},{"do":"type","text":"Lunch"}])"), QString("click 12, type Lunch"));
+        QVERIFY2(steps(R"([{"do":"focus","target":"Name"},{"do":"type","text":"Ada"}])").contains("there are 2 fields called"), qPrintable(error));
+        // A space at the front says that it is to be added, and here there is nothing yet.
+        QCOMPARE(steps(R"([{"do":"type","target":"To","text":" Ada"},{"do":"type","target":"Subject","text":" Lunch"},{"do":"type","target":"Subject","text":" at one"}])"), QString("click 11, type Ada, click 12, type Lunch, type  at one"));
         QCOMPARE(steps(R"([{"do":"click","element":11},{"do":"type","target":"To","text":"Ada"},{"do":"key","keys":"Tab"},{"do":"type","target":"Subject","text":"Lunch"}])"),
                  QString("click 11, type Ada, else, click 12, type Lunch"));
         // A switch on the same page changes nothing else there.
@@ -2304,6 +2315,11 @@ private slots:
         QCOMPARE(steps(R"([{"do":"type","target":"Text size","text":"14"},{"do":"type","target":"Note","text":"Larger"}])"), QString("click 11, key ctrl+a, type 14, click 12, type Larger"));
         // It clicked there itself first. Where it had the keyboard already they may be writing themselves.
         QCOMPARE(steps(R"([{"do":"click","element":11},{"do":"type","element":11,"text":"14"}])"), QString("click 11, key ctrl+a, type 14"));
+        QCOMPARE(steps(R"([{"do":"click","element":11},{"do":"type","text":"14"}])"), QString("click 11, key ctrl+a, type 14"));
+        QCOMPARE(steps(R"([{"do":"focus","target":"Text size"},{"do":"type","text":"14"}])"), QString("click 11, key ctrl+a, type 14"));
+        QCOMPARE(steps(R"([{"do":"click","element":12},{"do":"type","text":"And this"}])"), QString("click 12, type And this"));
+        // It went on from there itself, and knows where it is.
+        QCOMPARE(steps(R"([{"do":"click","element":11},{"do":"key","keys":"End"},{"do":"type","text":"0"}])"), QString("click 11, key End, type 0"));
         seen.elements[0].focused = true;
         QCOMPARE(steps(R"([{"do":"type","element":11,"text":"14"}])"), QString("type 14"));
         seen.elements[0].focused = false;
@@ -2322,6 +2338,7 @@ private slots:
         QCOMPARE(steps(R"([{"do":"type","target":"Note","text":"And this"}])"), QString("click 12, type And this"));
     }
 
+    // "Type this in B1" goes there, and not on where the last text ended.
     void aTextGoesToTheCellThatIsNamed() {
         FakeHyprland desktop;
         Observation seen = twoWindows(desktop);

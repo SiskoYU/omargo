@@ -559,9 +559,6 @@ QJsonArray Tools::definitions(Units units, bool roomy) {
              {"label", text("A few words next to it, in the user's language")}},
             {"shape"});
         QJsonObject list{{"type", "array"}, {"items", step}, {"minItems", 1}, {"maxItems", mostSteps}};
-        // Without an example a small model writes the first one in a form of its own, and has to do it again.
-        if (!roomy)
-            list["description"] = R"(Such as [{"do":"click","element":7},{"do":"type","target":"Subject","text":"Lunch on Friday"}])";
         QJsonObject acting{{"steps", list},
                            {"note", text(roomy ? "What these steps do, for the user: at most 8 words, in their language. In terms of what they want, not of buttons and keys"
                                                : "What you are doing, for the user: at most 8 words, in their language")}};
@@ -729,6 +726,10 @@ static QList<const Element *> fieldsCalled(const QString &target, const Observat
     return found;
 }
 
+static QString severalCalled(const QList<const Element *> &fields, const QString &target) {
+    return QStringLiteral("there are %1 fields called %2. Say with `element` which one: number %3 is the first.").arg(fields.size()).arg(Tools::quoted(target, 60)).arg(fields.first()->id);
+}
+
 // A target that says no more than a cell, or a range of them: "B3", "cell B3" or "B3:B13".
 static QString cellsIn(const QString &target, bool onlyTheFirst) {
     static const QRegularExpression cells("^\\s*(?:cells?|cel|cellen|zelle|cellule|celda)?\\s*\\$?([A-Z]{1,3})\\$?([1-9]\\d{0,6})(?:\\s*:\\s*\\$?([A-Z]{1,3})\\$?([1-9]\\d{0,6}))?\\s*$", QRegularExpression::UseUnicodePropertiesOption);
@@ -833,6 +834,11 @@ QString Tools::describe(const Observation &seen, const QStringList &privateApps,
                                                         "A click with a cell or range in `target`, such as B3:B13, and no place selects that. Say the cell in `target` as well when you click with a place or drag in the sheet.")
                                        : QStringLiteral("A cell or range typed in the small field that shows the selected cell, such as B3:B13 and a new line, selects it without the mouse. "
                                                         "Say the cell in `target` when you click or drag in the sheet."));
+        // A small model that has no example writes its first steps in a form of its own, one at a time
+        // or all in the same field. It goes with the screen and not with the tools, for in a sheet
+        // it kept to this one and went from cell to cell.
+        else if (!roomy)
+            lines << R"(Put all steps for this in one call, such as "steps": [{"do":"click","element":7},{"do":"type","target":"Subject","text":"Lunch on Friday"}].)";
         if (!seen.complete)
             lines << QStringLiteral("This list isn't complete%1. What is missing shows only in the picture.")
                          .arg(seen.tooSlow ? ": the app was too slow to tell all of it" : seen.tooMany ? ": the window has more in it than fits here" : "");
@@ -934,6 +940,14 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
         action.element = elementIn(from);
         if (action.element < 0)
             return wrong("element has to be a whole number from the newest list.");
+        // Its number the way the list has it, in the place of its name: "[3]".
+        static const QRegularExpression numbered("^\\s*\\[(\\d{1,6})\\]");
+        if (const auto number = numbered.match(action.target); action.element == 0 && number.hasMatch() && !from.contains("x") && !from.contains("y")
+                                                               && std::none_of(seen.elements.begin(), seen.elements.end(), [&action](const Element &one) { return one.name.trimmed() == action.target.trimmed(); })) {
+            action.element = number.captured(1).toInt();
+            if (const Element *one = seen.known(action.element); one && !one->name.isEmpty())
+                action.target = shortened(one->name, 120);
+        }
         if (action.element > 0 && !seen.known(action.element))
             return wrong(seen.elements.isEmpty() ? QStringLiteral("there is no control %1. This window gives no list of controls: use x and y, from the picture.").arg(action.element)
                                                  : QStringLiteral("there is no control %1 in the newest list.").arg(action.element));
@@ -954,6 +968,15 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
             const QString window = from.value("window").toString().simplified().toLower();
             const auto isFront = [&](const Window &one) { return windowNumber(&one - seen.windows.constData()) == window && one.isSame(seen.window); };
             const bool here = std::any_of(seen.windows.cbegin(), seen.windows.cend(), isFront);
+            // A field by its name, with no window said: that is the one in front.
+            if ((window.isEmpty() || here) && action.element == 0 && !action.hasPosition && !action.target.isEmpty()
+                && std::all_of(found.cbegin(), found.cend(), [&seen](const Action &one) { return staysHere(one, seen); })) {
+                const QList<const Element *> fields = fieldsCalled(action.target, seen);
+                if (fields.size() > 1)
+                    return wrong(severalCalled(fields, action.target));
+                if (!fields.isEmpty())
+                    action.element = fields.first()->id;
+            }
             if (window.isEmpty() ? action.element > 0 || action.hasPosition : here && action.element > 0) {
                 action.type = Action::Click;
             } else {
@@ -1067,6 +1090,12 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
             // something else of it than it looks like.
             if (std::any_of(words.begin(), words.end(), [](QChar c) { return c.category() == QChar::Other_Control && c != '\n' && c != '\r' && c != '\t'; }))
                 return wrong("that has control characters in it. Use a key step for BackSpace and the like.");
+            // Right after a click on a field with something in it, and without a word on where: into
+            // that field, and not into the middle of what is there.
+            if (!placed && action.target.isEmpty() && !from.contains("x") && !from.contains("y") && !found.isEmpty() && found.last().type == Action::Click) {
+                if (const Element *on = seen.known(found.last().element); on && isOneLine(*on) && !on->contents().isEmpty() && !on->focused)
+                    action.element = on->id;
+            }
             // It says in which field. The text would go where the keyboard is, whatever it says. Not
             // after what can bring another page, for there the keyboard may be in the right one.
             if (!placed && !from.contains("x") && !from.contains("y") && !action.target.isEmpty()
@@ -1083,7 +1112,7 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
                 else if (fields.isEmpty() && other && isOneLine(*other) && before.target != action.target)
                     return wrong(QStringLiteral("no field here is called %1, and the text would end up behind the one before. Say with `element` or x and y which field it is.").arg(quoted(action.target, 60)));
                 else if (fields.size() > 1 && !here)
-                    return wrong(QStringLiteral("there are %1 fields called %2. Say with `element` which one: number %3 is the first.").arg(fields.size()).arg(quoted(action.target, 60)).arg(fields.first()->id));
+                    return wrong(severalCalled(fields, action.target));
             }
             // In a sheet a tab goes to the next cell, and it may be a whole table.
             sheet = words.contains('\t') && std::any_of(seen.elements.begin(), seen.elements.end(), [](const Element &one) { return one.isSheet(); });
@@ -1131,6 +1160,9 @@ QList<Action> Tools::actions(const QJsonObject &arguments, const Observation &se
                         key.field = click.element;
                         found << key;
                     }
+                    // The space says that it is to be added, and there is nothing to add it to.
+                    if (first && into && into->editable && !into->password && into->contents().isEmpty() && words.size() > 1 && words[0] == ' ' && !words[1].isSpace())
+                        words.remove(0, 1);
                 }
                 action.hasPosition = false;
             }
