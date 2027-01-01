@@ -115,6 +115,7 @@ struct Node {
     QString value;
     QStringList choices;
     bool password = false;
+    bool ofMoreLines = false;
     bool dropped = false;
     // Of a list: it has rows below the part that shows. Of a row: it is the last one that does.
     bool goesOn = false, last = false;
@@ -1353,7 +1354,10 @@ void Accessibility::Private::describe(const QList<Node *> &nodes) {
         const QDBusMessage reply = answer(question.text.front());
         if (!holds(reply, "s"))
             continue;
-        const QString value = clean(reply.arguments().constFirst().toString(), most());
+        const QString whole = reply.arguments().constFirst().toString(), value = clean(whole, most());
+        static const QRegularExpression lineEnd(QStringLiteral("[\\n\\r\\x{2028}\\x{2029}]"));
+        if (whole.trimmed().contains(lineEnd))
+            question.node->ofMoreLines = true;
         if (isMasked(value))
             question.node->password = true;
         else
@@ -1389,6 +1393,7 @@ Element Accessibility::Private::elementOf(const Node &node, const Placement &pla
     element.editable = (node.states & Editable) || kind.name == "spreadsheet" || (isTextField(node) && !(node.states & ReadOnly));
     element.namedByValue = !node.password && !node.value.isEmpty() && node.value == node.name && (element.editable || node.role == ComboBox);
     element.lastOnShow = node.last;
+    element.ofMoreLines = !node.password && (node.ofMoreLines || (node.states & MultiLine));
     // The tab or row that is picked is as good as ticked.
     element.checked = node.states & (Checked | Pressed)
         || ((kind.type == Kind::Row || node.role == PageTab) && (node.states & Selected));

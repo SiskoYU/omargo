@@ -592,6 +592,8 @@ void AccessibilityTests::readsWhatIsOnShow() {
     QCOMPARE(search.role, QString("text field"));
     QCOMPARE(result.elements[8].role, QString("text area"));
     QCOMPARE(search.value, QString("tulip bulbs"));
+    // That doesn't show in the value any more, and the app didn't say so itself.
+    QVERIFY(search.ofMoreLines && result.elements[8].ofMoreLines);
     QCOMPARE(search.box, QRect(110, 60, 300, 30));
     QVERIFY(search.editable && search.focused && search.enabled && !search.password);
     QCOMPARE(search.bus, m_app->unique);

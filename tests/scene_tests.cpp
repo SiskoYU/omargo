@@ -292,6 +292,11 @@ private slots:
             painter.end();
             return picture.pixelColor(100, 60);
         };
+        // The others go on turning, and a slow PC would have one of theirs ready after this one's.
+        QTRY_VERIFY(shows(fresh));
+        for (Shown *one : {&stood, &sets, &fresh})
+            one->setVisible(false);
+        QTest::qWait(300);
         Shown comes;
         comes.setVisible(false);
         comes.setProperty("bare", true);

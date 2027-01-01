@@ -557,6 +557,14 @@ QStringList Apps::ownFolders() {
     return folders;
 }
 
+QStringList Apps::calledOtherwise() {
+    QStringList names;
+    for (const char *name : {"Excel", "Word", "PowerPoint"})
+        if (find(name).isValid())
+            names << name;
+    return names;
+}
+
 QStringList Apps::called(const QString &name, const QStringList &folders) {
     // "Boodschappen lijst", "boodschappen-lijst" and "Boodschappenlijst.txt" are one name.
     const auto words = [](const QString &text) {

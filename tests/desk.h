@@ -396,7 +396,8 @@ template <typename TheProviders> struct DeskWith {
         QFile file(directory.path() + "/said");
         if (file.open(QIODevice::WriteOnly))
             file.write("{\"ok\":true,\"text\":\"" + text + "\"}\n");
-        program(directory, "transcribe", "case \"$*\" in *whisper.language) echo en,nl ;; *engine) echo whisper ;; *transcribe-worker*) echo READY; touch ready\n"
+        Voice::cards = {directory.path() + "/card"};
+        program(directory, "transcribe", "case \"$*\" in *whisper.language) echo en,nl ;; *engine) echo whisper ;; *transcribe-worker*) exec 7>card; echo READY; touch ready\n"
                                          "head -c 4 > count.$$; [ -s count.$$ ] || exit; head -c $((4 * $(od -An -tu4 count.$$))) > /dev/null; cat said; touch answered ;;\n"
                                          "*) sed 's/.*\"text\":\"//; s/\"}$//' said ;; esac\n");
     }

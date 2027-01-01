@@ -731,6 +731,8 @@ struct Assistant::Private : QObject {
             engine = nullptr;
             connected = false;
             tellNoMore();
+            // The model of the one before may have left the graphics card.
+            this->parts.voice->tryCardAgain();
         });
         // What the user keeps out of sight from now on isn't sent along once more
         // with what was said before.
@@ -1460,7 +1462,7 @@ struct Assistant::Private : QObject {
     }
     static QString stillTalking() {
         return QStringLiteral("(They are still talking. This is what they have said to its end so far, and you get the rest as they say it. Do now what is plain already, and do it completely, such "
-                              "as filling in the first column while they go on about the second. Leave only what the words to come can still change, such as a message or a sentence that may go on, "
+                              "as filling in the first field, paragraph or column while they go on about the next. Leave only what the words to come can still change, such as a message or a sentence that may go on, "
                               "or a name or a number that isn't all there. Sending, deleting, paying and closing wait until they are done. Ask nothing, and don't say yet that it is done. When "
                               "there is nothing more to do before they go on, end with just “…”.)");
     }
@@ -1770,8 +1772,11 @@ struct Assistant::Private : QObject {
                                    .arg(Voice::now() - what.ended));
         if (!held)
             noteSilences(what);
+        if (const QString way = parts.voice->way(); way != std::exchange(wayBefore, way))
+            jot(DebugLog::Omargo, QStringLiteral("speech is written down ") + (way.isEmpty() ? QStringLiteral("the usual way again") : way));
         noteWrong(what.text);
     }
+    QString wayBefore;
     // How often they go on after a silence in which the AI could have begun already. Only
     // figures, for it isn't known here who it was for.
     void noteSilences(const Voice::Said &what) {
@@ -2853,8 +2858,7 @@ struct Assistant::Private : QObject {
                 names << name;
         }
         const QStringList kinds = OwnSettings::kindsOf(parts.providers->current().value("models").toList());
-        // "Open Excel" came out as "OpenXcel" and "Open Xcelter", whatever they have for it.
-        return names << (kinds.size() > mostModels ? QStringList() : kinds) << "Excel" << "Omarchy" << "Omargo";
+        return names << (kinds.size() > mostModels ? QStringList() : kinds) << parts.apps->calledOtherwise() << "Omarchy" << "Omargo";
     }
 
     // What there is to do for it without the AI.
@@ -2985,6 +2989,10 @@ struct Assistant::Private : QObject {
             for (const Deed &deed : std::exchange(ownDeeds, {}))
                 if (deed.counts())
                     message.text += '\n' + QStringLiteral("(The user had Omargo do this without you, %1: %2.)").arg(deed.ago(), deed.inWords());
+            // A small one takes the question for a reason to do the next thing, such as saving it.
+            if (!isRoomy() && said.size() == 1 && Instant::asksWhetherRight(theirs(said)))
+                message.text += '\n' + QStringLiteral("(They only want to know whether it is right. Compare what they asked before with the picture, and answer. Put right what is wrong, and do nothing else: "
+                                                      "save, send and close nothing.)");
             message.text += "\n\n" + words();
             message.pictures = {picture()};
             jot(DebugLog::Omargo, QStringLiteral("asks the AI (%1 letters, a picture%2)").arg(message.text.size()).arg(message.sounds.isEmpty() ? "" : ", and the sound of what was said"));
@@ -3967,7 +3975,7 @@ struct Assistant::Private : QObject {
     QString howItLands() const {
         const bool sheet = std::any_of(seen.elements.begin(), seen.elements.end(), [](const Element &one) { return one.isSheet(); });
         return sheet ? QStringLiteral("In a sheet a new line goes one row down and a tab goes one column to the right, so a table with two columns is typed as \"Name\\tAge\\nAda\\t36\\n\".")
-                     : QStringLiteral("What you type goes on where the last text ended, unless you click somewhere else first.");
+                     : QStringLiteral("What you type goes on where the last text ended. For another field say its name in `target`, or click there first.");
     }
     // Once the picture is there, and before an AI on this PC gets it. Answers right away when
     // there is nothing to ask the small one, and without it when that takes too long: a slow
@@ -5645,7 +5653,8 @@ struct Assistant::Private : QObject {
         }
         // Any other text for a field as well, only that an app which doesn't tell
         // is taken at its word: something may have come up at the click.
-        if (const Element *field = action.type == Action::Type_ && !action.filling && !call.compact && overlay.isEmpty() ? seen.known(action.field) : nullptr;
+        // Ctrl+A would select all of something else.
+        if (const Element *field = (action.type == Action::Type_ || action.type == Action::Key) && !action.filling && !call.compact && overlay.isEmpty() ? seen.known(action.field) : nullptr;
             field && field->editable && !std::exchange(call.checked, false)) {
             --q->m_stepCount;
             makeSure(front, action.field, 3, true);

@@ -250,6 +250,13 @@ private slots:
         QCOMPARE(apps.find(said).id, id);
     }
 
+    // For the speech model: only what means something on this PC.
+    void knowsWhatTheyAreCalledOtherwise() {
+        QCOMPARE(Apps({m_mine, m_shared}).calledOtherwise(), QStringList());
+        fillDesktop();
+        QCOMPARE(Apps({m_mine, m_shared}).calledOtherwise(), QStringList({"Excel", "Word"}));
+    }
+
     void givesNothingForATie() {
         put(m_shared + "/a.desktop", entry("Notes", {}, "a-notes"));
         put(m_shared + "/b.desktop", entry("Notes", {}, "b-notes"));

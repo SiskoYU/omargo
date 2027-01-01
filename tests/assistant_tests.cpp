@@ -10068,6 +10068,8 @@ private slots:
         QTRY_COMPARE(desk.ai.sent.size(), 2);
         QTest::qWait(100);
         QCOMPARE(pictures(desk), looks ? 2 : 1);
+        // And it doesn't take that for a reason to save it.
+        QCOMPARE(desk.ai.sent.last().contains("They only want to know whether it is right"), looks);
         if (looks)
             QVERIFY(desk.small.bodies.last()["input"][0]["text"].toString().contains("The user said: [\"put the days in the first field"));
         emit desk.ai.turnFinished(says);

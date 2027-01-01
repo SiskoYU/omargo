@@ -2209,6 +2209,119 @@ private slots:
     }
 
     // "Type this in B1" goes there, and not on where the last text ended.
+    // In any app: the AI says where its text goes, and the keyboard is somewhere else.
+    void aTextGoesToTheFieldThatIsNamed() {
+        FakeHyprland desktop;
+        Observation seen = twoWindows(desktop);
+        seen.elements.clear();
+        const auto add = [&](int id, const QString &name, const QString &role, bool editable = true) {
+            Element one;
+            one.id = id;
+            one.name = name;
+            one.role = role;
+            one.editable = editable;
+            one.box = QRect(50, 40 * (id - 10), 300, 30);
+            seen.elements << one;
+        };
+        add(11, "To:", "text field");
+        add(12, "Subject *", "text field");
+        add(13, "Message", "text area");
+        add(14, "Send", "button", false);
+        add(15, "Name", "text field");
+        add(16, "Name", "text field");
+        add(17, "Notes", "label", false);
+        seen.elements[2].focused = true;
+        QString error;
+        const auto steps = [&](const QByteArray &json) {
+            error.clear();
+            const QList<Action> found = Tools::actions(QJsonObject{{"steps", QJsonDocument::fromJson(json).array()}}, seen, &error);
+            QStringList all;
+            for (const Action &one : found)
+                all << (one.type == Action::Click ? "click " + QString::number(one.element) : one.type == Action::Type_ ? "type " + QString(one.text).replace('\n', '/') : QString("else"));
+            return error.isEmpty() ? all.join(", ") : error;
+        };
+        for (const QByteArray target : {"Subject", "subject", "the Subject field", "Subject:", "Subject field", "het subject veld", "“Subject”"})
+            QVERIFY2(steps("[{\"do\":\"type\",\"target\":\"" + target + "\",\"text\":\"Lunch\"}]") == "click 12, type Lunch", target);
+        // All of a form, each in its own place.
+        QCOMPARE(steps(R"([{"do":"type","target":"To","text":"Ada"},{"do":"type","target":"Subject","text":"Lunch"},{"do":"type","target":"Message","text":"At one?"}])"),
+                 QString("click 11, type Ada, click 12, type Lunch, click 13, type At one?"));
+        QCOMPARE(steps(R"([{"do":"click","element":11},{"do":"type","target":"To","text":"Ada"},{"do":"key","keys":"Tab"},{"do":"type","target":"Subject","text":"Lunch"}])"),
+                 QString("click 11, type Ada, else, click 12, type Lunch"));
+        // A switch on the same page changes nothing else there.
+        seen.elements[6].role = "switch";
+        QCOMPARE(steps(R"([{"do":"click","element":17},{"do":"type","target":"Subject","text":"Lunch"}])"), QString("click 17, click 12, type Lunch"));
+        seen.elements[6].role = "label";
+        // It has the keyboard: a click would undo what is selected there.
+        QCOMPARE(steps(R"([{"do":"type","target":"Message","text":"At one?"}])"), QString("type At one?"));
+        // Another page may come up by then, where the keyboard is in the right one.
+        QCOMPARE(steps(R"([{"do":"click","element":14},{"do":"type","target":"Subject","text":"Lunch"}])"), QString("click 14, type Lunch"));
+        QCOMPARE(steps(R"([{"do":"type","target":"To","text":"Ada\n"},{"do":"type","target":"Subject","text":"Lunch"}])"), QString("click 11, type Ada/, type Lunch"));
+        QCOMPARE(steps(R"([{"do":"key","keys":"Ctrl+N"},{"do":"type","target":"Subject","text":"Lunch"}])"), QString("else, type Lunch"));
+        // Which of the two can't be guessed.
+        QVERIFY2(steps(R"([{"do":"type","target":"Name","text":"Ada"}])").contains("there are 2 fields called"), qPrintable(error));
+        QVERIFY2(steps(R"([{"do":"type","target":"Subject","text":"Lunch"},{"do":"type","target":"Name","text":"Ada"}])").contains("there are 2 fields called"), qPrintable(error));
+        QCOMPARE(steps(R"([{"do":"click","element":16},{"do":"type","target":"Name","text":"Ada"}])"), QString("click 16, type Ada"));
+        QCOMPARE(steps(R"([{"do":"type","target":"Subject","text":"Lunch"},{"do":"key","keys":"Tab"},{"do":"type","target":"Name","text":"Ada"}])"), QString("click 12, type Lunch, else, type Ada"));
+        // Nor is it put behind what was for another field.
+        QVERIFY2(steps(R"([{"do":"type","target":"Subject","text":"Lunch"},{"do":"type","target":"Body","text":"At one?"}])").contains("no field here is called"), qPrintable(error));
+        QCOMPARE(steps(R"([{"do":"type","target":"Subject","text":"Lunch\t"},{"do":"type","target":"Body","text":"At one?"}])"), QString("click 12, type Lunch, else, type At one?"));
+        seen.elements[5].focused = true;
+        seen.elements[2].focused = false;
+        QCOMPARE(steps(R"([{"do":"type","target":"Name","text":"Ada"}])"), QString("type Ada"));
+        // No field, or none by that name.
+        for (const QByteArray target : {"Notes", "Send", "the second line", "Subjects", "", "field"})
+            QCOMPARE(steps("[{\"do\":\"type\",\"target\":\"" + target + "\",\"text\":\"Lunch\"}]"), QString("type Lunch"));
+        QCOMPARE(steps(R"([{"do":"type","element":11,"target":"Subject","text":"Ada"}])"), QString("click 11, type Ada"));
+    }
+
+    // "Make the text size 14" where it is 12: a click lands in the middle of that.
+    void aTextTakesThePlaceOfWhatIsInTheField() {
+        FakeHyprland desktop;
+        Observation seen = twoWindows(desktop);
+        Element size, note;
+        size.id = 11;
+        size.name = "Text size";
+        size.role = note.role = "text field";
+        size.value = "12";
+        size.box = QRect(50, 40, 300, 30);
+        note.id = 12;
+        note.name = "Note";
+        note.value = "All that there is to say about this";
+        note.box = QRect(50, 100, 300, 200);
+        size.editable = note.editable = true;
+        seen.elements = {size, note};
+        const auto steps = [&](const QByteArray &json) {
+            QString error;
+            const QList<Action> found = Tools::actions(QJsonObject{{"steps", QJsonDocument::fromJson(json).array()}}, seen, &error);
+            QStringList all;
+            for (const Action &one : found)
+                all << (one.type == Action::Click ? "click " + QString::number(one.element) : one.type == Action::Type_ ? "type " + one.text : one.type == Action::Key ? "key " + one.keys.join('+') : QString("else"));
+            return error.isEmpty() ? all.join(", ") : error;
+        };
+        QCOMPARE(steps(R"([{"do":"type","target":"Text size","text":"14"}])"), QString("click 11, key ctrl+a, type 14"));
+        QCOMPARE(steps(R"([{"do":"type","element":11,"text":"14"}])"), QString("click 11, key ctrl+a, type 14"));
+        // And the next one goes to its own field again.
+        QCOMPARE(steps(R"([{"do":"type","target":"Text size","text":"14"},{"do":"type","target":"Note","text":"Larger"}])"), QString("click 11, key ctrl+a, type 14, click 12, type Larger"));
+        // It clicked there itself first. Where it had the keyboard already they may be writing themselves.
+        QCOMPARE(steps(R"([{"do":"click","element":11},{"do":"type","element":11,"text":"14"}])"), QString("click 11, key ctrl+a, type 14"));
+        seen.elements[0].focused = true;
+        QCOMPARE(steps(R"([{"do":"type","element":11,"text":"14"}])"), QString("type 14"));
+        seen.elements[0].focused = false;
+        // Something more, and something of its own before it.
+        QCOMPARE(steps(R"([{"do":"type","target":"Text size","text":" pt"}])"), QString("click 11, key End, type  pt"));
+        QCOMPARE(steps(R"([{"do":"type","target":"Text size","text":"1"},{"do":"type","target":"Text size","text":"4"}])"), QString("click 11, key ctrl+a, type 1, type 4"));
+        QCOMPARE(steps(R"([{"do":"click","element":11},{"do":"key","keys":"Ctrl+A"},{"do":"type","target":"Text size","text":"14"}])"), QString("click 11, key ctrl+a, type 14"));
+        // A text of more lines is never taken away, also when it doesn't say that it is one.
+        QCOMPARE(steps(R"([{"do":"type","target":"Note","text":"And this"}])"), QString("click 12, type And this"));
+        seen.elements[1].box.setHeight(30);
+        seen.elements[1].value = "One Two";
+        seen.elements[1].ofMoreLines = true;
+        QCOMPARE(steps(R"([{"do":"type","target":"Note","text":"And this"}])"), QString("click 12, type And this"));
+        seen.elements[1].role = "text area";
+        seen.elements[1].ofMoreLines = false;
+        QCOMPARE(steps(R"([{"do":"type","target":"Note","text":"And this"}])"), QString("click 12, type And this"));
+    }
+
     void aTextGoesToTheCellThatIsNamed() {
         FakeHyprland desktop;
         Observation seen = twoWindows(desktop);
@@ -2256,22 +2369,11 @@ private slots:
         QCOMPARE(steps(R"([{"do":"focus","window":"w1"},{"do":"type","target":"B1","text":"7"}])"), QString("else, click 22, type B1/, type 7"));
         // A range is selected as a whole.
         QCOMPARE(steps(R"([{"do":"click","target":"B3:B13"}])"), QString("click 22, type B3:B13/"));
-        // As many things as the range has cells go one in each.
-        QCOMPARE(steps(R"([{"do":"type","target":"B1:B3","text":"pear, plum; fig"}])"), QString("click 22, type B1/, type pear/plum/fig/"));
-        QCOMPARE(steps(R"([{"do":"type","target":"Y9:AA9","text":"pear, plum, fig"}])"), QString("click 22, type Y9/, type pear\tplum\tfig/"));
-        for (const QByteArray target : {"B1", "B1:B4", "B1:C3", "B3:B1"})
-            QVERIFY2(steps("[{\"do\":\"type\",\"target\":\"" + target + "\",\"text\":\"pear, plum, fig\"}]").endsWith("/, type pear, plum, fig"), target);
-        // And these are one thing each, or are over the cells already.
-        QCOMPARE(steps(R"([{"do":"type","target":"B1:B2","text":"1,5"}])"), QString("click 22, type B1/, type 1,5"));
-        QCOMPARE(steps(R"([{"do":"type","target":"B1:B2","text":"pear, ripe\nplum"}])"), QString("click 22, type B1/, type pear, ripe/plum"));
-        // Commas in a formula are no list, and formulas behind commas are one.
-        QCOMPARE(steps(R"json([{"do":"type","target":"B1:B3","text":"=IF(A2>B2, A2, B2)"}])json"), QString("click 22, type B1/, type =IF(A2>B2, A2, B2)"));
-        QCOMPARE(steps(R"([{"do":"type","target":"B1:B2","text":"=A1*2, =A2*2"}])"), QString("click 22, type B1/, type =A1*2/=A2*2/"));
         // These name no cell.
         for (const QByteArray target : {"", "the second column", "Total B1 of the year", "b1", "B", "Q3 results"})
             QCOMPARE(steps("[{\"do\":\"type\",\"target\":\"" + target + "\",\"text\":\"7\"}]"), QString("type 7"));
         // And this is a place of its own.
-        QCOMPARE(steps(R"([{"do":"type","element":21,"target":"B1","text":"Serif"}])"), QString("click 21, type Serif"));
+        QCOMPARE(steps(R"([{"do":"type","element":21,"target":"B1","text":"Serif"}])"), QString("click 21, else, type Serif"));
         QVERIFY(Tools::describe(seen, {}).contains("with the cell where it begins in `target`, such as B3: it goes there first"));
         // The tab of a sheet with that name is what they mean then.
         Element tab = font;

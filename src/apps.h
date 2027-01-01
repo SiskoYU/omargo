@@ -31,6 +31,9 @@ public:
     // The app a person means by this name ("chrome", "de rekenmachine",
     // "visual studio code"), or an invalid one when that isn't clear.
     App find(const QString &name);
+    // What people call an app that is here while it has another name itself: "Excel" for any
+    // spreadsheet, "Word" for any word processor. A speech model makes "OpenXcel" of that.
+    QStringList calledOtherwise();
 
     // Starts an app the way Omarchy's launcher does.
     virtual bool launch(const App &app, QString *error = nullptr);

@@ -89,6 +89,7 @@ struct Element {
     bool namedByValue = false; // It is called what is in it, as a dropdown of Qt is.
     QStringList choices; // What a dropdown has to pick from, when it says so.
     bool lastOnShow = false; // Of a list that has more rows below this one.
+    bool ofMoreLines = false; // What is in it, also when the app doesn't say that it has room for them. The value has them as one.
     // Where to ask about it again.
     QString bus;
     QString path;
