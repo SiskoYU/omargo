@@ -1,6 +1,7 @@
 #include "eyes.h"
 
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QImageWriter>
@@ -16,6 +17,7 @@
 #include "capture.h"
 #include "gate.h"
 #include "hyprland.h"
+#include "stillness.h"
 
 namespace {
 
@@ -56,10 +58,14 @@ struct Squares {
 };
 
 // How many squares of the screen look different, leaving out the ones in ignore
-// and, when within is given, all outside it.
-int changedTiles(const Squares &one, const Squares &other, const QList<QRect> &ignore, const QRect &within = {}) {
-    if (one.size != other.size || one.format != other.format || one.sums.isEmpty())
-        return one.size.width() * one.size.height() / (tile * tile) + 1;
+// and, when within is given, all outside it. Which ones they are goes into which.
+int changedTiles(const Squares &one, const Squares &other, const QList<QRect> &ignore, const QRect &within = {}, QList<int> *which = nullptr) {
+    if (one.size != other.size || one.format != other.format || one.sums.isEmpty()) {
+        const int all = one.size.width() * one.size.height() / (tile * tile) + 1;
+        for (int i = 0; which && i < all; ++i)
+            which->append(i);
+        return all;
+    }
     int changed = 0;
     qsizetype next = 0;
     for (int top = 0; top < one.size.height(); top += tile) {
@@ -69,11 +75,31 @@ int changedTiles(const Squares &one, const Squares &other, const QList<QRect> &i
             const QRect square = QRect(left, top, tile, tile) & QRect({}, one.size);
             if (!within.isEmpty() && !within.intersects(square))
                 continue;
-            if (std::none_of(ignore.cbegin(), ignore.cend(), [&square](const QRect &box) { return box.intersects(square); }))
-                ++changed;
+            if (std::any_of(ignore.cbegin(), ignore.cend(), [&square](const QRect &box) { return box.intersects(square); }))
+                continue;
+            ++changed;
+            if (which)
+                which->append(int(next));
         }
     }
     return changed;
+}
+
+// What is in ignore counts as if it weren't there.
+QByteArray printOf(const Squares &squares, const QList<QRect> &ignore, const QRect &within) {
+    if (squares.sums.isEmpty())
+        return {};
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    qsizetype next = 0;
+    for (int top = 0; top < squares.size.height(); top += tile)
+        for (int left = 0; left < squares.size.width(); left += tile, ++next) {
+            const QRect square = QRect(left, top, tile, tile) & QRect({}, squares.size);
+            const bool counts = (within.isEmpty() || within.intersects(square))
+                && std::none_of(ignore.cbegin(), ignore.cend(), [&square](const QRect &box) { return box.intersects(square); });
+            const quint64 sum = counts ? squares.sums[next] : 0;
+            hash.addData(QByteArrayView(reinterpret_cast<const char *>(&sum), sizeof sum));
+        }
+    return hash.result();
 }
 
 QRect pixels(const QRect &box, const QRect &region, const QSize &picture) {
@@ -197,6 +223,8 @@ struct Eyes::Camera : QObject {
     Capture capture;
     // Of the last picture of each monitor and window, as it came.
     QHash<QString, Squares> before;
+    // What moves by itself on each monitor.
+    QHash<QString, Stillness::Restless> restless;
     // And where Omargo's own pointer was in it.
     QHash<QString, QRect> ownBefore;
     // What may be seen, as the last request had it: whose windows nobody may, and
@@ -211,6 +239,7 @@ struct Eyes::Camera : QObject {
         QImage full, image;
         QByteArray encoded;
         bool changed = true;
+        QByteArray print;
         QString error;
     };
 
@@ -221,16 +250,14 @@ struct Eyes::Camera : QObject {
         QElapsedTimer clock;
         clock.start();
         Squares last(capture.monitor(monitor.name));
-        bool moved = request.moved || changedTiles(last, before.value(monitor.name), ignore) > 0;
+        Stillness stillness(&restless[monitor.name], request.moved || changedTiles(last, before.value(monitor.name), ignore) > 0);
         while (!last.sums.isEmpty() && !hurry()) {
             QThread::msleep(40);
             const Squares next(capture.monitor(monitor.name));
-            // A blinking caret or a clock is no reason to wait.
-            const int changed = changedTiles(next, last, ignore);
+            QList<int> changed;
+            changedTiles(next, last, ignore, {}, &changed);
             last = next;
-            moved = moved || changed > 0;
-            // Nor is something that keeps moving, such as a video.
-            if ((changed <= 3 && (moved || clock.elapsed() > 350)) || clock.elapsed() > 1300)
+            if (stillness.isStill(changed, int(clock.elapsed())))
                 return;
         }
     }
@@ -304,6 +331,8 @@ struct Eyes::Camera : QObject {
         const QRect within = only || !request.within.intersects(monitor.geometry) ? QRect() : pixels(request.within, monitor.geometry, shot.full.size());
         const Squares squares(shot.full);
         shot.changed = changedTiles(squares, before.value(only ? window.stableId : monitor.name), only ? QList<QRect>() : inPicture(notNews(request, monitor), monitor), within) > 0;
+        if (window.isValid())
+            shot.print = printOf(squares, only ? QList<QRect>() : inPicture(notNews(request, monitor), monitor), only ? QRect() : pixels(window.geometry & monitor.geometry, monitor.geometry, shot.full.size()));
         before.insert(only ? window.stableId : monitor.name, squares);
         if (!only)
             ownBefore.insert(monitor.name, request.own);
@@ -536,6 +565,7 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
             seen->encoded = shot.encoded;
             seen->mimeType = request.lossless ? "image/png" : "image/jpeg";
             seen->changed = shot.changed;
+            seen->print = shot.print;
             halves->error = shot.error;
             finish();
         });

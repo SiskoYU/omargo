@@ -4,6 +4,7 @@
 #include <QJsonValue>
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QTimer>
 #include <QUrl>
 
@@ -126,7 +127,12 @@ protected:
     const QJsonArray &tools() const { return m_tools; }
     bool knowsTool(const QString &name) const;
     // Posts something nobody waits for, to have the server get ready.
-    void postQuietly(const QUrl &url, const QJsonObject &body, const QString &secret);
+    QNetworkReply *postQuietly(const QUrl &url, const QJsonObject &body, const QString &secret);
+    // What every conversation begins with, as a request of its own, for a server that remembers
+    // what it has read and hasn't had this yet. Empty where that is no use.
+    virtual QJsonObject opening() const { return {}; }
+    // Has it read that while nobody waits for it.
+    void readAhead();
 
     // For read() and closed(). Any of these can end in the app's own code,
     // which may interrupt or start over, so they come last.
@@ -226,4 +232,12 @@ private:
     // The next step of the turn: at once, or after a wait before trying again.
     QTimer m_next;
     QElapsedTimer m_warm, m_said;
+
+    // Once nothing has been asked for a moment.
+    void readAheadSoon();
+    void stopReadingAhead();
+    QTimer m_idle;
+    QPointer<QNetworkReply> m_ahead;
+    // What it has read that way, to the end, since it was last made ready.
+    QJsonObject m_read;
 };

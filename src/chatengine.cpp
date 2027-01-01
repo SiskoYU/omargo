@@ -2,6 +2,7 @@
 
 #include <QJsonDocument>
 #include <QLocale>
+#include <QNetworkReply>
 #include <QPointer>
 #include <QRegularExpression>
 
@@ -145,9 +146,19 @@ void ChatEngine::heat() {
     if (!isHere())
         return HttpEngine::heat();
     if (m_native) {
-        postQuietly(endpoint(), native({}), m_options.key);
+        // First only the model, for a request that comes now would break off the rest.
+        const QNetworkReply *reply = postQuietly(endpoint(), native({}), m_options.key);
+        connect(reply, &QNetworkReply::finished, this, [this, reply] {
+            if (reply->error() == QNetworkReply::NoError)
+                readAhead();
+        });
         return;
     }
+    // Halfway a conversation this would take the place of that in a server that remembers only
+    // what came last, and then all of it has to be read again.
+    constexpr qint64 stays = 30 * 60 * 1000;
+    if (idle() >= 0 && idle() < stays)
+        return HttpEngine::heat();
     // One word of an answer loads the model, and has it read the instructions
     // and tools, which it then remembers for the real request.
     QJsonArray messages;
@@ -158,6 +169,20 @@ void ChatEngine::heat() {
     if (!tools().isEmpty())
         body["tools"] = toolList();
     postQuietly(endpoint(), body, m_options.key);
+}
+
+// Ollama also keeps the place where the user's part begins, as long as little comes after it.
+QJsonObject ChatEngine::opening() const {
+    if (!m_native || !isHere() || instructions().isEmpty())
+        return {};
+    QJsonObject body = native({QJsonObject{{"role", "system"}, {"content", instructions()}}, QJsonObject{{"role", "user"}, {"content", "Hi"}}});
+    QJsonObject options = body["options"].toObject();
+    options["num_predict"] = 1;
+    body["options"] = options;
+    body["stream"] = false;
+    if (!tools().isEmpty())
+        body["tools"] = toolList();
+    return body;
 }
 
 QJsonArray ChatEngine::toolList() const {
@@ -175,6 +200,13 @@ QJsonObject ChatEngine::body() const {
     // Every Gemini model takes this one, and without it some think for half a minute.
     if (m_options.provider == "gemini")
         body["reasoning_effort"] = "low";
+    if (m_options.provider == "openrouter") {
+        if (about().thinks)
+            body["reasoning"] = QJsonObject{{"effort", "low"}};
+        // The others remember what they have read by themselves.
+        if (m_options.model.startsWith("anthropic/"))
+            body["cache_control"] = QJsonObject{{"type", "ephemeral"}};
+    }
     return body;
 }
 

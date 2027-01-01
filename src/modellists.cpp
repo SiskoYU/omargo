@@ -134,6 +134,7 @@ QList<AiModel> ModelLists::openAiCompatible(const QJsonObject &answer) {
         const bool said = architecture.contains("input_modalities") || abilities.contains("vision");
         models << AiModel{id, nameOr(model, "name", id),
                           said ? QString() : tr("Test it to find out whether it can see pictures"), 0, false, {}, {}};
+        models.last().thinks = has(model.value("supported_parameters"), "reasoning");
     }
     return models;
 }

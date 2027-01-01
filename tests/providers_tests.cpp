@@ -778,6 +778,14 @@ private slots:
         QVERIFY(providers.find("llamacpp").value("status").toString().contains("loading"));
     }
 
+    void openRouterSaysWhatThinks() {
+        const auto one = [](const QJsonArray &takes) {
+            return ModelLists::openAiCompatible({{"data", QJsonArray{QJsonObject{{"id", "some/model"}, {"supported_parameters", takes}}}}}).value(0).thinks;
+        };
+        QVERIFY(one({"tools", "reasoning"}));
+        QVERIFY(!one({"tools", "temperature"}));
+    }
+
     void lmStudioNewAndOld() {
         const QByteArray now = "{\"models\":[{\"type\":\"llm\",\"key\":\"a/eyes\",\"display_name\":\"Eyes\",\"size_bytes\":1,"
                                "\"loaded_instances\":[],\"capabilities\":{\"vision\":true,\"trained_for_tool_use\":true}},"

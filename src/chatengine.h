@@ -2,6 +2,7 @@
 
 #include "httpengine.h"
 #include "localprofile.h"
+#include "modellists.h"
 
 // The Chat Completions API, which nearly every local server and many hosted
 // ones speak: llama.cpp, LM Studio, OpenRouter, Mistral, Gemini. Ollama speaks
@@ -29,6 +30,8 @@ public:
         // The next larger context that the user could choose for a model that has this
         // much, or 0 when there is none or when that isn't up to the user.
         std::function<int(const QString &model, int context)> larger = {};
+        // What the server's own list says of a model by now.
+        std::function<AiModel(const QString &model)> about = {};
     };
     explicit ChatEngine(const Options &options, QObject *parent = nullptr);
 
@@ -57,8 +60,11 @@ protected:
     void read(const EventStream::Event &event) override;
     void closed() override;
     void heat() override;
+    QJsonObject opening() const override;
 
 private:
+    AiModel about() const { return m_options.about ? m_options.about(m_options.model) : AiModel(); }
+
     // A tool call as it comes in, whole or in pieces.
     struct Piece {
         int index = -1;

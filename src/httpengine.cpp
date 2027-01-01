@@ -57,6 +57,8 @@ HttpEngine::HttpEngine(const QUrl &address, QObject *parent) : Engine(parent), m
     });
     m_next.setSingleShot(true);
     connect(&m_next, &QTimer::timeout, this, &HttpEngine::proceed);
+    m_idle.setSingleShot(true);
+    connect(&m_idle, &QTimer::timeout, this, &HttpEngine::readAhead);
 }
 
 HttpEngine::~HttpEngine() {
@@ -99,6 +101,8 @@ void HttpEngine::warmUp() {
     if (m_busy || (m_warm.isValid() && m_warm.elapsed() < fresh))
         return;
     m_warm.start();
+    // By now it may have been put away, and all that it knew with it.
+    m_read = {};
     heat();
 }
 
@@ -114,7 +118,7 @@ void HttpEngine::heat() {
     m_network.connectToHostEncrypted(url.host(), url.port(443), tls);
 }
 
-void HttpEngine::postQuietly(const QUrl &url, const QJsonObject &body, const QString &secret) {
+QNetworkReply *HttpEngine::postQuietly(const QUrl &url, const QJsonObject &body, const QString &secret) {
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     request.setHeader(QNetworkRequest::UserAgentHeader, "Omargo");
@@ -126,10 +130,48 @@ void HttpEngine::postQuietly(const QUrl &url, const QJsonObject &body, const QSt
             m_warm.invalidate();
         reply->deleteLater();
     });
+    return reply;
+}
+
+// A model on a PC of the user's own reads for seconds what is the same for every task: the
+// instructions and the tools. A server that keeps what it has read does so once for as long as
+// the model is loaded, and asking it again then takes no time. So it does that while nobody waits.
+// A conversation that goes on is best left as it is: some servers remember only what came last.
+void HttpEngine::readAhead() {
+    m_idle.stop();
+    const QJsonObject all = m_history.isEmpty() ? opening() : QJsonObject();
+    if (m_busy || m_ahead || all.isEmpty() || all == m_read)
+        return;
+    // The name of a model can have come to stand for one that is somewhere else.
+    authorize([this, guard = QPointer<HttpEngine>(this), all](const QString &secret, const QString &problem) {
+        if (!guard || !problem.isEmpty() || m_busy || m_ahead || !m_history.isEmpty() || all != opening())
+            return;
+        QNetworkReply *reply = m_ahead = postQuietly(endpoint(), all, secret);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, all] {
+            if (m_ahead != reply)
+                return;
+            m_ahead = nullptr;
+            if (reply->error() == QNetworkReply::NoError)
+                m_read = all;
+        });
+    });
+}
+
+void HttpEngine::readAheadSoon() {
+    constexpr int quiet = 1000;
+    m_idle.start(quiet);
+}
+
+// What it has read by then it keeps, and the request begins with the same, so nothing is lost.
+void HttpEngine::stopReadingAhead() {
+    m_idle.stop();
+    if (QNetworkReply *reply = std::exchange(m_ahead, nullptr))
+        reply->abort();
 }
 
 void HttpEngine::send(const Message &message) {
     interrupt();
+    stopReadingAhead();
     Entry entry;
     entry.fromUser = true;
     entry.message = message;
@@ -282,6 +324,10 @@ void HttpEngine::reset() {
     m_steered.clear();
     m_shown.clear();
     m_turnStart = 0;
+    // Only for a model that is still in memory. To load one is for when somebody is about to ask.
+    constexpr qint64 stays = 25 * 60 * 1000;
+    if ((m_warm.isValid() && m_warm.elapsed() < stays) || (m_said.isValid() && m_said.elapsed() < stays))
+        readAheadSoon();
 }
 
 // Pictures are by far the largest part of a request, and an old one shows a
@@ -391,7 +437,10 @@ void HttpEngine::trimTurns() {
     if (room() <= 0)
         return;
     qsizetype all = size();
-    while (all > room() && m_turnStart > 0) {
+    // All that comes after what goes has to be read again, which takes a PC's own hardware many
+    // seconds. So some more goes at once, or the next request would find it too long as well.
+    const qsizetype enough = all > room() ? room() * 2 / 3 : room();
+    while (all > enough && m_turnStart > 0) {
         do {
             all -= sizeOf(m_history.takeFirst());
             --m_turnStart;

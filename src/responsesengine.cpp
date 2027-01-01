@@ -57,6 +57,12 @@ void ResponsesEngine::authorize(std::function<void(const QString &, const QStrin
     });
 }
 
+void ResponsesEngine::heat() {
+    HttpEngine::heat();
+    if (m_options.plan && m_token)
+        m_token([](const QString &, const QString &) {});
+}
+
 void ResponsesEngine::dress(QNetworkRequest *request, const QString &secret) const {
     request->setRawHeader("Authorization", "Bearer " + secret.toUtf8());
 }

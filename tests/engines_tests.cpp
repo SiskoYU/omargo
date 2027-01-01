@@ -246,6 +246,11 @@ Answer whole(Kind kind, const QByteArray &bytes) {
     return {200, typeFor(kind), {bytes}, {}, Answer::Whole};
 }
 
+// What Ollama says once a model is there, or has read something nobody waits for.
+Answer loaded(int pause = 1) {
+    return {200, "application/json", {json({{"done", true}, {"done_reason", "load"}})}, {}, Answer::Whole, pause};
+}
+
 Answer error(int status, const QJsonObject &body, const QList<QByteArray> &headers = {}) {
     return {status, "application/json", {json(body)}, headers, Answer::Whole};
 }
@@ -916,17 +921,18 @@ private slots:
     void anotherLocalModelIsLoadedAhead() {
         FakeServer server;
         const auto engine = make(Ollama, server);
-        const Answer loaded = whole(Ollama, json({{"done", true}, {"done_reason", "load"}}) + "\n");
-        server.answers = {loaded, loaded};
+        server.answers = {loaded(), loaded(), loaded(), loaded()};
         engine->warmUp();
-        QTRY_COMPARE(server.requests.size(), 1);
+        QTRY_COMPARE(server.requests.size(), 2);
         LocalProfile smaller;
         smaller.context = LocalProfile::small;
         QVERIFY(engine->goOnWith({"other-vl:4b", false, false, smaller, false}));
         engine->warmUp();
-        QTRY_COMPARE(server.requests.size(), 2);
-        QCOMPARE(server.requests.at(1).body["model"].toString(), "other-vl:4b");
-        QCOMPARE(server.requests.at(1).body["options"]["num_ctx"].toInt(), LocalProfile::small);
+        QTRY_COMPARE(server.requests.size(), 4);
+        for (const int which : {2, 3}) {
+            QCOMPARE(server.requests.at(which).body["model"].toString(), "other-vl:4b");
+            QCOMPARE(server.requests.at(which).body["options"]["num_ctx"].toInt(), LocalProfile::small);
+        }
         QVERIFY(!engine->manner().points);
     }
 
@@ -1485,13 +1491,12 @@ private slots:
         FakeServer server;
         const auto engine = make(Ollama, server);
         Listener heard(engine.get());
-        server.answers = {whole(Ollama, json({{"done", true}, {"done_reason", "load"}}) + "\n"),
-                          whole(Ollama, stream(Ollama, {}, {{"", "look", {}}})), whole(Ollama, stream(Ollama, "Done."))};
+        server.answers = {loaded(), loaded(), whole(Ollama, stream(Ollama, {}, {{"", "look", {}}})), whole(Ollama, stream(Ollama, "Done."))};
         engine->warmUp();
         engine->warmUp();
-        QTRY_COMPARE(server.requests.size(), 1);
+        QTRY_COMPARE(server.requests.size(), 2);
         QTest::qWait(30);
-        QCOMPARE(server.requests.size(), 1);
+        QCOMPARE(server.requests.size(), 2);
         const QJsonObject load = server.requests.at(0).body;
         QCOMPARE(server.requests.at(0).path, "/api/chat");
         QVERIFY(load["messages"].toArray().isEmpty());
@@ -1499,7 +1504,7 @@ private slots:
 
         engine->send({"Go", {picture}});
         QTRY_COMPARE(heard.calls.size(), 1);
-        const QJsonObject first = server.requests.at(1).body;
+        const QJsonObject first = server.requests.at(2).body;
         // Another size would make it load the model again.
         QCOMPARE(first["options"], load["options"]);
         QCOMPARE(first["options"]["num_ctx"].toInt(), 16384);
@@ -1507,12 +1512,100 @@ private slots:
         QCOMPARE(first["messages"][1]["images"][0].toString(), picture.data.toBase64());
         engine->answerTool(heard.calls.first().first().toString(), {"Seen", {picture}}, true);
         QTRY_COMPARE(heard.finished.size(), 1);
-        const QJsonValue messages = server.requests.at(2).body["messages"];
+        const QJsonValue messages = server.requests.at(3).body["messages"];
         // Nothing before the end changes, or it would read everything again.
         QCOMPARE(messages[1], first["messages"][1]);
         QVERIFY(messages[2]["tool_calls"][0]["function"]["arguments"].isObject());
         QCOMPARE(messages[3]["tool_name"].toString(), "look");
         QCOMPARE(messages[3]["images"].toArray().size(), 1);
+    }
+
+    // It takes a PC's own hardware seconds, and every new conversation begins with the same.
+    void ollamaReadsTheInstructionsAhead() {
+        FakeServer server;
+        const auto engine = make(Ollama, server);
+        Listener heard(engine.get());
+        server.answers = {loaded(), loaded(), whole(Ollama, stream(Ollama, "Done.")), whole(Ollama, stream(Ollama, "Done.")), loaded(), loaded()};
+        engine->reset();
+        QTest::qWait(1200);
+        // Nobody asked for the model yet.
+        QCOMPARE(server.requests.size(), 0);
+        engine->warmUp();
+        QTRY_COMPARE(server.requests.size(), 2);
+        const QJsonObject ahead = server.requests.at(1).body;
+        QCOMPARE(server.requests.at(1).path, "/api/chat");
+        QCOMPARE(ahead["options"]["num_predict"].toInt(), 1);
+        QCOMPARE(ahead["messages"].toArray().size(), 2);
+        QCOMPARE(ahead["messages"][1]["content"].toString(), "Hi");
+        // It can only go on from what is the same to the letter.
+        engine->send({"Go", {picture}});
+        QTRY_COMPARE(heard.finished.size(), 1);
+        const QJsonObject asked = server.requests.at(2).body;
+        QCOMPARE(asked["messages"][0], ahead["messages"][0]);
+        QCOMPARE(asked["tools"], ahead["tools"]);
+        QCOMPARE(asked["options"]["num_ctx"], ahead["options"]["num_ctx"]);
+        QVERIFY(!asked["options"].toObject().contains("num_predict"));
+        // Once is enough, also for what comes after it and for a new conversation.
+        engine->reset();
+        engine->send({"Go again", {}});
+        QTRY_COMPARE(heard.finished.size(), 2);
+        engine->reset();
+        QTest::qWait(1200);
+        QCOMPARE(server.requests.size(), 4);
+        // Not when it is told something else from now on.
+        engine->setUp("You help, in Dutch.", tools);
+        QTRY_COMPARE(server.requests.size(), 5);
+        QCOMPARE(server.requests.at(4).body["messages"][0]["content"].toString(), "You help, in Dutch.");
+    }
+
+    void aRequestBreaksOffTheReadingAhead() {
+        FakeServer server;
+        const auto engine = make(Ollama, server);
+        Listener heard(engine.get());
+        // The reading gets no answer.
+        server.answers = {loaded()};
+        engine->warmUp();
+        QTRY_COMPARE(server.requests.size(), 2);
+        server.answers = {whole(Ollama, stream(Ollama, "Done.")), loaded()};
+        engine->send({"Go", {}});
+        QTRY_COMPARE(heard.finished.size(), 1);
+        QCOMPARE(server.requests.at(2).body["messages"][1]["content"].toString(), "Go");
+        QVERIFY(heard.failed.isEmpty());
+        // While the conversation goes on, the model is best left with that.
+        QTest::qWait(1200);
+        QCOMPARE(server.requests.size(), 3);
+        // The next one begins with the same again, and by then it knows.
+        engine->reset();
+        QTRY_COMPARE(server.requests.size(), 4);
+        QCOMPARE(server.requests.at(3).body["messages"][1]["content"].toString(), "Hi");
+    }
+
+    // Asked before the model was even there, it goes first.
+    void aRequestGoesBeforeReadingAhead() {
+        FakeServer server;
+        const auto engine = make(Ollama, server);
+        Listener heard(engine.get());
+        server.answers = {loaded(100), whole(Ollama, stream(Ollama, "Done."))};
+        server.answers.last().pause = 200;
+        engine->warmUp();
+        QTRY_COMPARE(server.requests.size(), 1);
+        engine->send({"Go", {}});
+        QTRY_COMPARE(heard.finished.size(), 1);
+        QCOMPARE(server.requests.size(), 2);
+        QCOMPARE(server.requests.at(1).body["messages"][1]["content"].toString(), "Go");
+    }
+
+    void nothingIsReadAheadForAModelThatMayNotBeAsked() {
+        FakeServer server;
+        ChatEngine engine({server.address("/v1"), "some-model-cloud", {}, "ollama", true, {}, true,
+                           [](const QString &, const auto &done) { done("It runs somewhere else."); }});
+        engine.setUp("You help.", tools);
+        server.answers = {loaded()};
+        engine.warmUp();
+        QTRY_COMPARE(server.requests.size(), 1);
+        QTest::qWait(100);
+        QCOMPARE(server.requests.size(), 1);
+        QVERIFY(server.requests.first().body["messages"].toArray().isEmpty());
     }
 
     void otherLocalServersReadTheInstructionsAhead() {
@@ -1662,6 +1755,46 @@ private slots:
         QTRY_COMPARE(heard.finished.size(), 2);
         QCOMPARE(server.requests.size(), 3);
         QVERIFY(!server.requests.at(2).body.contains("service_tier"));
+    }
+
+    // Left alone some of them think for half a minute, and Claude reads everything again every time.
+    void openRouterIsAskedForWhatTheModelCan() {
+        for (const QString &model : {QString("anthropic/claude-some"), QString("google/some-thinker"), QString("meta/some-plain")}) {
+            FakeServer server;
+            server.answers = {whole(Chat, stream(Chat, "Done."))};
+            ChatEngine::Options options{server.address("/v1"), model, key, "openrouter"};
+            options.about = [](const QString &model) {
+                AiModel about;
+                about.id = model;
+                about.thinks = !model.contains("plain");
+                return about;
+            };
+            ChatEngine engine(options);
+            engine.setUp("You help.", tools);
+            Listener heard(&engine);
+            engine.send({"Go", {}});
+            QTRY_COMPARE(heard.finished.size(), 1);
+            const QJsonObject body = server.requests.first().body;
+            QCOMPARE(body["reasoning"]["effort"].toString(), model.contains("plain") ? "" : "low");
+            QCOMPARE(body.contains("reasoning"), !model.contains("plain"));
+            QCOMPARE(body["cache_control"]["type"].toString(), model.startsWith("anthropic/") ? "ephemeral" : "");
+            QCOMPARE(body.contains("cache_control"), model.startsWith("anthropic/"));
+        }
+    }
+
+    // The next token of a plan comes from another server, which is better over with by then.
+    void aPlansTokenIsAskedForAhead() {
+        FakeServer server;
+        for (const bool plan : {true, false}) {
+            int asked = 0;
+            ResponsesEngine engine({server.address("/v1"), "some-model", plan}, [&asked](const auto &done) {
+                ++asked;
+                done("token", {});
+            });
+            engine.warmUp();
+            QCOMPARE(asked, plan ? 1 : 0);
+        }
+        QCOMPARE(server.requests.size(), 0);
     }
 
     void responsesWithoutAToken() {

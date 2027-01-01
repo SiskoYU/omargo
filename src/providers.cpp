@@ -1724,6 +1724,14 @@ Engine *Providers::Private::build(const ProviderPlaces::Recipe &recipe) {
     if (recipe.provider == "grok")
         return new GrokEngine({places.grok, recipe.model}, q);
     ChatEngine::Options options{address, recipe.model, recipe.key, recipe.provider, recipe.local, recipe.profile, recipe.points};
+    options.about = [this, guard = QPointer<Providers>(q), id = recipe.provider](const QString &model) {
+        const Entry *entry = guard ? this->entry(id) : nullptr;
+        if (entry)
+            for (const AiModel &one : entry->models)
+                if (one.id == model)
+                    return one;
+        return AiModel();
+    };
     // Its own API is beside the one that recipe() has the address of.
     if (recipe.provider == "ollama") {
         options.larger = [this, guard = QPointer<Providers>(q)](const QString &model, int now) {

@@ -22,8 +22,9 @@ public:
         int most = 262144;
     };
     QList<Model> models{{"qwen3.5:4b", "d1"}, {"bonsai-2:9b", "d2"}};
-    // The body of every request for an answer, and of those that only load a model.
-    QList<QJsonObject> chats, loads;
+    // The body of every request for an answer, of those that only load a model, and of those that
+    // have it read what every conversation begins with while nobody waits.
+    QList<QJsonObject> chats, loads, aheads;
     // Each answer is a list of lines. Without one it stays quiet.
     QList<QByteArray> answers;
     // How long it takes to say which models it has.
@@ -120,6 +121,10 @@ private:
         } else if (path == "/api/chat") {
             const int context = body["options"]["num_ctx"].toInt();
             const bool loads = body["messages"].toArray().isEmpty();
+            if (const QJsonArray said = body["messages"].toArray(); said.size() == 2 && said[1]["content"] == "Hi" && body["options"]["num_predict"] == 1) {
+                aheads << body;
+                return reply(socket, last("length"));
+            }
             did << (loads ? "load " + QString::number(context) : "chat");
             if (loads) {
                 this->loads << body;
@@ -149,10 +154,13 @@ private:
         }
         if (answer.isEmpty())
             status = "500 Internal Server Error";
-        const QByteArray reply = "HTTP/1.1 " + status + "\r\nContent-Type: application/x-ndjson\r\nContent-Length: " + QByteArray::number(answer.size()) + "\r\n\r\n" + answer;
         if (path == "/api/tags" && slowly > 0)
-            QTimer::singleShot(slowly, socket, [socket, reply] { socket->write(reply); });
+            QTimer::singleShot(slowly, socket, [socket, answer, status] { reply(socket, answer, status); });
         else
-            socket->write(reply);
+            reply(socket, answer, status);
+    }
+
+    static void reply(QTcpSocket *socket, const QByteArray &answer, const QByteArray &status = "200 OK") {
+        socket->write("HTTP/1.1 " + status + "\r\nContent-Type: application/x-ndjson\r\nContent-Length: " + QByteArray::number(answer.size()) + "\r\n\r\n" + answer);
     }
 };

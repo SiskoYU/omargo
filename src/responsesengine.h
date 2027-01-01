@@ -32,6 +32,8 @@ public:
 protected:
     QString service() const override { return m_options.plan ? "ChatGPT" : "OpenAI"; }
     QString model() const override { return m_options.model; }
+    // A plan's token lasts an hour, and the next one comes from another server.
+    void heat() override;
     void authorize(std::function<void(const QString &, const QString &)> done) override;
     QUrl endpoint() const override { return under("/responses"); }
     void dress(QNetworkRequest *request, const QString &secret) const override;

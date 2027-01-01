@@ -1933,6 +1933,11 @@ private slots:
         // Every request would have fitted.
         for (const QJsonObject &body : std::as_const(server.chats))
             QVERIFY(QJsonDocument(body).toJson(QJsonDocument::Compact).size() / 3 < 8192 + 3000);
+        // And most go on from the one before, for all that comes after a change is read again.
+        int again = 0;
+        for (qsizetype i = 1; i < server.chats.size(); ++i)
+            again += server.chats[i]["messages"][1] != server.chats[i - 1]["messages"][1];
+        QVERIFY2(again > 0 && again <= 3, qPrintable(QString::number(again)));
     }
 
     // The request stays, and a result with its call.

@@ -135,6 +135,9 @@ struct Observation {
     bool accessibilityBroken = false;
     // Whether anything looks different from the time before.
     bool changed = true;
+    // The same for the same pixels of the window in front, to know it by when it is back.
+    // Empty when that isn't known.
+    QByteArray print;
     // Omargo's own arrow, which is in the picture.
     QRect arrow;
     QDateTime taken;

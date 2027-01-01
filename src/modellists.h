@@ -20,6 +20,7 @@ struct AiModel {
     // Why it can't do Omargo's work, when that is worth a word: "pictures", "tools",
     // "both", "cloud" (it runs somewhere else), or "unsaid". Empty for one that can.
     QString lacks = {};
+    bool thinks = false; // And can be asked to do less of it.
 };
 
 // The lists each service gives, down to the models that can do Omargo's work:
