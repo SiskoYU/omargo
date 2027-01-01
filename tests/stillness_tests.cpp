@@ -7,8 +7,8 @@
 namespace {
 
 // Looks every 45 ms, and says after how many it was still.
-int until(Stillness::Restless *restless, const std::function<QList<int>(int when)> &changed, bool moved = false) {
-    Stillness stillness(restless, moved);
+int until(Stillness::Restless *restless, const std::function<QList<int>(int when)> &changed, bool moved = false, const QList<int> &already = {}) {
+    Stillness stillness(restless, moved, already);
     for (int when = 45;; when += 45)
         if (stillness.isStill(changed(when), when))
             return when;
@@ -36,6 +36,7 @@ private slots:
         QVERIFY(until(&restless, [](int) { return QList<int>(); }) > 350);
         // It was all over by the first look.
         QCOMPARE(until(&restless, [](int) { return QList<int>(); }, true), 45);
+        QCOMPARE(until(&restless, [](int) { return QList<int>(); }, false, squares(7, 1)), 45);
         // A caret.
         QCOMPARE(until(&restless, [](int) { return squares(7, 2); }), 45);
         QVERIFY(restless.isEmpty());
@@ -52,6 +53,10 @@ private slots:
         QVERIFY(menu >= 600 && menu < 700);
         // At once when that was there already.
         QCOMPARE(until(&restless, video, true), 45);
+        QCOMPARE(until(&restless, video, false, squares(0, 160)), 45);
+        // But that the video moved says nothing about the step.
+        const int alone = until(&restless, video, false, squares(99, 61));
+        QVERIFY(alone > 350 && alone < 450);
     }
 
     // A video doesn't change everywhere all the time.

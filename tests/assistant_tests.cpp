@@ -5840,6 +5840,29 @@ private slots:
         QVERIFY(!act(1, "a page").contains(circles));
     }
 
+    // They may have asked for just that, and an AI that hears of it knows.
+    void whoKnowsWhatItDoesMayGoRoundLonger() {
+        Desk desk;
+        desk.settings.setProvider("openai");
+        desk.settings.setConsented("openai", true);
+        desk.eyes.elements = {Desk::button("Light")};
+        bool on = false;
+        desk.eyes.screen = [&](const Eyes::Request &) {
+            Observation seen = twoWindows(desk.desktop);
+            seen.changed = true;
+            seen.print = on ? "on" : "off";
+            return seen;
+        };
+        ASKED(desk, "switch the light on and off ten times");
+        for (int i = 0; i < 20; ++i) {
+            on = !on;
+            desk.ai.act(R"([{"do":"click","element":1}])", "c" + QByteArray::number(i));
+            QTRY_COMPARE(desk.ai.answers.size(), i + 1);
+        }
+        QVERIFY2(desk.ai.answers.last().text.contains("Unless that is what the user asked for, do something else"), qPrintable(desk.ai.answers.last().text));
+        QCOMPARE(desk.assistant.state(), QString("thinking"));
+    }
+
     // When it can't be told whether it was there before, it is for the AI to say.
     void theSameStepsOverAndOverAreAskedAbout() {
         Desk desk;
@@ -7176,6 +7199,131 @@ private slots:
         QCOMPARE(desk.ai.answers[0].text.contains("the user had something to say."), then == "held");
         QCOMPARE(desk.ai.interrupted, 0);
         QCOMPARE(desk.assistant.state(), QString("thinking"));
+    }
+
+    // They took the mouse, or Omargo asked something, in the tenths of a second that the
+    // small model took over what they had said before that.
+    void whatWasSaidBeforeIsNoAnswer_data() {
+        QTest::addColumn<QString>("meant");
+        QTest::addColumn<bool>("aloud");
+        QTest::addColumn<bool>("asks");
+        QTest::addColumn<bool>("passedOn");
+        QTest::addColumn<bool>("stays");
+        for (const bool asks : {false, true}) {
+            const char *what = asks ? "a question" : "a break";
+            QTest::addRow("dinner, and %s", what) << "talk" << true << asks << false << true;
+            QTest::addRow("more work in the room, and %s", what) << "add" << true << asks << true << true;
+            QTest::addRow("more work, and %s", what) << "add" << false << asks << true << true;
+            QTest::addRow("how far, and %s", what) << "how_far" << false << asks << false << true;
+            QTest::addRow("a correction in the room, and %s", what) << "correct" << true << asks << true << true;
+        }
+        QTest::newRow("a correction, and a break") << "correct" << false << false << true << true;
+        // That is what it asks about.
+        QTest::newRow("a correction, and a question") << "correct" << false << true << true << false;
+    }
+    void whatWasSaidBeforeIsNoAnswer() {
+        QFETCH(QString, meant);
+        QFETCH(bool, aloud);
+        QFETCH(bool, asks);
+        QFETCH(bool, passedOn);
+        QFETCH(bool, stays);
+        Desk desk;
+        desk.debugLog.set(true);
+        desk.listens();
+        desk.eyes.elements = {Desk::button("Delete")};
+        ASKED(desk, "put the days in the list");
+        desk.weighs({});
+        desk.small.means(meant);
+        desk.small.after = 300;
+        const qsizetype asked = desk.small.bodies.size();
+        const QByteArray words = "they should go in the other column";
+        if (aloud)
+            desk.says(words);
+        else
+            desk.assistant.ask(words);
+        QTRY_COMPARE(desk.small.bodies.size(), asked + 1);
+        if (asks)
+            desk.ai.act(R"([{"do":"click","element":1}])");
+        else
+            desk.assistant.pause();
+        const QString now = asks ? "confirming" : "paused";
+        QTRY_COMPARE(desk.assistant.state(), now);
+        QVERIFY(desk.ai.steered.isEmpty());
+        QTRY_VERIFY(desk.logged().contains("the small model about what was said"));
+        QTest::qWait(150);
+        QCOMPARE(desk.ai.steered.size(), passedOn ? 1 : 0);
+        QCOMPARE(desk.assistant.state() == now, stays);
+        QVERIFY(!desk.pressed());
+        if (!stays)
+            QTRY_COMPARE(desk.ai.answers.size(), 1);
+    }
+
+    // The next thing they say is no part of what they stopped.
+    void aSortedStopLeavesWhatTheySayNext() {
+        Desk desk;
+        desk.listens();
+        ASKED(desk, "put the days in the list");
+        desk.weighs({});
+        desk.small.means("stop");
+        desk.small.after = 300;
+        const qsizetype asked = desk.small.bodies.size();
+        desk.says("omargo forget about all of this");
+        QTRY_COMPARE(desk.small.bodies.size(), asked + 1);
+        desk.assistant.startListening();
+        QCOMPARE(desk.assistant.state(), QString("listening"));
+        QTRY_VERIFY(!desk.assistant.busy() || desk.ai.interrupted > 0);
+        QTest::qWait(100);
+        QCOMPARE(desk.assistant.state(), QString("listening"));
+    }
+
+    // Nobody would see what became of it.
+    void whatWasAskedAtTheVeryEndIsStillAnswered_data() {
+        QTest::addColumn<QString>("meant");
+        QTest::addColumn<bool>("goesOn");
+        QTest::newRow("a question") << "other" << true;
+        QTest::newRow("no answer") << "" << true;
+        QTest::newRow("dinner") << "talk" << false;
+        QTest::newRow("a stop") << "stop" << false;
+    }
+    void whatWasAskedAtTheVeryEndIsStillAnswered() {
+        QFETCH(QString, meant);
+        QFETCH(bool, goesOn);
+        Desk desk;
+        desk.debugLog.set(true);
+        desk.listens();
+        ASKED(desk, "what are the two largest planets");
+        desk.weighs({});
+        desk.small.means(meant);
+        desk.small.after = meant.isEmpty() ? -1 : 300;
+        const qsizetype asked = desk.small.bodies.size();
+        desk.says("and what was the second one called");
+        QTRY_COMPARE(desk.small.bodies.size(), asked + 1);
+        emit desk.ai.textDelta("Jupiter and Saturn.");
+        emit desk.ai.turnFinished({});
+        QTRY_VERIFY(desk.logged().contains("the small model about what was said"));
+        if (goesOn) {
+            QTRY_COMPARE(desk.ai.sent.size(), 2);
+            QVERIFY2(desk.ai.sent[1].contains("and what was the second one called"), qPrintable(desk.ai.sent[1]));
+            return;
+        }
+        QTest::qWait(400);
+        QCOMPARE(desk.ai.sent.size(), 1);
+        QVERIFY(!desk.assistant.busy());
+    }
+
+    // The keyring asks for its password, and they don't look at it.
+    void aLockedKeyringHoldsNothingUp() {
+        Desk desk;
+        ASKED(desk, "put the days in the list");
+        desk.settings.setDecides("gemini");
+        desk.settings.setProviderOption("gemini-decision", "key", "saved");
+        desk.secrets.locked = true;
+        desk.assistant.ask("do the second one too");
+        desk.assistant.ask("no, not that one");
+        QTest::qWait(300);
+        QCOMPARE(desk.ai.steered.size(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(desk.ai.steered.size(), 2, 2500);
+        QVERIFY(desk.ai.steered[0].startsWith("do the second") && desk.ai.steered[1].startsWith("no, not"));
     }
 
     void whatIsSortedKeepsItsOrder() {

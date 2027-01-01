@@ -15,8 +15,9 @@ public:
     // Squares that move by themselves, and for how many milliseconds each was seen lying still.
     using Restless = QHash<int, int>;
 
-    // moved: something has changed already since the step.
-    Stillness(Restless *restless, bool moved) : m_restless(restless), m_moved(moved) {}
+    // moved: something has changed already since the step. What had at the first look, and
+    // moves by itself anyway, says nothing about that.
+    Stillness(Restless *restless, bool moved, const QList<int> &already = {});
 
     // Takes the squares that changed, and how long it is since the step. True once it is still,
     // or when it has lasted long enough.

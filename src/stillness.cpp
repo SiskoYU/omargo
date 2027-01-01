@@ -16,6 +16,12 @@ constexpr int stopped = 400;
 
 } // namespace
 
+Stillness::Stillness(Restless *restless, bool moved, const QList<int> &already) : m_restless(restless), m_moved(moved) {
+    const auto news = std::count_if(already.cbegin(), already.cend(), [restless](int square) { return !restless->contains(square); });
+    // At the edge of a video there is always a square that wasn't known yet.
+    m_moved = m_moved || news > (restless->isEmpty() ? 0 : few);
+}
+
 bool Stillness::isStill(const QList<int> &changed, int milliseconds) {
     m_looks << milliseconds;
     int news = 0;

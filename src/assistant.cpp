@@ -58,6 +58,8 @@ constexpr int mostToMend = 16; // For what nobody asked for.
 constexpr int mostUnread = 4, mostInVain = 5, mostWrongly = 2, mostLooks = 12;
 // So often at exactly the same point, and did exactly the same there.
 constexpr int mostCircles = 4;
+// One that knows what it does may be at something that goes on and off ten times.
+constexpr int mostRounds = 12;
 // Nobody says yes to a question that they can't have read or heard yet.
 constexpr int readsIn = 400;
 // So many times in a row was it somebody else who was being talked to, and that
@@ -5846,18 +5848,24 @@ struct Assistant::Private : QObject {
             jot(DebugLog::Omargo, QStringLiteral("the small model about what was said while it works: ") + why);
             Part part = sorting.takeFirst();
             part.meant = meant;
-            // When the task is over by now, what was only overheard has to be for it all the same.
-            if (running || !part.overheard || Instant::isAddressed(part.text) || meant == Decider::Meant::Add || meant == Decider::Meant::Correct)
+            // When the task is over by now, there is nothing left to stop, and the rest is a
+            // request like any other.
+            if (running || !part.overheard || Instant::isAddressed(part.text) || (meant != Decider::Meant::Talk && meant != Decider::Meant::Stop))
                 take(part);
             if (round == sorted && !sorting.isEmpty())
                 sortNext();
         };
         const Part &part = sorting.first();
-        if (parts.decider && parts.decider->isFor(part.text))
-            parts.decider->sort(theirs(said).isEmpty() ? textOf(said) : theirs(said), part.text, done);
-        else
+        if (!parts.decider || !parts.decider->isFor(part.text)) {
             done(Decider::Meant::Unsure, QStringLiteral("not asked"));
+            return;
+        }
+        // A keyring that waits for its password takes as long as they do, and behind this
+        // may be a "no, not that one".
+        QTimer::singleShot(longestSorting, this, [done] { done(Decider::Meant::Unsure, QStringLiteral("no answer in time")); });
+        parts.decider->sort(theirs(said).isEmpty() ? textOf(said) : theirs(said), part.text, done);
     }
+    static constexpr int longestSorting = 800;
     int sorted = 0;
     void forgetSorting() {
         sorting.clear();
@@ -7532,12 +7540,13 @@ struct Assistant::Private : QObject {
                         return;
                     lines << QStringLiteral("You did exactly this before, and nothing changed then either. Do something else, or tell the user what is in the way.");
                 }
-                if (!same && times >= mostCircles) {
+                if (!same && times >= (isRoomy() ? mostRounds : mostCircles)) {
                     stuck();
                     return;
                 }
                 if (!same && times > 1)
-                    lines << QStringLiteral("You are going round in circles: you were at exactly this point before, did exactly this, and ended up there again. Do something else this time, or tell the user what is in the way.");
+                    lines << QStringLiteral("You are going round in circles: you were at exactly this point before, did exactly this, and ended up there again. %1 something else this time, or tell the user what is in the way.")
+                                 .arg(isRoomy() ? "Unless that is what the user asked for, do" : "Do");
                 else if (!same && round > 0)
                     lines << QStringLiteral("You have now done the same %1 steps three times in a row. Go on with that only if each round gets you further. Otherwise do something else, or tell the user what is in the way.").arg(round);
             } else {
@@ -8459,7 +8468,9 @@ void Assistant::Private::take(const Part &part) {
     }
     // Said into the room, and not to Omargo by name. While it waits for them, only
     // what is for Omargo comes this far.
-    const bool aside = part.overheard && base != "confirming" && base != "paused" && !Instant::isAddressed(request);
+    // What had to be sorted first was said before that, so it is no answer, and no "go on".
+    const bool waits = base == "confirming" || base == "paused", before = part.meant && waits;
+    const bool aside = part.overheard && (before || !waits) && !Instant::isAddressed(request);
     if ((!aside || part.alone) && isOnlySetting(command, request)) {
         if (shutOut())
             return;
@@ -8524,13 +8535,17 @@ void Assistant::Private::take(const Part &part) {
     if (meant == Decider::Meant::Talk && aside)
         return;
     if (meant == Decider::Meant::HowFar) {
-        setKeyboard(false);
+        if (!before)
+            setKeyboard(false);
         sayHowFar(part.spoken);
-        release();
+        if (!before)
+            release();
         return;
     }
     // Said into the room, that is for the AI to weigh.
     if (meant == Decider::Meant::Stop && !aside) {
+        // They may be saying the next thing by now, and that isn't what they stopped.
+        const QScopedValueRollback now(hearing, hearing || part.spoken);
         q->stop();
         return;
     }
@@ -8552,10 +8567,14 @@ void Assistant::Private::take(const Part &part) {
         }
         if (!unsure)
             sayHeard();
-        if (corrects)
+        if (corrects && !before)
             makeWay();
+        else if (corrects && base == "paused")
+            outdated = sent && !serving;
         return;
     }
+    // A question about what they just said no to is answered with that.
+    const bool staysOpen = before && !(corrects && base == "confirming");
     certain();
     writeDown();
     stray = false;
@@ -8575,10 +8594,16 @@ void Assistant::Private::take(const Part &part) {
         passed.text += whereTheyPoint(said.last());
         engine->steer(passed);
     }
-    setKeyboard(false);
     // What comes of a correction is for the AI to say anew.
-    if (corrects || (base == "paused" && q->m_toldToWait))
+    if (corrects || (base == "paused" && q->m_toldToWait && !before))
         forgetPlan();
+    if (staysOpen) {
+        if (corrects)
+            outdated = sent && !serving;
+        sayHeard();
+        return;
+    }
+    setKeyboard(false);
     if (base == "confirming") {
         if (!corrects)
             unanswered = Instead;
@@ -8756,7 +8781,9 @@ void Assistant::stop() {
     d->parts.eyes->cancel();
     d->releasePointer();
     d->hush();
-    d->silence();
+    // What they said has been heard by then, so this would be the next thing.
+    if (!d->hearing)
+        d->silence();
     d->willListen = false;
     d->forgetSorting();
     // The answer to what they asked stays.

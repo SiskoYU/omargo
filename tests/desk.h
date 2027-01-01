@@ -97,7 +97,12 @@ inline QString program(const QTemporaryDir &directory, const QString &name, cons
 
 class FakeSecrets : public Secrets {
 public:
-    void get(const QString &, std::function<void(const QString &)> done) override { done({}); }
+    // Its password is asked for, and nobody gives it.
+    bool locked = false;
+    void get(const QString &, std::function<void(const QString &)> done) override {
+        if (!locked)
+            done({});
+    }
     void set(const QString &, const QString &, std::function<void(bool, const QString &)> done) override { done(true, {}); }
     void remove(const QString &, std::function<void()> done) override {
         if (done)

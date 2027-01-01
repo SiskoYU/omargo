@@ -135,7 +135,12 @@ QRect Eyes::closeTo(const QPoint &point) { return {point - QPoint(dialogSize.wid
 
 QByteArray Eyes::encoded(const QImage &picture) { return encode(picture, false); }
 
-bool Eyes::isListed(const Observation &seen) {
+bool Eyes::mayBeSmaller(const Observation &seen, Request::Smaller when) {
+    // Which row something is in only shows in the picture.
+    if (std::any_of(seen.elements.cbegin(), seen.elements.cend(), [](const Element &element) { return element.isSheet(); }))
+        return false;
+    if (when != Request::Smaller::Listed)
+        return when == Request::Smaller::Always;
     QRect over;
     for (const Element &element : seen.elements)
         over |= element.box & seen.window.geometry;
@@ -278,7 +283,9 @@ struct Eyes::Camera : QObject {
         QElapsedTimer clock;
         clock.start();
         Squares last(capture.monitor(monitor.name));
-        Stillness stillness(&restless[monitor.name], request.moved || changedTiles(last, before.value(monitor.name), ignore) > 0);
+        QList<int> already;
+        changedTiles(last, before.value(monitor.name), ignore, {}, &already);
+        Stillness stillness(&restless[monitor.name], request.moved, already);
         while (!last.sums.isEmpty() && !hurry()) {
             QThread::msleep(40);
             const Squares next(capture.monitor(monitor.name));
@@ -587,13 +594,13 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
         // To go by once it is known what the app names.
         QImage smaller;
         QByteArray smallerEncoded;
-        bool always = false;
+        Request::Smaller when = Request::Smaller::Never;
     };
     auto halves = std::make_shared<Halves>();
     const auto finish = [seen, halves, done = std::move(done)] {
         if (--halves->left > 0)
             return;
-        if (!halves->smaller.isNull() && (halves->always || isListed(*seen))) {
+        if (!halves->smaller.isNull() && mayBeSmaller(*seen, halves->when)) {
             seen->larger = std::exchange(seen->encoded, halves->smallerEncoded);
             seen->image = halves->smaller;
         }
@@ -614,7 +621,7 @@ void Eyes::lookNow(const Request &request, std::function<void(const Observation 
             halves->error = shot.error;
             halves->smaller = shot.smaller;
             halves->smallerEncoded = shot.smallerEncoded;
-            halves->always = request.smaller == Request::Smaller::Always;
+            halves->when = request.smaller;
             finish();
         });
     });

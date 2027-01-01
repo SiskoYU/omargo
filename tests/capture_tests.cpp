@@ -311,21 +311,28 @@ private slots:
     }
 
     void knowsWhetherAllIsListed() {
+        constexpr auto Listed = Eyes::Request::Smaller::Listed, Always = Eyes::Request::Smaller::Always;
         Observation seen;
         seen.window.geometry = QRect(100, 100, 1000, 800);
         seen.complete = true;
-        QVERIFY(!Eyes::isListed(seen));
+        QVERIFY(!Eyes::mayBeSmaller(seen, Listed));
         Element close, save;
         close.box = QRect(1060, 105, 30, 30);
         save.box = QRect(120, 105, 60, 30);
         seen.elements = {close, save};
-        QVERIFY(!Eyes::isListed(seen)); // Only the bar at the top.
+        QVERIFY(!Eyes::mayBeSmaller(seen, Listed)); // Only the bar at the top.
         Element name;
         name.box = QRect(200, 600, 300, 40);
         seen.elements << name;
-        QVERIFY(Eyes::isListed(seen));
+        QVERIFY(Eyes::mayBeSmaller(seen, Listed));
+        Element sheet;
+        sheet.role = "spreadsheet";
+        sheet.box = QRect(100, 200, 1000, 600);
+        seen.elements << sheet;
+        QVERIFY(!Eyes::mayBeSmaller(seen, Listed) && !Eyes::mayBeSmaller(seen, Always));
+        seen.elements.removeLast();
         seen.complete = false;
-        QVERIFY(!Eyes::isListed(seen));
+        QVERIFY(!Eyes::mayBeSmaller(seen, Listed) && Eyes::mayBeSmaller(seen, Always));
     }
 
     void aRingAroundOnePlace() {
