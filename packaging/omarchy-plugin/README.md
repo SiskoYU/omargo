@@ -2,7 +2,7 @@
 
 Click to talk to your desktop. Right-click to type. Middle-click to stop a task.
 
-[Omargo](https://github.com/SiskoYU/omargo) is a desktop assistant for Omarchy, inspired by OpenAI's Skydive. You choose the AI behind it: a local model on your own PC, your ChatGPT, Claude, Google AI or Grok plan, or an API key.
+[Omargo](https://github.com/SiskoYU/omargo) is a desktop assistant for Omarchy and an alternative to OpenAI's Skydive. You choose the AI behind it: a local model on your own PC, your ChatGPT, Claude, Google AI or Grok plan, or an API key.
 
 ![Omargo’s bar icon reacts to speech as the user mutes and unmutes the speakers](preview.gif)
 

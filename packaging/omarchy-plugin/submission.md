@@ -16,7 +16,7 @@ _No response_
 
 ### Maintainer notes
 
-[Omargo](https://github.com/SiskoYU/omargo) is an open-source desktop assistant for Omarchy, inspired by OpenAI's Skydive. People choose the AI behind it: a local model on their own PC, a ChatGPT, Claude, Google AI or Grok plan, or an API key. It is an independent project, not affiliated with OpenAI.
+[Omargo](https://github.com/SiskoYU/omargo) is an open-source desktop assistant for Omarchy and an alternative to OpenAI's Skydive. People choose the AI behind it: a local model on their own PC, a ChatGPT, Claude, Google AI or Grok plan, or an API key. It is an independent project, not affiliated with OpenAI.
 
 This bar widget shows when Omargo is listening or working. Click to start or stop listening, right-click to type, middle-click to stop a task.
 
