@@ -49,6 +49,7 @@ struct Studio {
     explicit Studio(const QByteArray &answer = "Open the settings.") {
         QDir(directory.path()).mkdir("runtime");
         qputenv("XDG_RUNTIME_DIR", path("runtime").toUtf8());
+        Voice::cards = {path("card")};
         hears(answer);
         script("echo $$ > transcriber.pid\necho \"$@\" > transcriber.arguments\necho >> times\n"
                "stat -Lc '%a %h' \"${@: -1}\" > given.stat\ncat \"${@: -1}\" > given.wav\ncat answer\n");
@@ -65,10 +66,11 @@ struct Studio {
     void loadsFirst(const QByteArray &worker = "{\"ok\":true,\"text\":\"Open the mail.\",\"language\":\"en\"}", const QByteArray &engine = "whisper") {
         write(path("worker"), worker + "\n");
         write(path("engine"), engine + "\n");
-        script("if [ \"$2\" = transcribe-worker ]; then echo $$ > worker.pid; echo \"$@\" >> worker.arguments; [ -e unable ] && exit 1; echo READY; touch ready\n"
+        script("if [ \"$2\" = transcribe-worker ]; then echo $$ > worker.pid; echo \"$@\" >> worker.arguments; [ -e unable ] && exit 1; [ -e breaks ] && kill -SEGV $$; [ -e processor ] || exec 7>card; echo READY; touch ready\n"
                "head -c 4 > count.$$; [ -s count.$$ ] || exit; head -c $((4 * $(od -An -tu4 count.$$))) > given.$$; mv given.$$ given.floats; echo >> worked\n"
-               "while [ -e slow ]; do sleep 0.02; done; cat worker; exit; fi\n"
-               "echo \"$@\" > transcriber.arguments\necho >> times\ncat answer\n");
+               "while [ -e slow ]; do sleep 0.02; done; [ -e takes ] && sleep $(cat takes); [ -e full ] && kill -SEGV $$; cat worker; exit; fi\n"
+               "echo \"$@\" > transcriber.arguments\necho >> times\n"
+               "if [ -e full ] && [ \"$VK_DRIVER_FILES\" != /dev/null ]; then echo >> crashed; kill -SEGV $$; fi\ncat answer\n");
         QByteArray all = read(transcriber);
         all.replace("then cat languages; exit; fi", "then if [ \"$3\" = engine ]; then cat engine; else cat languages; fi; exit; fi");
         write(transcriber, all);
@@ -1342,6 +1344,128 @@ private slots:
         QCOMPARE(studio.given(), 120.0);
     }
 
+    // — On any computer —
+
+    // No graphics card: loaded beforehand it takes three times as long there.
+    void isWrittenFromAFileWithoutACard() {
+        Studio studio;
+        studio.loadsFirst();
+        write(studio.path("processor"), {});
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        for (int i = 1; i <= 2; ++i) {
+            studio.microphone.play(hiss(0.5) + ::voice(1));
+            QTRY_COMPARE(read(studio.path("worker.arguments")).count('\n'), 1);
+            QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+            studio.microphone.play(hiss(2));
+            QTRY_COMPARE(heard.size(), i);
+            QCOMPARE(said(heard, i - 1).text, QString("Open the settings."));
+            QCOMPARE(studio.times(), i);
+        }
+        QCOMPARE(studio.worked(), 0);
+        // It isn't even asked any more, also not when it listens anew.
+        QCOMPARE(read(studio.path("worker.arguments")).count('\n'), 1);
+        QVERIFY(voice.way().startsWith("from a file"));
+    }
+
+    // A light card, or one in a laptop: what comes of it decides, not what it is called.
+    void goesTheWayThatIsQuickest_data() {
+        QTest::addColumn<QByteArray>("takes"); // Loaded beforehand, in seconds.
+        QTest::addColumn<QByteArray>("fromFile");
+        QTest::addColumn<int>("loaded"); // Of five sentences.
+        QTest::newRow("a good card") << QByteArray("0.05") << QByteArray("0.5") << 5;
+        QTest::newRow("slow, and quicker from a file") << QByteArray("1") << QByteArray("0.1") << 2;
+        QTest::newRow("slow, and from a file even more so") << QByteArray("0.8") << QByteArray("1.3") << 4;
+    }
+    void goesTheWayThatIsQuickest() {
+        QFETCH(QByteArray, takes);
+        QFETCH(QByteArray, fromFile);
+        QFETCH(int, loaded);
+        Studio studio;
+        studio.loadsFirst();
+        QByteArray all = read(studio.transcriber);
+        all.replace("\ncat answer\n", "\nsleep " + fromFile + "\ncat answer\n");
+        write(studio.transcriber, all);
+        QFile::setPermissions(studio.transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        write(studio.path("takes"), takes);
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        for (int i = 1; i <= 5; ++i) {
+            QFile::remove(studio.path("ready"));
+            studio.microphone.play(hiss(0.5) + ::voice(1));
+            QTest::qWait(150);
+            studio.microphone.play(hiss(2));
+            QTRY_COMPARE(heard.size(), i);
+        }
+        QCOMPARE(studio.worked(), loaded);
+        QCOMPARE(studio.times(), 5 - loaded);
+    }
+
+    // A language model or a game has filled the card: whatever the program says about that, or
+    // when it only crashes. They wait for that once, and not at every sentence.
+    void leavesAFullCardAlone() {
+        Studio studio;
+        studio.loadsFirst();
+        write(studio.path("full"), {});
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        voice.start(Voice::Always);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        const auto saysSomething = [&] {
+            const qsizetype before = heard.size();
+            QFile::remove(studio.path("ready"));
+            studio.microphone.play(hiss(0.5) + ::voice(1));
+            QTest::qWait(150);
+            studio.microphone.play(hiss(2));
+            QTRY_COMPARE(heard.size(), before + 1);
+        };
+        const auto loaded = [&] { return read(studio.path("worker.arguments")).count('\n'); };
+        QVERIFY(voice.way().isEmpty());
+        for (int i = 1; i <= 3; ++i) {
+            saysSomething();
+            QCOMPARE(said(heard, i - 1).text, QString("Open the settings."));
+            QCOMPARE(studio.times(), i);
+        }
+        QCOMPARE(loaded(), 1);
+        QVERIFY(!QFile::exists(studio.path("crashed")));
+        QVERIFY(voice.way().startsWith("without the graphics card"));
+        QVERIFY(voice.listening());
+        QCOMPARE(failed.size(), 0);
+        // Another AI: there may be room now.
+        QFile::remove(studio.path("full"));
+        voice.tryCardAgain();
+        saysSomething();
+        QCOMPARE(loaded(), 2);
+        QCOMPARE(said(heard, 3).text, QString("Open the mail."));
+        QVERIFY(voice.way().isEmpty());
+    }
+
+    // It is the loading beforehand that breaks down here, and the card is fine: then it isn't
+    // the card that is left alone.
+    void blamesTheCardOnlyForWhatItDid() {
+        Studio studio;
+        studio.loadsFirst();
+        write(studio.path("breaks"), {});
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+        for (int i = 1; i <= 3; ++i) {
+            studio.microphone.play(hiss(0.5) + ::voice(1));
+            QTRY_COMPARE(read(studio.path("worker.arguments")).count('\n'), 1);
+            QTRY_VERIFY(voice.findChildren<QProcess *>().isEmpty());
+            studio.microphone.play(hiss(2));
+            QTRY_COMPARE(heard.size(), i);
+            QCOMPARE(said(heard, i - 1).text, QString("Open the settings."));
+        }
+        QCOMPARE(studio.times(), 3);
+        QVERIFY(voice.way().isEmpty());
+    }
+
     // — What can go wrong —
 
     // With a large model of an AI loaded there may be no room for this one. Listening
@@ -1359,11 +1483,16 @@ private slots:
         QCOMPARE(said(heard).sound, read(studio.path("given.wav")));
         QCOMPARE(studio.times(), 2);
         QVERIFY(voice.listening());
+        // From then on at once.
+        studio.microphone.say();
+        QTRY_COMPARE(heard.size(), 2);
+        QCOMPARE(studio.times(), 3);
         // Once is enough to know that it is something else.
+        voice.tryCardAgain();
         studio.script("echo >> times\necho 'out of memory' >&2\nexit 1\n");
         studio.microphone.say();
         QTRY_COMPARE(failed.size(), 1);
-        QCOMPARE(studio.times(), 4);
+        QCOMPARE(studio.times(), 5);
         QVERIFY(!voice.listening());
     }
 

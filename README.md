@@ -68,7 +68,7 @@ Press `Super + Alt + O` to start or stop continuous listening, or hold it down t
 
 Spoken replies only play after voice requests, and only when there is something you need to hear — an answer, a question, a problem, or a completed background watch. When Omargo visibly completes what you asked, it stays quiet. With Codex, replies use ChatGPT's built-in voices (configurable in Settings); with all other providers, replies stay local via Piper or `espeak-ng`. Lists, links, and longer answers always appear on screen.
 
-The interface is in English, while voice, text, and safety button detection work across multiple languages. Pick your spoken language in **Settings → General** for better Voxtype accuracy. If it often mishears you, choose **Whisper Small** there under **How well it understands you**: Omargo downloads it (488 MB) and uses it for itself only, so your dictation keeps its own model.
+The interface is in English, while voice, text, and safety button detection work across multiple languages. Pick your spoken language in **Settings → General** for better Voxtype accuracy. If it often mishears you, choose **Whisper Small** there under **How well it understands you**: Omargo downloads it (488 MB) and uses it for itself only, so your dictation keeps its own model. It is meant for a PC with a graphics card; without one each answer starts a few seconds later.
 
 ### Quick settings by voice or text
 

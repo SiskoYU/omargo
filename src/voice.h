@@ -123,6 +123,12 @@ public:
 
     // Asked each time before it opens a microphone again that it had lost.
     void setMayOpen(const std::function<bool()> &mayOpen);
+    // The graphics card may have room again: another AI, or none on this PC any more.
+    void tryCardAgain();
+    // For the debug log, when it isn't the usual way: how it is written down, and why.
+    QString way() const;
+    // Where a graphics card shows up that a program has open. Something else only in tests.
+    static QStringList cards;
     // The sound of the speakers is being taken out of what it hears.
     bool withoutEcho() const;
 

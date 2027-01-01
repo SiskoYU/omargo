@@ -1,6 +1,8 @@
 #include "voice.h"
 
 #include <QDateTime>
+#include <QDeadlineTimer>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
@@ -46,6 +48,11 @@ constexpr int lookAgain = 6;
 // and comes with more time to do it in.
 constexpr int quickEnough = 700, slowestLook = 1500, ofWhatWasSaid = 8;
 constexpr int shortest = 10; // Less speech than that is a cough, or a key.
+// In minutes, for a graphics card that had no room. Each time it still hasn't it is twice as
+// long, for finding that out costs them seconds.
+constexpr int firstRest = 5, longestRest = 60;
+// Of two slow ones in a row it isn't the card that is still getting ready after an update.
+constexpr int slowEnough = 2;
 constexpr int longestHeld = 120 * perSecond, longest = 60 * perSecond;
 // In milliseconds. The longest is also for a text that isn't there yet: until
 // then nobody knows whether they are in the middle of a sentence.
@@ -166,7 +173,8 @@ struct Voice::Private {
         QProcess *process = nullptr;
         QString text, trouble;
         bool closed = false, done = false, waits = false; // For another one to be done.
-        bool withoutCard = false; // The graphics card had no room for it.
+        bool withoutCard = false; // The graphics card had no room for it, or there is none.
+        bool failedThere = false; // On the card, a moment ago.
         bool staysHere = false; // As in Said.
         int turn = 0;
         qint64 ended = 0;
@@ -177,6 +185,7 @@ struct Voice::Private {
         int patience = usualPatience;
         bool loaded = false; // Written down by a Worker,
         bool byItself = false; // which couldn't, so the usual way it is.
+        bool onCard = false; // Whether it is was looked at.
         QElapsedTimer sinceGiven;
     };
     // Voxtype with the speech model loaded already, which takes longer than writing down a
@@ -253,6 +262,24 @@ struct Voice::Private {
     std::function<bool(const Said &)> meanwhile;
     std::function<bool()> busy;
     bool loads = false; // This Voxtype can be asked to load the model beforehand.
+    // Which way is quickest differs from one computer to the next. There are too many kinds to
+    // know them all, so what comes of it is what counts. A full card, or one that doesn't work
+    // with this, is left alone for a while. And what is loaded beforehand goes over half a minute
+    // each time, however short it was, where Voxtype leaves out the silence of what it gets as a
+    // file. A good card doesn't notice. A processor is three times as long at it.
+    QDeadlineTimer cardRests;
+    int restsFor = 0; // In minutes.
+    int slow = 0, tookLoaded = 0; // How many in a row, and the last one in milliseconds.
+    bool compared = false;
+    QDeadlineTimer fromFile; // Until when. What made the card slow may have been a game.
+    bool suspect = false; // It broke down while it loaded. Whether that is the card shows in the next one.
+    int longEnough(const Clip &clip) const;
+    bool goesFromFile() const { return !fromFile.hasExpired(); }
+    bool mayUseCard() const { return cardRests.hasExpired(); }
+    void cardFailed();
+    void timed(const Clip &clip, int took, bool loaded);
+    static bool lacksCard(const QProcess &process);
+    bool isBetterFromFile(const QProcess &process);
     QString model, modelTrouble;
     bool modelIsHere = false, modelIsKnown = false;
     QProcess *fetches = nullptr;
@@ -407,6 +434,8 @@ void Voice::setModel(const QString &name) {
     if (d->model == (known ? name : QString()))
         return;
     d->model = known ? name : QString();
+    // A smaller one may fit, and be quick enough.
+    tryCardAgain();
     d->modelIsHere = d->modelIsKnown = false;
     d->modelTrouble.clear();
     if (d->fetches)
@@ -831,7 +860,7 @@ QStringList Voice::Private::toldAbout(bool few) const {
 void Voice::Private::load() {
     if (worker.process && frames % 25 != 0)
         return;
-    if (!loads || (!worker.process && atWork() >= atOnce) || !canWrite())
+    if (!loads || suspect || goesFromFile() || !mayUseCard() || slow >= slowEnough || (!worker.process && atWork() >= atOnce) || !canWrite())
         return;
     const QStringList told = toldAbout(isFew());
     if (worker.process) {
@@ -842,15 +871,19 @@ void Voice::Private::load() {
     QProcess *process = childProcess();
     worker = {process, told, false};
     connect(process, &QProcess::readyReadStandardOutput, q, [this, process] {
-        if (worker.process == process)
-            worker.ready = worker.ready || process->peek(16).startsWith("READY\n");
+        if (worker.process != process || worker.ready || !process->peek(16).startsWith("READY\n"))
+            return;
+        worker.ready = true;
+        if (isBetterFromFile(*process))
+            unload();
     });
-    // It has nothing to end for yet, so it can't do this. The usual way still can.
+    // It has nothing to end for yet, so it can't do this. The usual way still can. When it broke
+    // down it may have been the card, and that shows in the next one.
     const auto lost = [this, process] {
         if (worker.process != process)
             return;
         worker = {};
-        loads = false;
+        loads = suspect = process->exitStatus() == QProcess::CrashExit && process->error() != QProcess::FailedToStart;
         process->deleteLater();
     };
     connect(process, &QProcess::finished, q, lost);
@@ -871,12 +904,21 @@ void Voice::Private::unload() {
 bool Voice::Private::give(Clip *clip) {
     if (!worker.process || clip->byItself || clip->withoutCard || worker.told != toldAbout(clip->samples.size() < fewWords))
         return false;
+    clip->onCard = worker.ready;
     QProcess *process = clip->process = std::exchange(worker, {}).process;
     clip->loaded = true;
     process->disconnect();
     // It is done as soon as it has answered, and takes a moment to clear up after that.
     connect(process, &QProcess::readyReadStandardOutput, q, [this, clip, process] {
         const QByteArray written = process->peek(1024 * 1024);
+        // It was given this before it was ready.
+        if (!clip->onCard && written.startsWith("READY\n")) {
+            clip->onCard = true;
+            if (isBetterFromFile(*process)) {
+                process->kill();
+                return;
+            }
+        }
         if (const qsizetype answer = written.indexOf('{'); answer >= 0 && written.indexOf('\n', answer) > 0)
             transcribed(clip);
     });
@@ -921,6 +963,7 @@ void Voice::Private::transcribe(Clip *clip) {
     }
     if (give(clip))
         return;
+    clip->withoutCard = clip->withoutCard || !mayUseCard();
     const std::unique_ptr<Work> work = workOn(wav(clip->samples), clip->withoutCard);
     if (!work) {
         clip->trouble = tr("There was no room in memory for the recording. Close something and try again.");
@@ -937,6 +980,7 @@ void Voice::Private::transcribe(Clip *clip) {
     // The first time after an update takes seconds, since the graphics card's
     // programs are built again; more than a minute is a hang.
     QTimer::singleShot(60000, process, &QProcess::kill);
+    clip->sinceGiven.start();
     work->start(transcriberProgram, onThisPc() + toldAbout(clip->samples.size() < fewWords));
 }
 
@@ -984,6 +1028,10 @@ QProcess *Voice::Private::childProcess(int descriptor) {
     return process;
 }
 
+QString Voice::way() const {
+    return !d->mayUseCard() ? QStringLiteral("without the graphics card, which had no room or doesn't work with this") : d->goesFromFile() ? QStringLiteral("from a file, which is quicker here than to load the model beforehand") : QString();
+}
+
 bool Voice::isShort(const QByteArray &sound) { return sound.size() - wav({}).size() < fewWords * qsizetype(sizeof(qint16)); }
 
 void Voice::hearAgain(const QByteArray &sound, const QString &language, const QStringList &words, QObject *asker,
@@ -998,7 +1046,7 @@ void Voice::hearAgain(const QByteArray &sound, const QString &language, const QS
             then(both->plain, both->guess);
     };
     for (const bool guesses : {false, true}) {
-        const std::unique_ptr<Private::Work> work = d->canWrite() ? d->workOn(sound) : nullptr;
+        const std::unique_ptr<Private::Work> work = d->canWrite() ? d->workOn(sound, !d->mayUseCard()) : nullptr;
         if (!work) {
             QTimer::singleShot(0, this, ended);
             continue;
@@ -1037,8 +1085,16 @@ void Voice::Private::transcribed(Clip *clip) {
         if (process->state() == QProcess::NotRunning)
             process->deleteLater();
         const bool ok = answer["ok"].toBool();
+        if (ok) {
+            restsFor = 0;
+            if (clip != early)
+                timed(*clip, clip->sinceGiven.elapsed(), true);
+        }
+        // What breaks down there does so again, and each time takes seconds.
+        else if (process->state() == QProcess::NotRunning && process->exitStatus() == QProcess::CrashExit && !goesFromFile() && mayUseCard())
+            clip->withoutCard = clip->failedThere = true;
         // The first one after an update builds the graphics card's programs again.
-        quick = !ok || clip->sinceGiven.elapsed() < qBound(quickEnough, int(clip->samples.size() / small * (1000 / perSecond) / ofWhatWasSaid), slowestLook);
+        quick = !ok || clip->sinceGiven.elapsed() < longEnough(*clip);
         if (clip == early) {
             clip->text = ok ? spoken(answer["text"].toString().toUtf8()) : QString();
             lookedAhead();
@@ -1056,16 +1112,27 @@ void Voice::Private::transcribed(Clip *clip) {
     }
     clip->text = spoken(process->readAllStandardOutput());
     const QByteArray errors = process->readAllStandardError();
-    // A large model that is loaded as well can leave no room on the graphics card.
-    // Without the card it takes a second longer, and it always goes.
-    static const QRegularExpression noRoom("out of (\\w+ )?memory", QRegularExpression::CaseInsensitiveOption);
-    if (process->exitCode() != 0 && !clip->withoutCard && noRoom.match(QString::fromUtf8(errors)).hasMatch()) {
+    // A large model or a game that is loaded as well can leave no room on the graphics card,
+    // and each card says so in its own way, or just breaks down. Without the card it takes
+    // longer, and it always goes.
+    const bool failed = process->exitCode() != 0 || process->exitStatus() == QProcess::CrashExit, unknown = errors.contains("odel not found");
+    if (failed && !unknown && !clip->withoutCard && process->error() != QProcess::FailedToStart) {
         process->deleteLater();
-        clip->withoutCard = true;
+        clip->withoutCard = clip->failedThere = true;
         transcribe(clip);
         return;
     }
-    if (errors.contains("odel not found"))
+    if (!failed && std::exchange(clip->failedThere, false))
+        cardFailed();
+    else if (!failed && !clip->withoutCard) {
+        restsFor = 0;
+        // So it isn't the card, but the loading beforehand that doesn't work here.
+        if (std::exchange(suspect, false))
+            loads = false;
+    }
+    if (!failed)
+        timed(*clip, clip->sinceGiven.elapsed(), false);
+    if (unknown)
         clip->trouble = tr("Voxtype has no speech model yet. Choose one with: %1").arg("omarchy voxtype model");
     else if (process->error() != QProcess::UnknownError || process->exitCode() != 0)
         clip->trouble = tr("Voxtype couldn't turn that into text. See what is wrong with: %1").arg("voxtype doctor");
@@ -1074,6 +1141,64 @@ void Voice::Private::transcribed(Clip *clip) {
         clip->text.clear();
     process->deleteLater();
     wroteDown(clip);
+}
+
+// It went without the card what didn't with it.
+void Voice::Private::cardFailed() {
+    suspect = false;
+    if (!mayUseCard())
+        return; // Two at the same time.
+    restsFor = qBound(firstRest, 2 * restsFor, longestRest);
+    cardRests.setRemainingTime(std::chrono::minutes(restsFor));
+    unload();
+}
+
+void Voice::tryCardAgain() {
+    d->cardRests = QDeadlineTimer();
+    d->restsFor = d->slow = 0;
+    d->compared = d->suspect = false;
+    d->fromFile = QDeadlineTimer();
+}
+
+// In milliseconds: longer than this for what was said is slow.
+int Voice::Private::longEnough(const Clip &clip) const {
+    return qBound(quickEnough, int(clip.samples.size() / small * (1000 / perSecond) / ofWhatWasSaid), slowestLook);
+}
+
+// The same sentence isn't written down twice for this. Two that were slow, and then one from a
+// file: if that was quicker, it goes that way for half an hour.
+void Voice::Private::timed(const Clip &clip, int took, bool loaded) {
+    if (compared || clip.samples.size() > 10 * rate)
+        return;
+    if (loaded) {
+        slow = took > longEnough(clip) ? slow + 1 : 0;
+        tookLoaded = took;
+    } else if (slow >= slowEnough && !clip.withoutCard) {
+        slow = 0;
+        compared = took >= tookLoaded;
+        if (!compared)
+            fromFile.setRemainingTime(std::chrono::minutes(30));
+    }
+}
+
+QStringList Voice::cards{"/dev/dri/", "/dev/nvidia", "/dev/kfd", "/dev/dxg", "/dev/accel/"};
+
+bool Voice::Private::lacksCard(const QProcess &process) {
+    const QDir files(QString("/proc/%1/fd").arg(process.processId()));
+    const QFileInfoList all = files.entryInfoList(QDir::Files | QDir::System | QDir::Hidden);
+    // Nothing at all can be seen of one that has ended by now.
+    return !all.isEmpty() && std::none_of(all.begin(), all.end(), [](const QFileInfo &file) {
+        const QString target = file.symLinkTarget();
+        return std::any_of(cards.begin(), cards.end(), [&target](const QString &card) { return target.startsWith(card); });
+    });
+}
+
+// Once it is ready it has opened the card, if there is one that it can use.
+bool Voice::Private::isBetterFromFile(const QProcess &process) {
+    if (!lacksCard(process))
+        return false;
+    fromFile = QDeadlineTimer(QDeadlineTimer::Forever);
+    return true;
 }
 
 void Voice::Private::wroteDown(Clip *clip) {
