@@ -385,7 +385,7 @@ public:
     bool voxtype = true;
     int looked = 0;
     bool knows = true; // The chosen language.
-    bool hasRecognizer() const { return writes || !knows; }
+    bool hasRecognizer() const { return (available && writes) || !knows; }
     QString recognizer() const { return !writes ? QString() : voxtype ? QStringLiteral("voxtype") : QStringLiteral("omarchy"); }
     Q_INVOKABLE bool hasVoxtype() const { return voxtype; }
     Q_INVOKABLE QVariantMap advice() const {
@@ -394,7 +394,7 @@ public:
             how["problem"] = "Omarchy's speech recognition doesn't know Swedish.";
         return how;
     }
-    Q_INVOKABLE void lookAgain() {
+    Q_INVOKABLE void lookAgain(bool = false) {
         ++looked;
         emit availableChanged();
         emit modelChanged();

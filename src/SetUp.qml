@@ -25,7 +25,7 @@ ColumnLayout {
     signal settingsWanted(string at)
 
     function lookAgain() {
-        voice.lookAgain();
+        voice.lookAgain(true);
         providers.refresh();
         if (settings.decides === "local" && !["fetching", "trying", "works"].includes(decider.hereState))
             decider.test();

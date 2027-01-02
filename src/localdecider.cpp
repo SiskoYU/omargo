@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <memory>
 
-#include "modelloader.h"
 #include "settings.h"
 
 namespace {
@@ -128,9 +127,13 @@ void LocalDecider::look(bool anew) {
         const QStringList kept = m_settings->providerOption(kOption, "verdict").split('|');
         if (!anew && kept.size() == 5 && kept.mid(2).join('|') == verdict()) {
             m_took = kept[1].toInt();
+            // From a trial with another AI, that was broken off.
+            if (kept[0] != "works" && m_mayBeLoaded)
+                unload();
             return kept[0] == "puzzled" ? become(Failed, puzzled()) : become(kept[0] == "works" ? Works : kept[0] == "slow" ? Slow : NoRoom);
         }
-        if (!anew && m_isBusy && m_isBusy()) {
+        // Who begins to talk has something else for the graphics card to do in a moment.
+        if (!anew && (std::exchange(m_isWanted, false) || (m_isBusy && m_isBusy()))) {
             m_later.start(10000);
             return become(Unknown);
         }
@@ -230,19 +233,34 @@ void LocalDecider::tryOut() {
     request("/api/generate", {{"model", model}, {"keep_alive", 0}}, kAnswer, [this, small, beside](const JsonAnswer &) {
         onceGone(20, [this, small, beside] {
             // Another program loads its model by itself when it is asked something, if it isn't there.
-            if (!beside) {
-                auto *loader = new ModelLoader(m_ai.server, {}, m_ai.model, ModelLoader::Other, {}, m_web);
-                return loader->load(0, [this, small, round = m_round](const ModelLoader::Loaded &) {
-                    if (round == m_round)
-                        small();
-                });
-            }
+            if (!beside)
+                return wakeTheOther(small);
             QJsonObject body{{"model", m_ai.model}, {"messages", QJsonArray()}, {"stream", false}, {"keep_alive", kKeep}};
             if (m_ai.context > 0)
                 body["options"] = QJsonObject{{"num_ctx", m_ai.context}};
             request("/api/chat", body, kLoad, [small](const JsonAnswer &) { small(); });
         });
     });
+}
+
+void LocalDecider::wakeTheOther(const std::function<void()> &then) {
+    const auto ask = [this, then, round = m_round, self = QPointer<LocalDecider>(this)](const QString &key) {
+        if (!self || round != m_round)
+            return;
+        m_web->postJson(QUrl(m_ai.server + "/chat/completions"), {{"model", m_ai.model}, {"messages", QJsonArray{QJsonObject{{"role", "user"}, {"content", "Hi"}}}}, {"max_tokens", 1}}, JsonRequests::bearer(key), kLoad,
+                        [this, then, round](const JsonAnswer &answer) {
+                            if (round != m_round)
+                                return;
+                            // Without it there is room for anything, and that says nothing.
+                            if (!answer.ok())
+                                return become(Failed, tr("Your AI gave no answer, so it isn't known yet whether there is room for both. Start the program that it runs in, and try again."));
+                            then();
+                        });
+    };
+    if (m_key)
+        m_key(ask);
+    else
+        ask({});
 }
 
 void LocalDecider::ifBoth(const std::function<void()> &then) {
@@ -262,7 +280,10 @@ void LocalDecider::onceGone(int tries, const std::function<void()> &then) {
     request("/api/ps", {}, kAnswer, [this, tries, then](const JsonAnswer &answer) {
         if (tries <= 0 || !isIn(answer, model))
             return then();
-        QTimer::singleShot(200, m_web, [this, tries, then] { onceGone(tries - 1, then); });
+        QTimer::singleShot(200, m_web, [this, tries, then, round = m_round] {
+            if (round == m_round)
+                onceGone(tries - 1, then);
+        });
     });
 }
 

@@ -174,6 +174,12 @@ int run(int argc, char *argv[]) {
     Assistant assistant(parts);
     // The one that decides on this PC shares the graphics card with the AI, when that is here too.
     decider.here()->setBusy([&] { return assistant.busy() || providers.isTryingOut(); });
+    decider.here()->setKey([&](const auto &done) {
+        const QString id = settings.provider();
+        if (settings.providerOption(id, "key") != "saved")
+            return done({});
+        secrets.get(id, done);
+    });
     const auto shareCard = [&] {
         const Providers::Here here = providers.here();
         decider.here()->setPlace(here.ollama, {here.model, here.context, !here.isInOllama, here.server}, here.videoMemory);

@@ -62,8 +62,11 @@ Window {
         onward.forceActiveFocus(Qt.OtherFocusReason);
     }
 
-    // What has the keyboard comes into sight, on a page that is longer than the window.
+    // What has the keyboard comes into sight, on a page that is longer than the window. What is
+    // clicked stays where it is, or the click misses it.
     onActiveFocusItemChanged: {
+        if (!activeFocusItem || (activeFocusItem as T.Control)?.visualFocus === false)
+            return;
         for (let up = activeFocusItem; up; up = up.parent) {
             if (up !== scroller.contentItem)
                 continue;

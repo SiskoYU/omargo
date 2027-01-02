@@ -85,7 +85,8 @@ public:
     bool hasRecognizer() const;
     Q_INVOKABLE bool hasVoxtype() const;
     // Looks again at what there is: the user may have installed something.
-    Q_INVOKABLE void lookAgain();
+    // Mended: what didn't work may do so now, for they ask for it themselves.
+    Q_INVOKABLE void lookAgain(bool mended = false);
     // Where that of Omarchy is, which program runs it when it isn't this one, and whether a
     // command is there. Something else only in tests.
     static Hearing::Files omarchys;

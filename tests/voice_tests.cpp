@@ -334,6 +334,10 @@ private slots:
         QVERIFY2(!begun.isEmpty() && begun.size() <= 3, begun.constData());
         QVERIFY2(voice.modelTrouble().contains("doesn't start"), qPrintable(voice.modelTrouble()));
         // An update can have mended it.
+        voice.lookAgain();
+        QVERIFY(!voice.modelTrouble().isEmpty());
+        voice.lookAgain(true);
+        QVERIFY(voice.modelTrouble().isEmpty());
         studio.hasOmarchys("Open the door.");
         QSignalSpy heard(&voice, &Voice::heard);
         voice.start(Voice::Always);

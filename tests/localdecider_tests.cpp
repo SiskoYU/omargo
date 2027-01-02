@@ -235,6 +235,41 @@ private slots:
         QCOMPARE(here.state(), LocalDecider::Works);
     }
 
+    // Another program with the AI that isn't there, or wants a key: then nothing is known.
+    void doesNotKnowWithoutTheOtherProgram() {
+        Place place;
+        place.ollama.has = true;
+        place.ollama.room = 12;
+        place.ollama.isOpen = false;
+        place.ai = {"ai:9b", 0, true, place.ollama.address() + "/v1"};
+        place.begin();
+        QTRY_COMPARE(place.state(), QString("failed"));
+        QVERIFY2(place.decider->hereSays().contains("gave no answer"), qPrintable(place.decider->hereSays()));
+        QVERIFY(!place.ollama.isLoaded(LocalDecider::model));
+        place.decider->here()->setKey([](const auto &done) { done("secret"); });
+        place.decider->test();
+        QTRY_COMPARE(place.state(), QString("no_room"));
+    }
+
+    // Back to an AI of which it is known that there is no room, halfway a trial with another one.
+    void leavesNothingBehind() {
+        Place place;
+        place.ollama.has = true;
+        place.ollama.room = 12;
+        place.ollama.models = {{"ai:9b", 8}, {"ai:1b", 1}};
+        LocalDecider here(&place.settings, 400);
+        bool tried = false;
+        here.setTrial([&tried](const auto &) { tried = true; });
+        here.setOn(true);
+        here.setPlace(place.ollama.address(), {"ai:9b", 32768});
+        QTRY_COMPARE(here.state(), LocalDecider::NoRoom);
+        here.setPlace(place.ollama.address(), {"ai:1b", 32768});
+        QTRY_VERIFY(tried && place.ollama.isLoaded(LocalDecider::model));
+        here.setPlace(place.ollama.address(), {"ai:9b", 32768});
+        QTRY_COMPARE(here.state(), LocalDecider::NoRoom);
+        QTRY_VERIFY(!place.ollama.isLoaded(LocalDecider::model));
+    }
+
     // At login Ollama can be later than Omargo, or they only start it when they need it.
     void findsOllamaWhenItComesLater() {
         Place place;
@@ -257,6 +292,22 @@ private slots:
         place.decider->warmUp();
         QTRY_COMPARE(place.state(), QString("works"));
         QTRY_VERIFY(place.ollama.isLoaded(LocalDecider::model));
+
+        // But what has to be tried first isn't tried while they talk.
+        place.decider.reset();
+        place.ollama.close();
+        place.ollama.digest = "second";
+        place.decider = std::make_unique<Decider>(&place.settings, nullptr);
+        place.decider->here()->setPause(50, 100);
+        place.decider->here()->setPlace(address, {});
+        QTRY_COMPARE(place.state(), QString("no_ollama"));
+        QVERIFY(place.ollama.listen(QHostAddress::LocalHost, port));
+        QTest::qWait(150);
+        const int asked = place.ollama.times("/v1/systemone");
+        place.decider->warmUp();
+        QTRY_COMPARE(place.state(), QString("unknown"));
+        QTest::qWait(100);
+        QCOMPARE(place.ollama.times("/v1/systemone"), asked);
     }
 
     void waitsUntilNothingElseGoesOn() {

@@ -64,6 +64,9 @@ public:
     void setTrial(const Trial &trial) { m_trial = trial; }
     // Something else is going on that a trial would get in the way of.
     void setBusy(const std::function<bool()> &busy) { m_isBusy = busy; }
+    // What the other program with the AI wants to be told first, if anything.
+    using Key = std::function<void(const std::function<void(const QString &key)> &done)>;
+    void setKey(const Key &key) { m_key = key; }
     // Whether the user wants it at all. Until then it asks nothing of anybody.
     void setOn(bool on);
     // Where Ollama is, and which AI of the user is in it, if any.
@@ -102,11 +105,12 @@ signals:
     void changed();
 
 private:
-    QString verdict() const { return m_digest + '|' + m_ai.model + '|' + QString::number(m_ai.context); }
+    QString verdict() const { return m_digest + '|' + m_ai.model + '|' + (m_ai.isElsewhere ? m_ai.server : QString::number(m_ai.context)); }
     // What was being found out is of no use any more, and what comes of it isn't heard.
     void drop();
     void begin();
     void tryOut();
+    void wakeTheOther(const std::function<void()> &then);
     void become(State state, const QString &problem = {});
     void conclude(State state, int took);
     // Asks, unless something else began in the meantime.
@@ -124,6 +128,7 @@ private:
     Settings *m_settings;
     Trial m_trial;
     std::function<bool()> m_isBusy;
+    Key m_key;
     int m_within;
     double m_memory = 0;
     bool m_on = false, m_placed = false;

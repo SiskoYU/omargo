@@ -458,8 +458,8 @@ bool Voice::hasVoxtype() const { return d->hasVoxtype(); }
 bool Voice::hasRecognizer() const { return d->hasVoxtype() || d->omarchysIsHere; }
 
 // It may have been installed, or taken away, since.
-void Voice::lookAgain() {
-    const bool was = std::exchange(d->omarchysIsHere, omarchys.areHere());
+void Voice::lookAgain(bool mended) {
+    const bool was = std::exchange(d->omarchysIsHere, omarchys.areHere()) && !mended;
     d->omarchysFails = d->omarchysFails && was;
     d->omarchysIsBroken = d->omarchysIsBroken && was;
     setSoundWillDo(d->soundWillDo);

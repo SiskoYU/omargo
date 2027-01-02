@@ -33,6 +33,8 @@ public:
                         return;
                     const QString path = QString::fromLatin1(buffer->left(end).split(' ').value(1));
                     const QJsonObject body = QJsonDocument::fromJson(buffer->mid(end + 4, size)).object();
+                    if (buffer->left(end).contains("Bearer secret"))
+                        isOpen = true;
                     buffer->clear();
                     asked << path;
                     take(socket, path, body);
@@ -53,6 +55,7 @@ public:
 
     // In GB, and how large each model is.
     double room = 24;
+    bool isOpen = true; // To who has no key for that other program.
     double taken = 0; // By a model in another program, which loads that when it is asked something.
     QMap<QString, double> models{{"ai:9b", 8}};
     bool has = false, tooOld = false;
@@ -115,6 +118,8 @@ private:
             if (body["keep_alive"].toInt(1) == 0)
                 loaded.removeAll(model);
             send(socket, 200, {{"done", true}});
+        } else if (path == "/v1/chat/completions" && !isOpen) {
+            send(socket, 401, {});
         } else if (path == "/v1/chat/completions") {
             taken = sizeOf(model);
             send(socket, 200, {{"choices", QJsonArray()}});
