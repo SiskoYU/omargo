@@ -3884,6 +3884,7 @@ private slots:
         desk.eyes.elements = {Desk::button("New note")};
         desk.loads("Make a new note about the garden and write");
         desk.assistant.startListening();
+        QTRY_VERIFY(desk.voice.findChildren<QProcess *>().isEmpty());
         desk.microphone.play(FakeMicrophone::hiss(0.2) + FakeMicrophone::voice(0.8));
         QTRY_VERIFY(QFile::exists(desk.directory.path() + "/ready"));
         desk.microphone.play(FakeMicrophone::voice(0.6));
