@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <memory>
 
+#include "modelloader.h"
 #include "settings.h"
 
 namespace {
@@ -17,10 +18,13 @@ const int kAnswer = 15000;
 // A large one from a slow disk takes minutes.
 const int kLoad = 10 * 60 * 1000;
 const char *const kKeep = "30m"; // As ChatEngine has it.
+const int mostTries = 30, headStart = 5;
 const QString kOption = QStringLiteral("local-decision");
 const QString kNone = QStringLiteral("none");
 
 QString inItsWords(const QString &problem) { return LocalDecider::tr("It didn't work. Ollama says: %1").arg(problem); }
+
+QString puzzled() { return LocalDecider::tr("It answered, but didn't understand the test. Your AI goes on doing everything, as before."); }
 
 QString inSeconds(int milliseconds) { return QLocale(QLocale::English).toString(milliseconds / 1000.0, 'f', milliseconds < 950 ? 2 : 1); }
 
@@ -40,6 +44,19 @@ void LocalDecider::become(State state, const QString &problem) {
     m_state = state;
     m_problem = problem;
     emit changed();
+    if (works() && std::exchange(m_isWanted, false))
+        getReady();
+}
+
+void LocalDecider::drop() {
+    ++m_round;
+    if (m_web)
+        std::exchange(m_web, nullptr)->deleteLater();
+}
+
+void LocalDecider::begin() {
+    drop();
+    m_web = new JsonRequests(this);
 }
 
 void LocalDecider::setOn(bool on) {
@@ -51,10 +68,10 @@ void LocalDecider::setOn(bool on) {
     }
     m_later.stop();
     stopFetching();
-    if (m_web)
-        std::exchange(m_web, nullptr)->deleteLater();
+    drop();
+    m_isWanted = false;
     // It takes a lot of room, and nobody needs it any more.
-    if (m_state == Works || m_state == Trying)
+    if (m_state == Works || m_mayBeLoaded)
         unload();
     become(Unknown);
 }
@@ -66,6 +83,8 @@ void LocalDecider::setPlace(const QString &address, const Ai &ai, double memory)
     m_placed = true;
     m_address = address;
     m_ai = ai;
+    // It was about the one before, and would be kept as if it were about this one.
+    drop();
     if (!m_on || m_state == Fetching)
         return;
     // Whoever picks another AI may pick another one right after that.
@@ -81,8 +100,8 @@ bool LocalDecider::isIn(const JsonAnswer &answer, const QString &model, bool who
 }
 
 void LocalDecider::request(const char *path, const QJsonObject &body, int patience, const JsonRequests::Done &then) {
-    const auto heard = [this, web = m_web, then](const JsonAnswer &answer) {
-        if (web == m_web)
+    const auto heard = [this, round = m_round, then](const JsonAnswer &answer) {
+        if (round == m_round)
             then(answer);
     };
     if (body.isEmpty())
@@ -95,9 +114,8 @@ void LocalDecider::look(bool anew) {
     if (!m_on || !m_placed || m_state == Fetching)
         return;
     m_later.stop();
-    if (m_web)
-        m_web->deleteLater();
-    m_web = new JsonRequests(this);
+    m_looked.start();
+    begin();
     request("/api/tags", {}, kAnswer, [this, anew](const JsonAnswer &answer) {
         if (!answer.ok() || !answer.body.contains("models"))
             return become(NoOllama);
@@ -110,7 +128,7 @@ void LocalDecider::look(bool anew) {
         const QStringList kept = m_settings->providerOption(kOption, "verdict").split('|');
         if (!anew && kept.size() == 5 && kept.mid(2).join('|') == verdict()) {
             m_took = kept[1].toInt();
-            return become(kept[0] == "works" ? Works : kept[0] == "slow" ? Slow : NoRoom);
+            return kept[0] == "puzzled" ? become(Failed, puzzled()) : become(kept[0] == "works" ? Works : kept[0] == "slow" ? Slow : NoRoom);
         }
         if (!anew && m_isBusy && m_isBusy()) {
             m_later.start(10000);
@@ -189,31 +207,40 @@ QJsonObject LocalDecider::something() {
 void LocalDecider::tryOut() {
     if (!m_on || !m_placed || !m_trial || m_state == Fetching)
         return;
-    if (m_web)
-        m_web->deleteLater();
-    m_web = new JsonRequests(this);
+    begin();
     become(Trying);
-    // One of another program isn't put away for this one, and only makes it slow.
-    const bool beside = !m_ai.model.isEmpty() && !m_ai.isElsewhere;
-    const auto small = [this, beside] {
-        request("/v1/systemone", something(), kLoad, [this, beside](const JsonAnswer &answer) {
+    const bool beside = isBeside();
+    const auto small = [this] {
+        m_mayBeLoaded = true;
+        request("/v1/systemone", something(), kLoad, [this](const JsonAnswer &answer) {
             if (!answer.ok()) {
                 const QJsonValue error = answer.body.value("error");
                 const QString said = error.isObject() ? error["message"].toString() : error.toString();
                 return become(answer.status == 0 ? NoOllama : Failed, answer.status == 0 ? QString() : said.isEmpty() && answer.status != 404 ? inItsWords(tr("error %1").arg(answer.status)) : answer.status == 404 && said.isEmpty() ? tr("This version of Ollama is too old for it. Update Ollama, and try again.") : inItsWords(said));
             }
-            if (beside)
+            if (!m_ai.model.isEmpty())
                 ifBoth([this] { judge(2, 0); });
             else
                 judge(2, 0);
         });
     };
-    if (!beside)
+    if (m_ai.model.isEmpty())
         return small();
     // Without the small one, which may be there still: then it isn't the one that was there first.
-    request("/api/generate", {{"model", model}, {"keep_alive", 0}}, kAnswer, [this, small](const JsonAnswer &) {
-        onceGone(20, [this, small] {
-            request("/api/chat", {{"model", m_ai.model}, {"messages", QJsonArray()}, {"stream", false}, {"keep_alive", kKeep}, {"options", QJsonObject{{"num_ctx", m_ai.context}}}}, kLoad, [small](const JsonAnswer &) { small(); });
+    request("/api/generate", {{"model", model}, {"keep_alive", 0}}, kAnswer, [this, small, beside](const JsonAnswer &) {
+        onceGone(20, [this, small, beside] {
+            // Another program loads its model by itself when it is asked something, if it isn't there.
+            if (!beside) {
+                auto *loader = new ModelLoader(m_ai.server, {}, m_ai.model, ModelLoader::Other, {}, m_web);
+                return loader->load(0, [this, small, round = m_round](const ModelLoader::Loaded &) {
+                    if (round == m_round)
+                        small();
+                });
+            }
+            QJsonObject body{{"model", m_ai.model}, {"messages", QJsonArray()}, {"stream", false}, {"keep_alive", kKeep}};
+            if (m_ai.context > 0)
+                body["options"] = QJsonObject{{"num_ctx", m_ai.context}};
+            request("/api/chat", body, kLoad, [small](const JsonAnswer &) { small(); });
         });
     });
 }
@@ -222,8 +249,9 @@ void LocalDecider::ifBoth(const std::function<void()> &then) {
     request("/api/ps", {}, kAnswer, [this, then](const JsonAnswer &answer) {
         if (!answer.ok())
             return become(NoOllama);
-        // And all of the AI on the graphics card, for what isn't makes it slow.
-        if (!isIn(answer, model) || !isIn(answer, m_ai.model, true))
+        // And all of the AI on the graphics card, for what isn't makes it slow. Of an AI in
+        // another program it only shows in what it left for this one.
+        if (!isIn(answer, model, !isBeside()) || (isBeside() && !isIn(answer, m_ai.model, true)))
             return conclude(NoRoom, 0);
         then();
     });
@@ -240,45 +268,55 @@ void LocalDecider::onceGone(int tries, const std::function<void()> &then) {
 
 // The first answer of a graphics card can take longer, so it gets another chance.
 void LocalDecider::judge(int left, int quickest) {
-    m_trial([this, left, quickest, web = m_web](bool right, int took, const QString &problem) {
-        if (web != m_web)
+    m_trial([this, left, quickest, round = m_round](bool right, int took, const QString &problem) {
+        if (round != m_round)
             return;
-        if (!problem.isEmpty())
+        if (!problem.isEmpty()) {
+            unload();
             return become(Failed, problem);
+        }
         const int best = quickest > 0 ? qMin(quickest, took) : took;
         if (right && best <= m_within)
             return conclude(Works, best);
-        if (left > 1)
+        // One that takes this long doesn't get there the second time either.
+        if (left > 1 && best < 20 * m_within)
             return judge(left - 1, best);
         if (right || best > m_within)
             return conclude(Slow, best);
-        become(Failed, tr("It answered, but didn't understand the test. Your AI goes on doing everything, as before."));
+        conclude(Failed, best);
     });
 }
 
 void LocalDecider::conclude(State state, int took) {
     m_took = took;
-    m_settings->setProviderOption(kOption, "verdict", QStringList{state == Works ? "works" : state == Slow ? "slow" : "noroom", QString::number(took), verdict()}.join('|'));
+    m_settings->setProviderOption(kOption, "verdict", QStringList{state == Works ? "works" : state == Slow ? "slow" : state == Failed ? "puzzled" : "noroom", QString::number(took), verdict()}.join('|'));
     if (state != Works)
         unload();
-    become(state);
+    become(state, state == Failed ? puzzled() : QString());
 }
 
 void LocalDecider::unload() {
+    m_mayBeLoaded = false;
     // Also when it isn't of interest to anybody here any more.
     auto *web = new JsonRequests(this);
     web->postJson(QUrl(m_address + "/api/generate"), {{"model", model}, {"keep_alive", 0}}, {}, kAnswer, [web](const JsonAnswer &) { web->deleteLater(); });
 }
 
 void LocalDecider::getReady() {
+    if (m_state == NoOllama && m_on && (!m_looked.isValid() || m_looked.elapsed() >= m_pauseForOllama)) {
+        m_isWanted = true;
+        look();
+        return;
+    }
     if (!works() || m_loading)
         return;
     m_loading = true;
-    afterTheAi(new JsonRequests(this), 30);
+    afterTheAi(new JsonRequests(this), mostTries);
 }
 
 // The AI is loaded at the same time, and has to be there first. When nobody loads it after all,
-// this one needn't wait for ever.
+// this one needn't wait for ever. One in another program can't be seen from here, so that only
+// gets a head start.
 void LocalDecider::afterTheAi(JsonRequests *web, int tries) {
     const auto over = [this, web] {
         m_loading = false;
@@ -287,19 +325,20 @@ void LocalDecider::afterTheAi(JsonRequests *web, int tries) {
     web->get(QUrl(m_address + "/api/ps"), {}, kAnswer, [this, web, over, tries](const JsonAnswer &before) {
         if (before.status == 0 || isIn(before, model) || !works())
             return over();
-        const bool beside = !m_ai.model.isEmpty() && !m_ai.isElsewhere, isThere = beside && isIn(before, m_ai.model);
-        if (beside && !isThere && tries > 0) {
+        const bool isHere = !m_ai.model.isEmpty(), isThere = isBeside() && isIn(before, m_ai.model);
+        if (isHere && !isThere && tries > (isBeside() ? 0 : mostTries - headStart)) {
             QTimer::singleShot(m_pause, web, [this, web, tries] { afterTheAi(web, tries - 1); });
             return;
         }
-        web->postJson(QUrl(m_address + "/v1/systemone"), something(), {}, kLoad, [this, web, over, isThere, whole = isIn(before, m_ai.model, true)](const JsonAnswer &) {
-            if (!isThere)
+        m_mayBeLoaded = true;
+        web->postJson(QUrl(m_address + "/v1/systemone"), something(), {}, kLoad, [this, web, over, isThere, beside = isBeside(), isHere, whole = isIn(before, m_ai.model, true)](const JsonAnswer &) {
+            if (!isHere || (beside && !isThere))
                 return over();
-            web->get(QUrl(m_address + "/api/ps"), {}, kAnswer, [this, over, whole](const JsonAnswer &after) {
+            web->get(QUrl(m_address + "/api/ps"), {}, kAnswer, [this, over, beside, whole](const JsonAnswer &after) {
                 over();
                 // Something else takes room now, such as a game. It isn't kept, for that
                 // passes, but until the next start the AI goes first.
-                if (after.ok() && !isIn(after, m_ai.model, whole) && works()) {
+                if (after.ok() && !(beside ? isIn(after, m_ai.model, whole) : isIn(after, model, true)) && works()) {
                     unload();
                     become(NoRoom);
                 }
@@ -412,7 +451,7 @@ QString LocalDecider::sentence() const {
         // What is known to be too little is better said before they wait for 6 GB.
         const QString doubt = m_memory > 0 && m_memory < (beside ? inMemory + 4 : inMemory) ? ' ' + tr("Yours has %1 GB, so it most likely doesn't fit.").arg(QLocale(QLocale::English).toString(m_memory, 'f', m_memory < 10 ? 1 : 0)) : QString();
         return (beside ? tr("It takes one download of %1 GB: the model d3, which Ollama gets. Your AI runs on this PC as well, so think of a graphics card with 16 GB or more for the two of them.")
-                      : tr("It takes one download of %1 GB: the model d3, which Ollama gets. It is for a graphics card with about 10 GB or more.")).arg(QLocale(QLocale::English).toString(size, 'f', 1)) + doubt;
+                      : tr("It takes one download of %1 GB: the model d3, which Ollama gets. It is for a graphics card with about 10 GB or more, and 8 GB may just do.")).arg(QLocale(QLocale::English).toString(size, 'f', 1)) + doubt;
     }
     case Fetching:
         return tr("Downloading d3: %1% of %2 GB.").arg(m_percent).arg(QLocale(QLocale::English).toString(size, 'f', 1));

@@ -102,7 +102,7 @@ public:
     // What else of an AI runs on this PC: where Ollama is, if anywhere, which model of the one
     // in use takes room here, and in which program. Nothing when it runs elsewhere.
     struct Here {
-        QString ollama, model;
+        QString ollama, model, server;
         int context = 0;
         bool isInOllama = false;
         double videoMemory = 0; // In GB; 0 when it isn't known.

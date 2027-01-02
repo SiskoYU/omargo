@@ -8,8 +8,13 @@
 static char path[4096], text[4096];
 
 int hear_load(const char *speech, const char *detector) {
-    FILE *file = fopen(speech, "r");
+    FILE *file = fopen(speech, "r"), *begun;
     (void)detector;
+    snprintf(path, sizeof path, "%s.begun", speech);
+    if ((begun = fopen(path, "a"))) {
+        fputc('+', begun);
+        fclose(begun);
+    }
     /* It is talkative, and that isn't to come between the answers. */
     puts("loading the model");
     if (!file)

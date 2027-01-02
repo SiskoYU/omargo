@@ -294,6 +294,99 @@ private slots:
             QCOMPARE(asked.size(), 1);
     }
 
+    // A few words are told the language of the time before, also where Voxtype is set to
+    // English, for that is how Omarchy always set it up.
+    void tellsOmarchysWhatWasSpokenBefore() {
+        Studio studio;
+        studio.hasOmarchys();
+        studio.understands("en");
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.setModel("omarchy");
+        voice.expectLanguage("nl");
+        voice.start(Voice::Always);
+        QTest::qWait(150);
+        studio.microphone.play(::voice(0.5) + hiss(0.4));
+        QTest::qWait(150);
+        studio.microphone.play(hiss(2));
+        QTRY_COMPARE(heard.size(), 1);
+        const QByteArrayList asked = studio.omarchysHeard();
+        QVERIFY2(!asked.isEmpty() && asked.last().endsWith(" nl"), asked.join('|').constData());
+    }
+
+    // One that can't even begin isn't started over and over while they talk.
+    void startsOmarchysNoMoreThanItHelps() {
+        Studio studio;
+        studio.hasOmarchys("unable");
+        studio.hasNoVoxtype();
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy failed(&voice, &Voice::failed);
+        QVERIFY(voice.modelTrouble().isEmpty());
+        voice.start(Voice::Always);
+        for (int i = 0; i < 20; ++i) {
+            QTest::qWait(20);
+            studio.microphone.play(::voice(0.25));
+        }
+        QTest::qWait(150);
+        studio.microphone.play(hiss(2));
+        QTRY_COMPARE(failed.size(), 1);
+        const QByteArray begun = read(studio.path("speech.gguf.begun"));
+        QVERIFY2(!begun.isEmpty() && begun.size() <= 3, begun.constData());
+        QVERIFY2(voice.modelTrouble().contains("doesn't start"), qPrintable(voice.modelTrouble()));
+        // An update can have mended it.
+        studio.hasOmarchys("Open the door.");
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.start(Voice::Always);
+        QTest::qWait(150);
+        studio.microphone.play(::voice(1) + hiss(0.4));
+        QTest::qWait(150);
+        studio.microphone.play(hiss(2));
+        QTRY_COMPARE(heard.size(), 1);
+        QVERIFY(voice.modelTrouble().isEmpty());
+    }
+
+    // The graphics card is full: once it is known, nobody waits for it again for a while.
+    void leavesAFullCardToOmarchys_data() {
+        QTest::addColumn<bool>("loadsFirst");
+        QTest::newRow("with the model loaded") << true;
+        QTest::newRow("the usual way") << false;
+    }
+    void leavesAFullCardToOmarchys() {
+        QFETCH(bool, loadsFirst);
+        Studio studio;
+        studio.hasOmarchys();
+        studio.loadsFirst();
+        if (!loadsFirst)
+            write(studio.path("unable"), {});
+        studio.hears("Open the mail.");
+        studio.understands("en, nl");
+        write(studio.path("models"), "{\"engines\":{\"whisper\":{\"models\":[{\"name\":\"small\",\"installed\":true}]}}}");
+        QByteArray all = read(studio.transcriber);
+        all.replace("if [ \"$1\" = config ]", "if [ \"$1\" = info ]; then cat models; exit; fi\nif [ \"$1\" = config ]");
+        write(studio.transcriber, all);
+        QFile::setPermissions(studio.transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        write(studio.path("full"), {});
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard);
+        voice.setModel("small");
+        QTRY_COMPARE(voice.modelState(), QString("here"));
+        voice.start(Voice::Always);
+        QByteArray tried;
+        for (int i = 0; i < 3; ++i) {
+            QTest::qWait(150);
+            studio.microphone.play(::voice(1) + hiss(0.4));
+            QTest::qWait(150);
+            studio.microphone.play(hiss(2));
+            QTRY_COMPARE(heard.size(), i + 1);
+            QCOMPARE(said(heard, i).text, QString("Open the door."));
+            const QByteArray now = read(studio.path("times")) + read(studio.path("worked"));
+            if (i == 0)
+                tried = now;
+            else
+                QCOMPARE(now, tried);
+        }
+    }
+
     // What there is to install for it changed with Omarchy, and not every language is known to all.
     void saysHowToGetIt() {
         Studio studio;
@@ -321,7 +414,9 @@ private slots:
         QVERIFY(voice.available() && changed.size() == 1 && model.size() >= 2);
         QCOMPARE(voice.recognizer(), QString("omarchy"));
         voice.setLanguage("sv");
-        QVERIFY(!voice.available());
+        // They can still go back to one that it knows.
+        QVERIFY(!voice.available() && voice.hasRecognizer());
+        QCOMPARE(voice.advice()["problem"].toString(), QString("Omarchy's speech recognition doesn't know Swedish."));
         QCOMPARE(Voice::models().first().toMap().value("id").toString(), QString("omarchy"));
     }
 
@@ -337,12 +432,18 @@ private slots:
         QTest::newRow("nothing else") << "Uh." << "";
         QTest::newRow("another language") << "Ähm, öffne um fünf Uhr den Browser." << "Öffne um fünf Uhr den Browser.";
         QTest::newRow("a word that looks like one") << "Um cinco, por favor." << "Um cinco, por favor.";
+        QTest::newRow("counting") << "Liga para nove, um, dois, três." << "Liga para nove, um, dois, três.";
+        QTest::newRow("counting, and a sound") << "Uh, nove, um, eh, dois." << "Nove, um, dois.";
         QTest::newRow("a word that begins like one") << "Open the umbrella, hum along." << "Open the umbrella, hum along.";
     }
     void leavesOutSoundsThatAreNoWords() {
         QFETCH(QString, heard);
         QFETCH(QString, text);
         QCOMPARE(Hearing::withoutFillers(heard), text);
+        QCOMPARE(Hearing::withoutFillers("Um."), QString());
+        QCOMPARE(Hearing::withoutFillers("Um.", "pt"), QString("Um."));
+        QCOMPARE(Hearing::withoutFillers("Nove, um.", "pt"), QString("Nove, um."));
+        QCOMPARE(Hearing::withoutFillers("Nove, um.", "en"), QString("Nove."));
     }
 
     // A model that is quick without a graphics card: as the one they chose, and instead of a
@@ -1754,6 +1855,7 @@ private slots:
         QFETCH(QString, message);
         for (const Voice::Mode mode : {Voice::Held, Voice::Always}) {
             Studio studio;
+            Voice::hasCommand = [](const QString &command) { return command == "omarchy-voxtype-model"; };
             if (transcriber == "#")
                 write(studio.transcriber, "#!/no/such/interpreter\n");
             else
@@ -1785,6 +1887,7 @@ private slots:
 
     void saysWhatIsMissing() {
         Studio studio;
+        Voice::hasCommand = [](const QString &command) { return command == "omarchy-install-dictation-voxtype"; };
         const QString later = studio.path("later");
         Voice voice(&studio.microphone, later, FakeMicrophone::detect);
         QSignalSpy available(&voice, &Voice::availableChanged), failed(&voice, &Voice::failed), heard(&voice, &Voice::heard);

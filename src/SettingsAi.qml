@@ -454,7 +454,7 @@ SettingsPage {
         sign: "monitor"
         visible: settings.decides === "gemini"
         title: qsTr("Quick look at the screen")
-        about: qsTr("Omargo also asks Gemini whether something is done, and whether what it waits for has come up. That often saves a second, and when it isn't sure your AI looks, as always. It also notices when a part of what you asked plainly went wrong. For this a picture of your screen goes to Google, with what you asked, also just before that, and what Omargo did for it. Private apps are left out. With a key without billing Google may use what it gets to improve its products.")
+        about: qsTr("Omargo also asks Gemini whether something is done, and whether what it waits for has come up. That often saves a second, and when it isn't sure your AI looks, as always. It also notices when a part of what you asked plainly went wrong. For this a picture of your screen goes to Google, with what you asked, also just before that, and what Omargo did for it. When a button isn't called what your AI says, it gets the names of what can be clicked there too. Private apps are left out. With a key without billing Google may use what it gets to improve its products.")
         end: OnOff {
             objectName: "glances"
             text: qsTr("Quick look at the screen")

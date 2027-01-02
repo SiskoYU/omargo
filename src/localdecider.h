@@ -45,7 +45,8 @@ public:
         QString model;
         int context = 0;
         bool isElsewhere = false; // Not in Ollama, but in another program on this PC.
-        bool operator==(const Ai &other) const { return model == other.model && context == other.context && isElsewhere == other.isElsewhere; }
+        QString server = {}; // Where that one is, with its "/v1".
+        bool operator==(const Ai &other) const { return model == other.model && context == other.context && isElsewhere == other.isElsewhere && server == other.server; }
     };
     // Asks it something made up the way it is always asked, and says whether it understood
     // that and how long it took, in milliseconds. A problem is for the user to read.
@@ -78,10 +79,15 @@ public:
     void look(bool anew = false);
     void fetch();
     void stopFetching();
-    // Somebody begins to talk. It is loaded when it isn't, but not before the AI is.
+    // Somebody begins to talk. It is loaded when it isn't, but not before the AI is. When Ollama
+    // wasn't there the last time, it may have come since.
     void getReady();
-    // How long it waits before it looks again whether that one is there.
-    void setPause(int milliseconds) { m_pause = milliseconds; }
+    // How long it waits before it looks again whether that one is there, and how long
+    // before it looks again for Ollama.
+    void setPause(int milliseconds, int forOllama = 15000) {
+        m_pause = milliseconds;
+        m_pauseForOllama = forOllama;
+    }
 
     // Answers as one of the others does: {"answers": …}, or with status 0 when it takes too
     // long, or isn't loaded: {"unloaded": true}. Who deletes what this gives back stops it, and isn't answered.
@@ -97,6 +103,9 @@ signals:
 
 private:
     QString verdict() const { return m_digest + '|' + m_ai.model + '|' + QString::number(m_ai.context); }
+    // What was being found out is of no use any more, and what comes of it isn't heard.
+    void drop();
+    void begin();
     void tryOut();
     void become(State state, const QString &problem = {});
     void conclude(State state, int took);
@@ -107,6 +116,7 @@ private:
     void judge(int left, int quickest);
     void unload();
     void afterTheAi(JsonRequests *web, int tries);
+    bool isBeside() const { return !m_ai.model.isEmpty() && !m_ai.isElsewhere; }
     static QJsonObject something();
     // Whole: with nothing of it left to the processor.
     static bool isIn(const JsonAnswer &answer, const QString &model, bool whole = false);
@@ -120,9 +130,13 @@ private:
     State m_state = Unknown;
     QString m_address, m_digest, m_problem;
     Ai m_ai;
-    int m_took = 0, m_percent = 0, m_pause = 2000;
+    int m_took = 0, m_percent = 0, m_pause = 2000, m_pauseForOllama = 15000;
     // What is found out now goes with this one.
     JsonRequests *m_web = nullptr;
+    int m_round = 0;
+    QElapsedTimer m_looked;
+    bool m_isWanted = false; // As soon as it is known to work.
+    bool m_mayBeLoaded = false; // By Omargo.
     QTimer m_later;
     QNetworkAccessManager m_network;
     QPointer<QNetworkReply> m_fetch;

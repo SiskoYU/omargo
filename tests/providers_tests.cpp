@@ -788,6 +788,13 @@ private slots:
         QTRY_COMPARE(state(providers, "llamacpp"), QString("ready"));
         here = providers.here();
         QVERIFY(here.model == "some.gguf" && !here.isInOllama && here.ollama == server.address());
+        QCOMPARE(here.server, llama.address() + "/v1");
+        // Ollama by its other door is still the same Ollama.
+        desk.settings.setProviderOption("custom", "address", server.address() + "/v1");
+        desk.settings.setProviderOption("custom", "model", "eyes:8b");
+        desk.settings.setProvider("custom");
+        here = providers.here();
+        QVERIFY2(here.model == "eyes:8b" && here.isInOllama && here.context == 0, qPrintable(here.model));
         // One on another PC takes none, and isn't asked to decide either.
         desk.settings.setProviderOption("ollama", "address", "http://192.0.2.7:11434");
         desk.settings.setProvider("ollama");

@@ -33,7 +33,10 @@ RowLayout {
         objectName: "speechModel"
         Layout.fillWidth: true
         visible: picker.hasVoxtype
-        choices: [{ id: "", name: qsTr("As set in Voxtype") }].concat(voice.models())
+        choices: {
+            void voice.recognizer; // Omarchy's may have come.
+            return [{ id: "", name: qsTr("As set in Voxtype") }].concat(voice.models());
+        }
         value: settings.speechModel
         Accessible.name: qsTr("How well it understands you") + ", " + text
         onPicked: id => settings.speechModel = id

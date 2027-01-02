@@ -53,12 +53,14 @@ public:
 
     // In GB, and how large each model is.
     double room = 24;
+    double taken = 0; // By a model in another program, which loads that when it is asked something.
     QMap<QString, double> models{{"ai:9b", 8}};
     bool has = false, tooOld = false;
     int after = 5; // Milliseconds for one question.
     double whole = 0.9; // That what came out is all that they want.
     QString digest = "first";
     QStringList asked, loaded;
+    QList<int> contexts; // That the AI was loaded with, or -1.
     QList<QJsonObject> questions; // What came with each request to decide.
     // What is picked of a question with these criteria, and how surely.
     std::function<QPair<QString, double>(const QString &id, const QJsonObject &question, const QString &state)> picks = [](const QString &id, const QJsonObject &question, const QString &state) {
@@ -86,10 +88,10 @@ private:
     void load(const QString &model) {
         if (loaded.contains(model))
             return;
-        double taken = 0;
+        double all = taken;
         for (const QString &one : std::as_const(loaded))
-            taken += sizeOf(one);
-        if (!loaded.isEmpty() && sizeOf(model) > 0.8 * (room - taken))
+            all += sizeOf(one);
+        if (!loaded.isEmpty() && sizeOf(model) > 0.8 * (room - all))
             loaded.clear();
         loaded << model;
     }
@@ -107,13 +109,17 @@ private:
         } else if (path == "/api/ps") {
             QJsonArray all;
             for (const QString &one : std::as_const(loaded))
-                all << QJsonObject{{"name", one}, {"model", one}, {"size", sizeOf(one)}, {"size_vram", qMin(room, sizeOf(one))}};
+                all << QJsonObject{{"name", one}, {"model", one}, {"size", sizeOf(one)}, {"size_vram", qMin(room - taken, sizeOf(one))}};
             send(socket, 200, {{"models", all}});
         } else if (path == "/api/generate") {
             if (body["keep_alive"].toInt(1) == 0)
                 loaded.removeAll(model);
             send(socket, 200, {{"done", true}});
+        } else if (path == "/v1/chat/completions") {
+            taken = sizeOf(model);
+            send(socket, 200, {{"choices", QJsonArray()}});
         } else if (path == "/api/chat") {
+            contexts << body["options"].toObject().value("num_ctx").toInt(-1);
             load(model);
             send(socket, 200, {{"done", true}});
         } else if (path == "/api/pull") {

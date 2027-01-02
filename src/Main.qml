@@ -55,7 +55,12 @@ QtObject {
         target: main.settingsWindow
         ignoreUnknownSignals: true
         function onPreviewWanted() { main.openSidebar(true); }
-        function onWelcomeWanted(checks) { main.openWelcome(checks); }
+        function onWelcomeWanted(checks) {
+            if (checks)
+                main.openCheck();
+            else
+                main.openWelcome();
+        }
     }
 
     // And for the introduction.
@@ -95,9 +100,15 @@ QtObject {
         settingsWindow.come();
     }
 
-    function openWelcome(checks: bool) {
+    // Also by its name from main.cpp, which takes it to have no arguments.
+    function openWelcome() {
         welcomeLoader.active = true;
-        welcome.come(checks);
+        welcome.come(false);
+    }
+
+    function openCheck() {
+        welcomeLoader.active = true;
+        welcome.come(true);
     }
 
     // With made-up steps for a look at it, or with those of the task.

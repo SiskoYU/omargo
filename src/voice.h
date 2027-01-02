@@ -33,6 +33,8 @@ class Voice : public QObject {
     // What turns speech into text as things are now: "voxtype", "parakeet" (by Voxtype),
     // "omarchy", or empty when nothing does.
     Q_PROPERTY(QString recognizer READ recognizer NOTIFY modelChanged)
+    // Whether there is one at all, also when it doesn't know the chosen language.
+    Q_PROPERTY(bool hasRecognizer READ hasRecognizer NOTIFY modelChanged)
 
 public:
     enum Mode {
@@ -74,11 +76,13 @@ public:
     bool available() const;
     // What is missing, for the user: which program, and how to get it.
     QString missing() const;
-    // How to get one that knows this language, or any when it is empty: {name, command, note}.
+    // How to get one that knows this language, or any when it is empty: {name, command, note}, and
+    // the other one also a problem: why what there is won't do.
     // Omarchy has one of its own after 4.6, and had Voxtype until then.
     static QVariantMap advice(const QString &language);
     Q_INVOKABLE QVariantMap advice() const;
     QString recognizer() const;
+    bool hasRecognizer() const;
     Q_INVOKABLE bool hasVoxtype() const;
     // Looks again at what there is: the user may have installed something.
     Q_INVOKABLE void lookAgain();

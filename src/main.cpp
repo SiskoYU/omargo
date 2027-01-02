@@ -176,7 +176,7 @@ int run(int argc, char *argv[]) {
     decider.here()->setBusy([&] { return assistant.busy() || providers.isTryingOut(); });
     const auto shareCard = [&] {
         const Providers::Here here = providers.here();
-        decider.here()->setPlace(here.ollama, {here.model, here.context, !here.isInOllama}, here.videoMemory);
+        decider.here()->setPlace(here.ollama, {here.model, here.context, !here.isInOllama, here.server}, here.videoMemory);
     };
     QObject::connect(&providers, &Providers::changed, decider.here(), shareCard);
     QObject::connect(&settings, &Settings::changed, decider.here(), shareCard);
@@ -321,7 +321,7 @@ int run(int argc, char *argv[]) {
     else {
         QObject *main = engine.rootObjects().constFirst();
         if (!Cli::startsHidden(arguments))
-            QMetaObject::invokeMethod(main, "openWelcome");
+            QMetaObject::invokeMethod(main, "openWelcome"); // As UiTests does it.
         if (auto *panel = main->property("panel").value<QObject *>())
             QMetaObject::invokeMethod(panel, "warmUp");
         if (startedAgain)

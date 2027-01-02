@@ -160,7 +160,8 @@ struct Ui {
         emit assistant.settingsRequested();
         return settingsWindow() && QTest::qWaitForWindowExposed(settingsWindow()) && QTest::qWaitForWindowActive(settingsWindow());
     }
-    void openWelcome(bool checks = false) { QMetaObject::invokeMethod(engine.rootObjects().constFirst(), "openWelcome", Q_ARG(bool, checks)); }
+    // As main.cpp does it at the first start.
+    void openWelcome() { QVERIFY(QMetaObject::invokeMethod(engine.rootObjects().constFirst(), "openWelcome")); }
     // On the page with the AIs: this one, in its group, and also what is folded away under it.
     void look(const QString &ai, bool unfolded = false) {
         QMetaObject::invokeMethod(inSettings("header-" + ai), "clicked");
@@ -1918,6 +1919,35 @@ private slots:
         QMetaObject::invokeMethod(part("setUpAgain"), "clicked");
         QCOMPARE(ui.fakes.voice.looked, looked + 1);
 
+        // It is there after that, with all that belongs to it.
+        ui.fakes.voice.available = ui.fakes.voice.writes = ui.fakes.voice.voxtype = true;
+        ui.fakes.voice.lookAgain();
+        QTRY_COMPARE(now("setUpVoice"), QString("good"));
+        QTRY_VERIFY(shown("speechModel") && shown("setUpLanguage") && !copies());
+        // What is here doesn't know the chosen language, and then they can choose another one.
+        ui.fakes.voice.available = ui.fakes.voice.writes = ui.fakes.voice.voxtype = ui.fakes.voice.knows = false;
+        ui.fakes.voice.lookAgain();
+        QTRY_COMPARE(now("setUpVoice"), QString("needs"));
+        QVERIFY2(says("setUpVoice").startsWith("Omarchy's speech recognition doesn't know Swedish. Choose another language here, or install Voxtype, which does."), qPrintable(says("setUpVoice")));
+        QTRY_VERIFY(shown("setUpLanguage") && copies());
+        picture("language");
+        ui.fakes.voice.writes = ui.fakes.voice.voxtype = false;
+        ui.fakes.voice.knows = true;
+        ui.fakes.voice.lookAgain();
+
+        // What the keyboard goes to comes into sight.
+        window->resize(720, 620);
+        QQuickItem *scroller = part("scroller");
+        QTRY_VERIFY(scroller->property("contentHeight").toReal() > scroller->height() + 50);
+        scroller->setProperty("contentY", 0);
+        part("setUpAgain")->forceActiveFocus(Qt::TabFocusReason);
+        const auto inSight = [&] {
+            const qreal top = part("setUpAgain")->mapToItem(scroller, QPointF(0, 0)).y();
+            return top >= 0 && top + part("setUpAgain")->height() <= scroller->height();
+        };
+        QTRY_VERIFY(inSight());
+        window->resize(720, 1000);
+
         // Somebody else's AI, that hears.
         ui.fakes.voice.available = true;
         ui.providers.change("codex", {{"state", "ready"}, {"hears", true}});
@@ -1925,13 +1955,31 @@ private slots:
         ui.fakes.voice.lookAgain();
         QTRY_COMPARE(now("setUpVoice"), QString("extra"));
         QVERIFY(says("setUpVoice").startsWith("Codex hears what you say"));
-        QCOMPARE(says("setUpLeaves").section('\n', 0, 0), QString("To OpenAI: pictures of your screen, what you ask and the sound of it."));
+        QCOMPARE(says("setUpLeaves").section('\n', 0, 0), QString("To OpenAI: pictures of your screen, the titles of your open windows and what is in the one in front, the names of your apps, your own instructions, what you ask, and the sound of it."));
         ui.settings.setDecides("gemini");
         QCOMPARE(now("setUpQuick"), QString("extra"));
         ui.fakes.decider.hasKey = ui.fakes.decider.mayLook = true;
         emit ui.fakes.decider.changed();
         QTRY_COMPARE(now("setUpQuick"), QString("good"));
-        QCOMPARE(says("setUpLeaves").section('\n', 1, 1), QString("To Google: what you say, the names of your apps, and pictures of your screen."));
+        QCOMPARE(says("setUpLeaves").section('\n', 1, 1), QString("To Google: what you say, the names of your apps, pictures of your screen, and the names of what can be clicked there."));
+
+        picture("leaves");
+        // One that hears and isn't OpenAI's, next to a voice of ChatGPT, and a program here that
+        // may use a model on another PC.
+        ui.fakes.speaker.setProperty("voices", QVariantList{QVariantMap{{"id", "marin"}, {"name", "ChatGPT: Marin"}}});
+        QVERIFY(!says("setUpLeaves").contains("with a voice of ChatGPT"));
+        ui.providers.change("llamacpp", {{"id", "lmstudio"}, {"name", "LM Studio"}, {"state", "ready"}});
+        ui.settings.setProvider("lmstudio");
+        QTRY_VERIFY2(says("setUpLeaves").startsWith("Your AI gets everything on this PC, unless LM Studio"), qPrintable(says("setUpLeaves")));
+        QVERIFY(says("setUpLeaves").contains("To OpenAI: the answers that Omargo says aloud"));
+        // In another look, and from right to left.
+        QVERIFY(QDir(ui.home.path()).mkpath("theme"));
+        QVERIFY(write(ui.home.filePath("theme/colors.toml"), "accent = \"#1e66f5\"\nbackground = \"#eff1f5\"\nforeground = \"#4c4f69\"\n"));
+        QTRY_COMPARE(ui.theme.accent(), QColor("#1e66f5"));
+        QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+        QTRY_VERIFY(part("setUpAgain")->mapToScene({0, 0}).x() > window->width() / 2);
+        picture("light-reversed");
+        QGuiApplication::setLayoutDirection(Qt::LeftToRight);
 
         // What there is to do is done in Settings, at the right place, and this stays.
         ui.settings.setDecides("");
@@ -4696,13 +4744,13 @@ private slots:
 
         // One that hears may still be at work after another was chosen.
         QVERIFY(!ui.inSettings("hearing")->isVisible());
-        QVERIFY(about("hearing").contains("on this PC, and the AI gets only the text"));
+        QVERIFY(about("hearing").contains("This PC turns what you say into text, and the AI gets only the text"));
         ui.providers.setProperty("hearsNow", true);
         QVERIFY(ui.inSettings("hearing")->isVisible());
         QVERIFY(about("hearing").contains("still working gets the sound"));
         ui.settings.setHearing("here");
         QVERIFY(ui.inSettings("hearing")->isVisible());
-        QVERIFY(about("hearing").contains("on this PC, and the AI gets only the text"));
+        QVERIFY(about("hearing").contains("This PC turns what you say into text, and the AI gets only the text"));
 
         QVERIFY(ui.inSettings("wordsStayHere")->isVisible() && !ui.inSettings("whereWordsGo")->isVisible());
         ui.fakes.speaker.setProperty("voices", QVariantList{QVariantMap{{"id", "marin"}, {"name", "ChatGPT: Marin"}}});

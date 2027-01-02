@@ -27,7 +27,8 @@ const QStringList &languages();
 bool knows(const QString &language);
 
 // "Uh, open the, um, browser" as "Open the, browser": this one writes down every sound.
-QString withoutFillers(const QString &text);
+// The language, when it is known: what is such a sound in one is a word in another.
+QString withoutFillers(const QString &text, const QString &language = {});
 
 // What `omargo hear` does: says READY, takes a number of samples and then those as floats,
 // 16000 a second, and answers with a line of JSON. Arguments: the three files, and the

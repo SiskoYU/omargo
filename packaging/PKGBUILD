@@ -2,7 +2,7 @@
 # installs the release of this version, once there is one. CI reads the
 # dependencies from here too, so this is the one list of what Omargo needs.
 pkgname=omargo
-pkgver=0.1.3
+pkgver=0.1.4
 pkgrel=1
 pkgdesc="Control your Omarchy & Hyprland computer by voice or text, with your own AI"
 arch=(x86_64 aarch64)

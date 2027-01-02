@@ -46,12 +46,26 @@ const QStringList &Hearing::languages() {
 
 bool Hearing::knows(const QString &language) { return languages().contains(language.section('-', 0, 0)); }
 
-QString Hearing::withoutFillers(const QString &text) {
+QString Hearing::withoutFillers(const QString &text, const QString &language) {
     // Some of these are words in another language, such as the "um" of "um fünf Uhr". It sets
     // the sound apart with commas, and the word it doesn't.
     static const QRegularExpression::PatternOptions options = QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption;
     static const QRegularExpression within(",\\s*(u+h+m*|u+m+|e+r+m+|e+h+m*|e+u+h+m*|ä+h+m*|ö+h+m*|h+m+)(?=[,.!?…]|$)", options);
     static const QRegularExpression first("(^|[.!?…]\\s+)(u+h+m*|u+m+|e+r+m+|e+h+m*|e+u+h+m*|ä+h+m*|ö+h+m*|h+m+)(?:[,.!?…]+\\s*|$)(\\p{L}?)", options);
+    // But "um" is also one, and counting has commas as well: "um, dois, três".
+    static const QRegularExpression counts("\\b(dois|duas|tr[êe]s|quatro|cinco|seis|sete|oito|nove|dez)\\b", options);
+    if (language.section('-', 0, 0) == "pt" || (language.isEmpty() && counts.match(text).hasMatch())) {
+        static const QRegularExpression one("\\bum\\b", options);
+        // Something that no pattern here knows, until they have been at it.
+        static const QString kept = QStringLiteral("\uE000");
+        QStringList those;
+        for (auto found = one.globalMatch(text); found.hasNext();)
+            those << found.next().captured();
+        QString clean = withoutFillers(QString(text).replace(one, kept), QStringLiteral("any"));
+        for (const QString &that : std::as_const(those))
+            clean.replace(clean.indexOf(kept), 1, that);
+        return clean;
+    }
     QString clean = text, before;
     // Two in a row leave another one at the beginning.
     while (clean != before) {

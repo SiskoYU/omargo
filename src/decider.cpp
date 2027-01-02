@@ -245,7 +245,9 @@ void Decider::ask(const QString &said, Apps &apps, const QList<Window> &windows,
     }
     // Nobody needs the one before it any more, but whoever waits for it is told.
     answer({});
-    delete m_asking;
+    // It may be the one whose answer this comes from.
+    if (m_asking)
+        m_asking->deleteLater();
     m_asked = about;
     m_busy = true;
     m_since.start();
@@ -411,9 +413,13 @@ void Decider::tryHere(const std::function<void(bool right, int took, const QStri
         app[kind] = QString();
     QJsonObject all = questions(*std::make_unique<Apps>(QStringList{QStringLiteral(":/no-apps")}), {});
     all["app"] = choice("Which app do they want to open? They may say what it is for, or its name may be written down wrong.", app);
+    static constexpr int patience = 60000;
     const auto since = std::make_shared<QElapsedTimer>();
     since->start();
-    askHere(stateOf(QStringLiteral("Start the calculator for me, please"), {"Web Browser", "Text Editor"}), all, 60000, [since, done](const JsonAnswer &reply) {
+    askHere(stateOf(QStringLiteral("Start the calculator for me, please"), {"Web Browser", "Text Editor"}), all, patience, [since, done](const JsonAnswer &reply) {
+        // It is at work all that time, so it is only slow.
+        if (reply.status == 0 && since->elapsed() >= patience * 9 / 10)
+            return done(false, int(since->elapsed()), {});
         if (!reply.ok())
             return done(false, 0, reply.status == 0 ? tr("It didn't answer.") : tr("It didn't work. Ollama says: %1").arg(reply.status));
         const QJsonObject answers = reply.body.value("answers").toObject();

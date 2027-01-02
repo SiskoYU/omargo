@@ -121,7 +121,7 @@ private slots:
         QTRY_COMPARE(place.state(), QString("missing"));
     }
 
-    // Both have to fit, whichever of them is there first, and then it has to be quick.
+    // Both have to fit, with the AI there first, and then it has to be quick.
     void isTriedOut_data() {
         QTest::addColumn<double>("room");
         QTest::addColumn<double>("ai");
@@ -136,7 +136,8 @@ private slots:
         // An AI that finds no room beside it has it put away, and then it comes after the AI.
         QTest::newRow("only after the AI") << 23.5 << 13.5 << false << 5 << "works";
         QTest::newRow("only before the AI") << 15.2 << 6.2 << false << 5 << "no_room";
-        QTest::newRow("the AI is in another program") << 12.0 << 8.0 << true << 5 << "works";
+        QTest::newRow("the AI is in another program") << 24.0 << 8.0 << true << 5 << "works";
+        QTest::newRow("no room beside another program") << 12.0 << 8.0 << true << 5 << "no_room";
     }
     void isTriedOut() {
         QFETCH(double, room);
@@ -150,7 +151,7 @@ private slots:
         place.ollama.after = after;
         place.ollama.models["ai:9b"] = ai;
         if (ai > 0)
-            place.ai = {"ai:9b", 32768, elsewhere};
+            place.ai = {"ai:9b", elsewhere ? 0 : 32768, elsewhere, elsewhere ? place.ollama.address() + "/v1" : QString()};
         place.begin(400);
         QTRY_COMPARE(place.state(), state);
         QCOMPARE(place.decider->hasKey(), state == "works");
@@ -170,6 +171,92 @@ private slots:
         place.begin(400);
         QTRY_VERIFY(place.ollama.times("/v1/systemone") > asked);
         QTRY_COMPARE(place.state(), state);
+    }
+
+    // What doesn't know what it is asked takes no room, and isn't tried at each start.
+    void isLeftAloneWhenItDoesNotUnderstand() {
+        Place place;
+        place.ollama.has = true;
+        place.ollama.picks = [](const QString &, const QJsonObject &, const QString &) { return QPair<QString, double>("none", 0.9); };
+        place.begin();
+        QTRY_COMPARE(place.state(), QString("failed"));
+        QVERIFY2(place.decider->hereSays().contains("didn't understand"), qPrintable(place.decider->hereSays()));
+        QTRY_VERIFY(!place.ollama.isLoaded(LocalDecider::model));
+        const int asked = place.ollama.times("/v1/systemone");
+        place.decider.reset();
+        place.begin();
+        QTRY_COMPARE(place.state(), QString("failed"));
+        QVERIFY(place.decider->hereSays().contains("didn't understand"));
+        QCOMPARE(place.ollama.times("/v1/systemone"), asked);
+    }
+
+    // One that takes forever is slow, and isn't given another forever.
+    void isSlowWhenItNeverAnswers() {
+        Place place;
+        place.ollama.has = true;
+        LocalDecider here(&place.settings, 400);
+        int tries = 0;
+        here.setTrial([&tries](const auto &done) {
+            ++tries;
+            done(false, 60000, {});
+        });
+        here.setOn(true);
+        here.setPlace(place.ollama.address(), {});
+        QTRY_COMPARE(here.state(), LocalDecider::Slow);
+        QCOMPARE(tries, 1);
+        QTRY_VERIFY(!place.ollama.isLoaded(LocalDecider::model));
+        // And what goes wrong leaves it in memory no more than that.
+        here.setTrial([](const auto &done) { done(false, 0, "It didn't answer."); });
+        here.look(true);
+        QTRY_COMPARE(here.state(), LocalDecider::Failed);
+        QTRY_VERIFY(!place.ollama.isLoaded(LocalDecider::model));
+    }
+
+    // Another AI while the one before is tried: nothing of that is kept for this one.
+    void startsAnewWithAnotherAi() {
+        Place place;
+        place.ollama.has = true;
+        place.ollama.room = 24;
+        place.ollama.models = {{"ai:9b", 8}, {"ai:30b", 20}};
+        LocalDecider here(&place.settings, 400);
+        std::function<void(bool, int, const QString &)> tried;
+        here.setTrial([&tried](const auto &done) { tried = done; });
+        here.setOn(true);
+        here.setPlace(place.ollama.address(), {"ai:9b", 32768});
+        QTRY_VERIFY(tried);
+        here.setPlace(place.ollama.address(), {"ai:30b", 32768});
+        std::exchange(tried, {})(true, 100, {});
+        QCOMPARE(here.state(), LocalDecider::Trying);
+        QTRY_COMPARE(here.state(), LocalDecider::NoRoom);
+        // And when it goes wrong for the first, the second still gets its own.
+        here.setPlace(place.ollama.address(), {});
+        QTRY_VERIFY(tried);
+        tried(true, 100, {});
+        QCOMPARE(here.state(), LocalDecider::Works);
+    }
+
+    // At login Ollama can be later than Omargo, or they only start it when they need it.
+    void findsOllamaWhenItComesLater() {
+        Place place;
+        place.ollama.has = true;
+        place.begin();
+        QTRY_COMPARE(place.state(), QString("works"));
+        place.decider.reset();
+        const quint16 port = place.ollama.serverPort();
+        const QString address = place.ollama.address();
+        place.ollama.close();
+        place.decider = std::make_unique<Decider>(&place.settings, nullptr);
+        place.decider->here()->setPause(50, 100);
+        place.decider->here()->setPlace(address, {});
+        QTRY_COMPARE(place.state(), QString("no_ollama"));
+        place.ollama.loaded.clear();
+        QVERIFY(place.ollama.listen(QHostAddress::LocalHost, port));
+        QTest::qWait(150);
+        QCOMPARE(place.state(), QString("no_ollama"));
+        // They begin to talk.
+        place.decider->warmUp();
+        QTRY_COMPARE(place.state(), QString("works"));
+        QTRY_VERIFY(place.ollama.isLoaded(LocalDecider::model));
     }
 
     void waitsUntilNothingElseGoesOn() {

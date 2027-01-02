@@ -2152,8 +2152,11 @@ Providers::Here Providers::here() const {
     if (!kind || qstrcmp(kind->kind, "local") != 0 || (id != "omarchy" && reachOf(d->addressOf(*entry)) != Reach::ThisPc))
         return here;
     here.model = d->chosen(*entry);
-    here.isInOllama = id == "ollama";
-    here.context = here.isInOllama ? d->inEffect(*entry).context : 0;
+    here.server = d->serviceOf(*entry);
+    // Ollama can be given as another server too, and is the same one then.
+    const QUrl server(here.server), same(here.ollama);
+    here.isInOllama = id == "ollama" || (server.port(80) == same.port(80) && reachOf(here.server) == Reach::ThisPc);
+    here.context = id == "ollama" ? d->inEffect(*entry).context : 0;
     return here;
 }
 

@@ -12,6 +12,7 @@ ColumnLayout {
     readonly property bool isHere: hasAi && !ai.leavesPc
     readonly property bool aiHears: hasAi && !!ai.hears && settings.hearing === "ai"
     readonly property bool writes: voice.recognizer !== ""
+    readonly property bool isBroken: voice.modelTrouble !== "" && !model.hasVoxtype
     readonly property var advice: {
         void voice.recognizer, settings.speechLanguage;
         return voice.advice();
@@ -93,8 +94,8 @@ ColumnLayout {
             ColumnLayout {
                 id: below
                 Layout.fillWidth: true
-                Layout.topMargin: 8
-                visible: visibleChildren.length > 0
+                // Hidden itself it wouldn't hear of one that comes back.
+                Layout.topMargin: visibleChildren.length > 0 ? 8 : 0
                 spacing: 8
             }
         }
@@ -112,9 +113,11 @@ ColumnLayout {
 
     Step {
         objectName: "setUpVoice"
-        now: list.writes ? "good" : list.aiHears ? "extra" : "needs"
+        now: list.writes && !list.isBroken ? "good" : list.aiHears ? "extra" : "needs"
         what: qsTr("Talking to it")
-        about: list.writes ? (list.aiHears ? qsTr("%1 hears what you say, and this PC writes it down as well, for “stop” and for what needs no AI.").arg(list.ai.name) : qsTr("What you say is turned into text on this PC.")) + " " + model.about
+        about: list.isBroken ? model.about
+             : list.writes ? (list.aiHears ? qsTr("%1 hears what you say, and this PC writes it down as well, for “stop” and for what needs no AI.").arg(list.ai.name) : qsTr("What you say is turned into text on this PC.")) + " " + model.about
+             : list.advice.problem ? list.advice.problem + " " + qsTr("Choose another language here, or install %1, which does.").arg(list.advice.name) + (list.advice.note ? " " + list.advice.note : "")
              : (list.aiHears ? qsTr("%1 hears what you say, so you can talk already. With something on this PC that turns speech into text, “stop” works at once too, and “open the browser” needs no AI. %2 does that.").arg(list.ai.name).arg(list.advice.name)
                              : qsTr("Nothing on this PC turns what you say into text yet, so for now you can only type. %1 does that, and the sound stays on this PC.").arg(list.advice.name))
                + (list.advice.note ? " " + list.advice.note : "") + " " + qsTr("A speech model comes with it.")
@@ -127,7 +130,7 @@ ColumnLayout {
         }
         RowLayout {
             Layout.fillWidth: true
-            visible: voice.available
+            visible: voice.available || voice.hasRecognizer
             spacing: 12
             Words {
                 Layout.fillWidth: true
@@ -162,14 +165,26 @@ ColumnLayout {
         what: qsTr("What leaves this PC")
         about: {
             const all = [];
-            if (!list.isHere)
-                all.push(list.aiHears ? qsTr("To %1: pictures of your screen, what you ask and the sound of it.").arg(list.ai.maker || list.ai.name)
-                                      : qsTr("To %1: pictures of your screen and what you ask.").arg(list.ai.maker || list.ai.name));
+            if (!list.isHere) {
+                // As the page that asks for a yes has it.
+                const what = [qsTr("pictures of your screen"), qsTr("the titles of your open windows and what is in the one in front"), qsTr("your own instructions"), qsTr("what you ask")];
+                if (list.ai.kind !== "local")
+                    what.splice(2, 0, qsTr("the names of your apps"));
+                if (list.aiHears)
+                    what.push(qsTr("the sound of it"));
+                const last = what.pop();
+                all.push(qsTr("To %1: %2, and %3.").arg(list.ai.maker || list.ai.name).arg(what.join(", ")).arg(last));
+            }
             if (list.helper !== "")
-                all.push(decider.mayLook ? qsTr("To %1: what you say, the names of your apps, and pictures of your screen.").arg(list.helper) : qsTr("To %1: what you say, and the names of your apps.").arg(list.helper));
-            if (list.isHere && list.speaksElsewhere)
+                all.push(decider.mayLook ? qsTr("To %1: what you say, the names of your apps, pictures of your screen, and the names of what can be clicked there.").arg(list.helper)
+                                         : qsTr("To %1: what you say, and the names of your apps.").arg(list.helper));
+            if (list.speaksElsewhere && list.ai.maker !== "OpenAI")
                 all.push(qsTr("To OpenAI: the answers that Omargo says aloud with a voice of ChatGPT."));
-            return all.length > 0 ? all.join("\n") + "\n" + qsTr("Private apps are left out.") : qsTr("Nothing. Your AI is on this PC, and so is all that works with it.");
+            if (all.length > 0)
+                all.push(qsTr("Private apps are left out."));
+            if (list.isHere && list.ai.id === "lmstudio")
+                all.unshift(qsTr("Your AI gets everything on this PC, unless LM Studio uses a model on another of your computers through LM Link."));
+            return all.length > 0 ? all.join("\n") : qsTr("Nothing. Your AI is on this PC, and so is all that works with it.");
         }
     }
 

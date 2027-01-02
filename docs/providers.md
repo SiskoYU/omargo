@@ -119,9 +119,9 @@ For a PC with room on its graphics card for two models: your AI for the hard par
 
 Choose **On this PC** under **Quick help with simple requests**. Omargo then tells you what is missing, downloads [d3](https://ollama.com/library/d3) through your Ollama when you press the button (5.8 GB, Apache 2.0 license), and tries it out.
 
-- **What it takes:** Ollama 0.40.9 or newer and about 7.3 GB of memory on the graphics card, on top of what your AI takes if that runs on the same card. With an AI of 9 billion parameters that means a card of 16 GB or more. With a plan or an API key d3 has the card to itself, and 8 GB can be enough.
-- **Omargo goes by what comes of it, not by a list of cards.** It loads your AI and d3 in both orders and looks whether both stay, and then whether d3 picks an app from a made-up list of 62 within a second. Only then it is used. Otherwise it says why, and your AI does everything as before. It is tried again when you choose another AI, when d3 has an update, or when you press **Try again**.
-- **Your AI goes first.** When there is no longer room for both, such as next to a game, d3 makes way until you start Omargo again.
+- **What it takes:** Ollama 0.40.9 or newer and about 7.3 GB of memory on the graphics card, on top of what your AI takes if that runs on the same card. With an AI of 9 billion parameters that means a card of 16 GB or more. With a plan or an API key d3 has the card to itself: think of 10 GB or more, and 8 GB may just do.
+- **Omargo goes by what comes of it, not by a list of cards.** It loads your AI and then d3 beside it, looks whether there is room for both, and then whether d3 picks an app from a made-up list of 62 within a second. Only then it is used. Otherwise it says why, and your AI does everything as before. It is tried again when you choose another AI, when d3 has an update, or when you press **Try again**.
+- **Your AI goes first.** It is loaded first, and when there is no longer room for both, such as next to a game, d3 makes way until you start Omargo again. Of an AI in another program than Ollama, such as LM Studio, Omargo can only see what room it leaves. It gets a head start of ten seconds there.
 - **It is asked in steps:** What kind of thing it is, then which app or window, and then whether that is all you asked for. That last question keeps *"install Krita"* from only opening Krita. Each answer takes at least 70% certainty, and the last one 80%.
 - **What it doesn't do:** Look at your screen. That was too slow, and not certain enough, in our tests.
 
@@ -129,11 +129,11 @@ With the same 94 made-up requests as [above](#quick-help-with-simple-requests), 
 
 ### Quick look at the screen
 
-A second switch, for Gemini only, also off until you turn it on. It checks whether your task is done, or whether the page or window that Omargo waits for is there. It never decides what to do.
+A second switch, for Gemini only, also off until you turn it on. It checks whether your task is done, or whether the page or window that Omargo waits for is there. It doesn't decide what to do. At most it picks which button a step of your AI means.
 
-- **What it gets:** A picture of your screen (or the active window only, as set in **Settings → Privacy**) with private apps blacked out, what you asked, what you asked in the five minutes before, and the steps Omargo took, such as *Click "Mail"*. Typed text isn't in those steps, but the picture shows whatever is on your screen. While waiting it gets at most a few new pictures per second, only when something changed. When an app asks something, such as whether to save, and you answer in words of your own, it gets that question and the names of the buttons. Nothing is sent while the screen is locked. [Google says](https://aistudio.google.com/docs/models/gemini-decision-2#pricing) it uses what it gets with a key without billing to improve its products, and not with a paid one.
+- **What it gets:** A picture of your screen (or the active window only, as set in **Settings → Privacy**) with private apps blacked out, what you asked, what you asked in the five minutes before, and the steps Omargo took, such as *Click "Mail"*. Typed text isn't in those steps, but the picture shows whatever is on your screen. While waiting it gets at most a few new pictures per second, only when something changed. When an app asks something, such as whether to save, and you answer in words of your own, it gets that question and the names of the buttons. And when a step of your AI names something to click that isn't there by exactly that name, it gets the names of what can be clicked in that window. Nothing is sent while the screen is locked. [Google says](https://aistudio.google.com/docs/models/gemini-decision-2#pricing) it uses what it gets with a key without billing to improve its products, and not with a paid one.
 - **After a task:** It looks at the same moment as your AI. With at least 90% certainty (80% when the window that Omargo was in has closed, since there is nothing left to see), and nothing to tell you, you get your PC back while your AI finishes its answer. When your AI wants to do more, Omargo goes on, or asks first if you are busy.
-- **When a part isn't right:** It looks at each part of what you asked, such as *put a temperature for each in column B*. A cloud AI isn't held up by that, but looks its work over once more when a part seems wrong. An AI on your PC gets the picture together with what seems wrong, up to half a second later than before. If it still says that it is done, Omargo has it go on once. If that doesn't help either, or it makes the same mistake three times, you hear which part doesn't look right. And when you ask an AI on your PC *is that correct?*, Omargo asks Gemini as well, and says so when the two don't agree.
+- **When a part isn't right:** It looks at each part of what you asked, such as *put a temperature for each in column B*. A cloud AI isn't held up by that, but looks its work over once more when a part seems wrong. An AI on your PC gets the picture together with what seems wrong, usually within half a second, and after one and a half at the most. If it still says that it is done, Omargo has it go on once. If that doesn't help either, or it makes the same mistake three times, you hear which part doesn't look right. And when you ask an AI on your PC *is that correct?*, Omargo asks Gemini as well, and says so when the two don't agree.
 - **While waiting:** With at least 95% certainty the wait at the end of a series of steps stops.
 
 Measured on 31 December 2026 through Omargo's own code with pictures of made-up screens, twice, with the same outcome:
@@ -158,7 +158,7 @@ The certainty limits were chosen with these same drawn screens, so expect somewh
 
 ## What writes down what you say
 
-Unless Codex gets the sound itself, something on your PC turns what you say into text. Omargo uses what is there, and **Settings → General → Check what is here** tells you what that is, what is missing, and what to run for it.
+Unless Codex gets the sound itself, something on your PC turns what you say into text. Omargo uses what is there, and **Settings → General → Check my setup** tells you what that is, what is missing, and what to run for it.
 
 | | Comes with | Languages | Download |
 |---|---|---|---|
@@ -173,7 +173,7 @@ Measured with the same 35 spoken requests (one speaker, English) on a Ryzen 5 36
 
 | | Words wrong | A sentence takes | On |
 |---|---:|---:|---|
-| Omarchy | 3.9% | 0.3 s | processor |
+| Omarchy | 3.9% | 0.4 s | processor |
 | Whisper Small | 4.9% | 0.4 s | graphics card |
 | Whisper Small | 4.9% | 4.4 s | processor |
 | Parakeet v3 | 5.2% | 0.6 s | processor |

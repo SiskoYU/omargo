@@ -385,7 +385,8 @@ SettingsPage {
         sign: "person"
         title: qsTr("The language you talk in")
         about: qsTr("This PC turns speech into text, and does that better when it needn't guess.")
-        visible: page.more && voice.available
+        // Also when it isn't known to what is here, for then they have to be able to go back.
+        visible: page.more && (voice.available || voice.hasRecognizer)
         end: Picker {
             objectName: "speechLanguage"
             Layout.fillWidth: true

@@ -361,6 +361,7 @@ class FakeVoice : public QObject {
     Q_PROPERTY(QString modelState MEMBER modelState NOTIFY modelChanged)
     Q_PROPERTY(QString modelTrouble MEMBER modelTrouble NOTIFY modelChanged)
     Q_PROPERTY(QString recognizer READ recognizer NOTIFY modelChanged)
+    Q_PROPERTY(bool hasRecognizer READ hasRecognizer NOTIFY modelChanged)
     Q_PROPERTY(qreal level MEMBER level NOTIFY levelChanged)
 
 public:
@@ -383,9 +384,16 @@ public:
     // Omarchy's own, for when Voxtype isn't there.
     bool voxtype = true;
     int looked = 0;
+    bool knows = true; // The chosen language.
+    bool hasRecognizer() const { return writes || !knows; }
     QString recognizer() const { return !writes ? QString() : voxtype ? QStringLiteral("voxtype") : QStringLiteral("omarchy"); }
     Q_INVOKABLE bool hasVoxtype() const { return voxtype; }
-    Q_INVOKABLE QVariantMap advice() const { return {{"name", "Voxtype"}, {"command", "omarchy install dictation voxtype"}, {"note", "It also becomes the dictation of your desktop."}}; }
+    Q_INVOKABLE QVariantMap advice() const {
+        QVariantMap how{{"name", "Voxtype"}, {"command", "omarchy install dictation voxtype"}, {"note", "It also becomes the dictation of your desktop."}};
+        if (!knows)
+            how["problem"] = "Omarchy's speech recognition doesn't know Swedish.";
+        return how;
+    }
     Q_INVOKABLE void lookAgain() {
         ++looked;
         emit availableChanged();

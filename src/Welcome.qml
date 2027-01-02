@@ -62,6 +62,18 @@ Window {
         onward.forceActiveFocus(Qt.OtherFocusReason);
     }
 
+    // What has the keyboard comes into sight, on a page that is longer than the window.
+    onActiveFocusItemChanged: {
+        for (let up = activeFocusItem; up; up = up.parent) {
+            if (up !== scroller.contentItem)
+                continue;
+            const top = activeFocusItem.mapToItem(scroller.contentItem, 0, 0).y - 16, bottom = top + activeFocusItem.height + 32;
+            const wanted = top < scroller.contentY ? top : Math.max(scroller.contentY, bottom - scroller.height);
+            scroller.contentY = Math.max(0, Math.min(scroller.contentHeight - scroller.height, wanted));
+            return;
+        }
+    }
+
     function go(to: int) {
         page = Math.max(0, Math.min(pages.length - 1, to));
     }
