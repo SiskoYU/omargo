@@ -68,6 +68,7 @@ BarWidget {
     : listening ? "buttonsHearing" : "buttons"
 
   function take(line) {
+    if (line.length > link.maxLine) return
     var now = null
     try { now = JSON.parse(line) } catch (e) { return }
     if (!now || typeof now.state !== "string") return
@@ -75,10 +76,10 @@ BarWidget {
     root.listening = now.listening === true
     root.speaking = now.speaking === true
     root.talking = now.talking === true
-    root.obstacle = String(now.obstacle || "")
+    root.obstacle = typeof now.obstacle === "string" ? now.obstacle : ""
     root.nameFirst = now.nameFirst === true
     root.debugging = now.debug === true
-    root.level = Math.max(0, Math.min(1, Number(now.level) || 0))
+    root.level = typeof now.level === "number" ? Math.max(0, Math.min(1, now.level)) : 0
     root.missing = false
     root.running = true
   }
@@ -132,13 +133,70 @@ BarWidget {
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
+  // Only run these while receiving data. A trickle of bytes must not keep
+  // an unfinished status alive indefinitely.
+  Timer { id: windowTimer; interval: 1000 }
+  Timer { id: lineTimer; interval: 2000; onTriggered: link.dropStream() }
   Socket {
     id: link
     path: root.socket
     connected: true
-    parser: SplitParser { onRead: line => root.take(line) }
+    // The usual newline parser buffers until LF, before QML sees anything.
+    // An empty marker gives us each read immediately, including partial lines.
+    parser: SplitParser {
+      splitMarker: ""
+      onRead: chunk => link.receive(chunk)
+    }
+    readonly property int maxLine: 1024
+    property string partial: ""
+    property int linesLeft: 0
+    property int readsLeft: 0
+    property int charsLeft: 0
+    property bool rejected: false
+
+    function dropStream() {
+      rejected = true
+      partial = ""
+      lineTimer.stop()
+      root.gone()
+      connected = false
+    }
+
+    function receive(chunk) {
+      if (rejected || !connected || !chunk.length) return
+      // Voice levels normally change at most 25 times/s, about 140 ASCII
+      // characters each. Charge malformed and empty lines to the same budget.
+      if (!windowTimer.running) {
+        linesLeft = 100
+        readsLeft = 512
+        charsLeft = 32768
+        windowTimer.start()
+      }
+      if (--readsLeft < 0 || chunk.length > charsLeft) return dropStream()
+      charsLeft -= chunk.length
+      let start = 0
+      while (start < chunk.length) {
+        const lf = chunk.indexOf("\n", start)
+        const end = lf < 0 ? chunk.length : lf
+        if (partial.length + end - start > maxLine) return dropStream()
+        if (lf < 0) {
+          if (!partial.length) lineTimer.start()
+          partial += chunk.slice(start)
+          return
+        }
+        if (--linesLeft < 0) return dropStream()
+        lineTimer.stop()
+        root.take(partial + chunk.slice(start, lf))
+        partial = ""
+        start = lf + 1
+      }
+    }
     onConnectionStateChanged: {
+      partial = ""
+      lineTimer.stop()
+      windowTimer.stop()
       if (connected) {
+        rejected = false
         write("{\"command\":\"watch\"}\n")
         flush()
         retry.interval = 3000

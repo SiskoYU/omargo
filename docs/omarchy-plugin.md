@@ -10,11 +10,14 @@ Bump the widget version in `manifest.json` when its behavior changes. Keep the s
 
 ```bash
 tests/plugin-sync
+tests/plugin-stream
 bin/export-plugin build/omargo-omarchy-plugin
 omarchy plugin validate build/omargo-omarchy-plugin
 ```
 
-The test uses temporary Git repositories with network transports disabled. The export copies the manifest, QML, translations, app license, [plugin README](../packaging/omarchy-plugin/README.md) and [preview](../packaging/omarchy-plugin/preview.gif). The submission draft, rendering tools and app code stay out of the plugin repository.
+The sync test uses temporary Git repositories with network transports disabled. The export copies the manifest, QML, translations, app license, [plugin README](../packaging/omarchy-plugin/README.md) and [preview](../packaging/omarchy-plugin/preview.gif). The submission draft, rendering tools and app code stay out of the plugin repository.
+
+The stream test runs the real widget offscreen with Quickshell, Omarchy's shell components and a temporary socket. It checks fragmented and batched updates, disconnects, recovery and all three buttons. The daemon normally sends about 140 ASCII characters per update, with microphone levels changing up to 25 times a second. The widget allows 1,024 UTF-16 code units per line and two seconds to finish a line. Each one-second window allows 100 lines, 512 reads and 32,768 code units. Exceeding any limit closes the connection and lets the normal retry timer reconnect.
 
 To refresh the GIF after a visual change, run `bin/render-plugin-preview` before exporting. This needs the Omarchy shell, Quickshell, Adwaita Sans, JetBrainsMono Nerd Font and FFmpeg. It renders [the demo](../packaging/omarchy-plugin/preview.qml) offscreen using the real widget, simulated speech levels and a private runtime directory. It never clicks your desktop or records audio. Review the GIF and include it with the source change.
 
