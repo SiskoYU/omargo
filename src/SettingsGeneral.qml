@@ -384,49 +384,31 @@ SettingsPage {
     SettingRow {
         sign: "person"
         title: qsTr("The language you talk in")
-        about: qsTr("Voxtype turns speech into text on this PC, and does that better when it needn't guess.")
+        about: qsTr("This PC turns speech into text, and does that better when it needn't guess.")
         visible: page.more && voice.available
         end: Picker {
             objectName: "speechLanguage"
             Layout.fillWidth: true
-            choices: [{ id: "", name: qsTr("As set in Voxtype") }].concat(voice.languages())
+            choices: [{ id: "", name: model.hasVoxtype ? qsTr("As set in Voxtype") : qsTr("Find out by itself") }].concat(voice.languages())
             value: settings.speechLanguage
             Accessible.name: qsTr("The language you talk in") + ", " + text
             onPicked: id => settings.speechLanguage = id
         }
     }
     SettingRow {
-        readonly property var chosen: voice.models().find(one => one.id === settings.speechModel)
         readonly property bool writes: {
-            void voice.available;
+            void voice.available, voice.recognizer;
             return voice.canWrite();
         }
         sign: "microphone"
         title: qsTr("How well it understands you")
-        about: voice.modelTrouble !== "" ? voice.modelTrouble
-             : voice.modelState === "fetching" ? qsTr("Downloading %1. You can go on talking: until it is there, Voxtype's own model does it.").arg(chosen ? chosen.size : "")
-             : voice.modelState === "missing" ? qsTr("This one isn't on this PC yet. Voxtype gets it from Hugging Face: %1.").arg(chosen ? chosen.size : "")
-             : settings.speechModel === "small" ? qsTr("Fewer mistakes than Voxtype's usual model. With a graphics card it still keeps up with you. Without one it takes some seconds more, unless Parakeet is on this PC as well: that one steps in then. Only for Omargo: your dictation keeps its own.")
-             : settings.speechModel.startsWith("parakeet") ? qsTr("Nearly as good as Whisper Small, and quick on any PC: it needs no graphics card, and leaves that to an AI on this PC. It knows 25 European languages, and for another one Voxtype's own model does it. Only for Omargo: your dictation keeps its own.")
-             : settings.speechModel !== "" ? qsTr("For a fast graphics card. Without one Omargo answers later, and only begins once you have said it all. Only for Omargo: your dictation keeps its own.")
-             : qsTr("With the model that your dictation uses. Whisper Small and Parakeet make fewer mistakes than the usual one.")
+        about: model.about
         visible: page.more && voice.available && writes
-        end: [
-            PushButton {
-                objectName: "fetchModel"
-                visible: voice.modelState === "missing"
-                text: voice.modelTrouble !== "" ? qsTr("Try again") : qsTr("Download")
-                onClicked: voice.fetchModel()
-            },
-            Picker {
-                objectName: "speechModel"
-                Layout.fillWidth: true
-                choices: [{ id: "", name: qsTr("As set in Voxtype") }].concat(voice.models())
-                value: settings.speechModel
-                Accessible.name: qsTr("How well it understands you") + ", " + text
-                onPicked: id => settings.speechModel = id
-            }
-        ]
+        end: SpeechModel {
+            id: model
+            Layout.fillWidth: true
+            visible: hasVoxtype
+        }
     }
     SettingRow {
         sign: "globe"
@@ -520,13 +502,22 @@ SettingsPage {
         whole: true
         sign: "question"
         title: qsTr("Introduction")
-        about: qsTr("What Omargo does and how it works, in five short pages.")
-        end: PushButton {
-            objectName: "introduction"
-            implicitHeight: page.controlHeight
-            font.pixelSize: page.controlSize
-            text: qsTr("Show it")
-            onClicked: page.Window.window.welcomeWanted()
-        }
+        about: qsTr("What Omargo does and how it works, in five short pages. And a check of what this PC has for it: your AI, your voice, and what you can still add.")
+        end: [
+            PushButton {
+                objectName: "checkSetUp"
+                implicitHeight: page.controlHeight
+                font.pixelSize: page.controlSize
+                text: qsTr("Check my setup")
+                onClicked: page.Window.window.welcomeWanted(true)
+            },
+            PushButton {
+                objectName: "introduction"
+                implicitHeight: page.controlHeight
+                font.pixelSize: page.controlSize
+                text: qsTr("Show it")
+                onClicked: page.Window.window.welcomeWanted(false)
+            }
+        ]
     }
 }

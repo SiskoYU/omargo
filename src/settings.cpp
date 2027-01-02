@@ -61,7 +61,7 @@ const QJsonObject &defaults() {
 const QHash<QString, QStringList> &choices() {
     static const QHash<QString, QStringList> known{{"view", {"screen", "window"}}, {"confirm", {"risky", "always"}},
                                                    {"speed", {"calm", "balanced", "fast"}}, {"cookies", {"", "accept", "refuse", "ask"}},
-                                                   {"decides", {"", "gemini", "jev"}}, {"talking", {"always", "held"}}, {"hearing", {"ai", "here"}},
+                                                   {"decides", {"", "gemini", "jev", "local"}}, {"talking", {"always", "held"}}, {"hearing", {"ai", "here"}},
                                                    {"voice", CodexVoice::voices() << "here"}, {"presentation", {"bar", "compact", "off"}}};
     return known;
 }

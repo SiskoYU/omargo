@@ -722,6 +722,79 @@ private slots:
         QTRY_VERIFY(!suggests("Qwen3.5-4B") && suggests("Qwen3.5-9B"));
     }
 
+    // There is one of it for each make of graphics card, and no use in it without one.
+    void saysHowToGetOllama_data() {
+        QTest::addColumn<QByteArrayList>("cards"); // The maker and the memory of each.
+        QTest::addColumn<QStringList>("programs");
+        QTest::addColumn<QString>("command");
+        const QString cuda = "sudo pacman -S ollama-cuda && sudo systemctl enable --now ollama", rocm = "sudo pacman -S ollama-rocm && sudo systemctl enable --now ollama";
+        const QByteArray nvidia = "0x10de", amd = "0x1002 17179869184", within = "0x1002 536870912", intel = "0x8086";
+        const QStringList arch{"pacman"};
+        QTest::newRow("NVIDIA") << QByteArrayList{nvidia} << arch << cuda;
+        QTest::newRow("AMD") << QByteArrayList{amd} << arch << rocm;
+        QTest::newRow("NVIDIA next to an AMD processor") << QByteArrayList{within, nvidia} << arch << cuda;
+        QTest::newRow("only what is in an AMD processor") << QByteArrayList{within} << arch << "";
+        QTest::newRow("Intel") << QByteArrayList{intel} << arch << "";
+        QTest::newRow("no card") << QByteArrayList() << arch << "";
+        QTest::newRow("another Linux") << QByteArrayList{nvidia} << QStringList() << "";
+        QTest::newRow("here, and not running") << QByteArrayList{nvidia} << QStringList{"pacman", "ollama"} << "sudo systemctl enable --now ollama";
+    }
+    void saysHowToGetOllama() {
+        QFETCH(QByteArrayList, cards);
+        QFETCH(QStringList, programs);
+        QFETCH(QString, command);
+        Desk desk;
+        desk.places.graphicsCards = desk.dir.path() + "/cards";
+        for (qsizetype i = 0; i < cards.size(); ++i) {
+            const QString card = desk.places.graphicsCards + QString("/card%1").arg(i);
+            QVERIFY(write(card + "/device/vendor", cards[i].split(' ').value(0) + '\n') && QDir().mkpath(card + "-DP-1"));
+            if (cards[i].contains(' '))
+                QVERIFY(write(card + "/device/mem_info_vram_total", cards[i].split(' ').value(1)));
+        }
+        const QString bin = desk.dir.path() + "/bin";
+        QVERIFY(QDir().mkpath(bin));
+        for (const QString &program : programs)
+            QVERIFY(write(bin + "/" + program, "#!/bin/sh\n") && QFile::setPermissions(bin + "/" + program, QFile::ReadOwner | QFile::ExeOwner));
+        const QByteArray path = qgetenv("PATH");
+        const auto back = qScopeGuard([&] { qputenv("PATH", path); });
+        qputenv("PATH", bin.toUtf8());
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        providers.refreshOne("ollama");
+        QTRY_COMPARE(state(providers, "ollama"), QString("missing"));
+        QCOMPARE(providers.find("ollama").value("command").toString(), command);
+    }
+
+    // For the small model that shares the graphics card with it.
+    void saysWhatRunsHere() {
+        Desk desk;
+        FakeServer server(ollama), llama([](const Request &request) {
+            if (request.url.path() == "/props")
+                return Reply{200, "{\"modalities\":{\"vision\":true},\"chat_template_caps\":{\"supports_tools\":true}}"};
+            return Reply{200, "{\"data\":[{\"id\":\"some.gguf\"}]}"};
+        });
+        desk.places.ollama = server.address();
+        desk.places.llamaCpp = {llama.address(), llama.address()};
+        desk.videoMemory(16);
+        Providers providers(&desk.settings, &desk.secrets, desk.places);
+        desk.settings.setProvider("codex");
+        QCOMPARE(providers.here().ollama, server.address());
+        QVERIFY(providers.here().model.isEmpty() && qRound(providers.here().videoMemory) == 17);
+        providers.choose("ollama");
+        QTRY_COMPARE(state(providers, "ollama"), QString("ready"));
+        Providers::Here here = providers.here();
+        QVERIFY2(here.model.startsWith("eyes:") && here.isInOllama && here.context > 0, qPrintable(here.model));
+        // Another program takes room too, and how much isn't up to Ollama.
+        providers.choose("llamacpp");
+        QTRY_COMPARE(state(providers, "llamacpp"), QString("ready"));
+        here = providers.here();
+        QVERIFY(here.model == "some.gguf" && !here.isInOllama && here.ollama == server.address());
+        // One on another PC takes none, and isn't asked to decide either.
+        desk.settings.setProviderOption("ollama", "address", "http://192.0.2.7:11434");
+        desk.settings.setProvider("ollama");
+        QCOMPARE(providers.here().ollama, server.address());
+        QVERIFY(providers.here().model.isEmpty());
+    }
+
     void llamaCppIsFoundOnItsOlderPort() {
         Desk desk;
         // Somebody's website on the first port isn't mistaken for it.

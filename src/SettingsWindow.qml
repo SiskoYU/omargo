@@ -22,7 +22,8 @@ Window {
     // Somebody wants to see how the window with the steps of a task looks.
     signal previewWanted()
     // And what Omargo does, once more.
-    signal welcomeWanted()
+    // Checks: only the page with what this PC has for it.
+    signal welcomeWanted(bool checks)
 
     objectName: "settings"
     title: qsTr("Omargo settings")
@@ -63,6 +64,12 @@ Window {
                 win.close();
         }
     }
+    // The quick help, which is below all the AIs.
+    function showQuick() {
+        section = 0;
+        page.item.showQuick();
+    }
+
     Shortcut { sequence: "Ctrl+Tab"; onActivated: win.go(win.section + 1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: win.go(win.section - 1) }
 

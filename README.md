@@ -23,9 +23,9 @@ curl -LO https://github.com/SiskoYU/omargo/releases/download/v0.1.3/omargo-0.1.3
 sudo pacman -U omargo-0.1.3-1-x86_64.pkg.tar.zst
 ```
 
-Start **Omargo** from your app launcher. On first run, a five-page walkthrough covers the essentials and lets you choose your AI. Turn on **Start when you log in** (during setup or in **Settings → General**) so the global shortcut works right away after a reboot.
+Start **Omargo** from your app launcher. On first run, a short walkthrough covers the essentials, checks whether your PC has what it needs, and lets you choose your AI. You can have it checked again with **Settings → General → Check what is here**. Turn on **Start when you log in** (during setup or in **Settings → General**) so the global shortcut works right away after a reboot.
 
-**Voice setup (optional):** Local speech-to-text uses [Voxtype](https://voxtype.io) (`omarchy install dictation voxtype`, or `voxtype-bin` from the AUR). You don't need Voxtype if you use Codex with a ChatGPT plan, which processes your voice directly. For local spoken replies without Codex, install [Piper](https://github.com/OHF-Voice/piper1-gpl) (with a voice in `~/.local/share/piper-voices` or `~/.local/share/omargo/voices`) or `espeak-ng`.
+**Voice setup (optional):** To talk, Omargo needs something on your PC that writes down what you say: [Voxtype](https://voxtype.io) (`omarchy install dictation voxtype`, or `voxtype-bin` from the AUR), or Omarchy's own speech recognition on versions that have it (`omarchy pkg add omarchy-speech`). The walkthrough shows the command for your PC. You don't need either if you use Codex with a ChatGPT plan, which processes your voice directly. For local spoken replies without Codex, install [Piper](https://github.com/OHF-Voice/piper1-gpl) (with a voice in `~/.local/share/piper-voices` or `~/.local/share/omargo/voices`) or `espeak-ng`.
 
 **Build from source:**
 
@@ -68,7 +68,7 @@ Press `Super + Alt + O` to start or stop continuous listening, or hold it down t
 
 Spoken replies only play after voice requests, and only when there is something you need to hear — an answer, a question, a problem, or a completed background watch. When Omargo visibly completes what you asked, it stays quiet. With Codex, replies use ChatGPT's built-in voices (configurable in Settings); with all other providers, replies stay local via Piper or `espeak-ng`. Lists, links, and longer answers always appear on screen.
 
-The interface is in English, while voice, text, and safety button detection work across multiple languages. Pick your spoken language in **Settings → General** for better Voxtype accuracy. If it often mishears you, choose **Whisper Small** there under **How well it understands you**: Omargo downloads it (488 MB) and uses it for itself only, so your dictation keeps its own model. It is meant for a PC with a graphics card; without one each answer starts a few seconds later. For those there is **Parakeet v3** (740 MB, 25 European languages), which needs no graphics card. On a Ryzen 5 3600 it wrote down a sentence of five seconds within a second, where Whisper Small took nearly four, and it got 5.2% of the words wrong against 4.9% (one speaker, English, 1 January 2027). Once it is on your PC it also steps in for Whisper Small when a local AI fills the graphics card.
+The interface is in English, while voice, text, and safety button detection work across multiple languages. Pick your spoken language in **Settings → General** for better Voxtype accuracy. If it often mishears you, choose **Whisper Small** there under **How well it understands you**: Omargo downloads it (488 MB) and uses it for itself only, so your dictation keeps its own model. It is meant for a PC with a graphics card; without one each answer starts a few seconds later. For those there is **Parakeet v3** (740 MB, 25 European languages), which needs no graphics card. On a Ryzen 5 3600 it wrote down a sentence of five seconds within a second, where Whisper Small took nearly four, and it got 5.2% of the words wrong against 4.9% (one speaker, English, 1 January 2027). Once it is on your PC it also steps in for Whisper Small when a local AI fills the graphics card. See [what writes down what you say](docs/providers.md#what-writes-down-what-you-say) for all of them.
 
 ### Quick settings by voice or text
 
@@ -87,7 +87,7 @@ With cloud and subscription AIs, natural phrasing works too (*"use a faster mode
 
 Two switches in **Settings → AI**, both off until you turn them on:
 
-- **Quick help with simple requests** covers the many other ways to ask for an app, window or workspace, such as *"I need something to draw with"*. A small model decides in about 0.15 s whether it is one simple thing. If it isn't sure, your AI handles it as before. Choose Gemini Decision (Google) or Jev (TypeSafe), with your own key.
+- **Quick help with simple requests** covers the many other ways to ask for an app, window or workspace, such as *"I need something to draw with"*. A small model decides in about 0.15 s whether it is one simple thing. If it isn't sure, your AI handles it as before. Choose Gemini Decision (Google) or Jev (TypeSafe) with your own key, or **On this PC**: a download of 5.8 GB that keeps everything at home, for a graphics card with room for it beside your AI. Omargo tries out whether yours has.
 - **Quick look at the screen** (Gemini only) checks in about 0.3 s whether a task is done or a page has loaded, so you get your PC back sooner. It also notices when part of the task plainly went wrong, which helps most with a small model on your PC. This sends pictures of your screen to Google. Your AI keeps the last word.
 
 See [what they send and how well they work](docs/providers.md#quick-help-with-simple-requests).

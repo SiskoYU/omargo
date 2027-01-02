@@ -78,6 +78,11 @@ foreach(source ${test_sources})
   set_tests_properties(${name} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen TIMEOUT 1500)
 endforeach()
 
+# A speech recognition that only pretends, in the place of Omarchy's own.
+add_library(fakespeech MODULE tests/fakespeech.c)
+add_dependencies(voice_tests fakespeech)
+target_compile_definitions(voice_tests PRIVATE FAKE_SPEECH="$<TARGET_FILE:fakespeech>")
+
 # Tools for trying the desktop side by hand in a nested compositor; not built
 # or run by default, since they press real keys.
 option(OMARGO_LIVE_TOOLS "Build the tools in tests/live" OFF)

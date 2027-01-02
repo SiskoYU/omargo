@@ -4,6 +4,7 @@
         <file>ArrowLine.qml</file>
         <file>Choice.qml</file>
         <file>Companion.qml</file>
+        <file>CommandBox.qml</file>
         <file>CompareAis.qml</file>
         <file>ComparedSetup.qml</file>
         <file>FocusRing.qml</file>
@@ -48,6 +49,8 @@
         <file>RoomButton.qml</file>
         <file>ScrollLine.qml</file>
         <file>SettingRow.qml</file>
+        <file>SetUp.qml</file>
+        <file>SpeechModel.qml</file>
         <file>SettingsAi.qml</file>
         <file>SettingsGeneral.qml</file>
         <file>SettingsHistory.qml</file>

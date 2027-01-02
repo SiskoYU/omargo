@@ -15,6 +15,7 @@ checkdepends=(alsa-utils dbus python ttf-dejavu)
 optdepends=(
   'hyprland: the desktop it works on, 0.55 or newer, with its configuration in Lua'
   'voxtype-bin: talk instead of typing'
+  'omarchy-speech: talk instead of typing, with the speech recognition of Omarchy'
   'pipewire-audio: takes the sound of the speakers out of what it hears, and plays answers'
   'piper-tts: answers aloud without ChatGPT, with a voice you download'
   'espeak-ng: answers aloud without ChatGPT, like a robot'

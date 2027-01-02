@@ -4,14 +4,16 @@
 #include <QObject>
 #include <QString>
 #include <QVariantList>
+#include <QVariantMap>
 #include <functional>
 
+#include "hearing.h"
 #include "microphone.h"
 
 // What the user says. The microphone is open between start() and finish() or
 // cancel(), and never otherwise. What sounds like speech is cut out of it, and
-// voxtype, Omarchy's own dictation, turns that into text on this PC. An AI that
-// hears gets the sound itself as well, and goes by that.
+// turned into text on this PC: by Voxtype, or by what Omarchy has of its own for
+// that. An AI that hears gets the sound itself as well, and goes by that.
 class Voice : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool available READ available NOTIFY availableChanged)
@@ -28,6 +30,9 @@ class Voice : public QObject {
     // none or nobody knows yet. And why it couldn't be fetched, for the user.
     Q_PROPERTY(QString modelState READ modelState NOTIFY modelChanged)
     Q_PROPERTY(QString modelTrouble READ modelTrouble NOTIFY modelChanged)
+    // What turns speech into text as things are now: "voxtype", "parakeet" (by Voxtype),
+    // "omarchy", or empty when nothing does.
+    Q_PROPERTY(QString recognizer READ recognizer NOTIFY modelChanged)
 
 public:
     enum Mode {
@@ -69,6 +74,19 @@ public:
     bool available() const;
     // What is missing, for the user: which program, and how to get it.
     QString missing() const;
+    // How to get one that knows this language, or any when it is empty: {name, command, note}.
+    // Omarchy has one of its own after 4.6, and had Voxtype until then.
+    static QVariantMap advice(const QString &language);
+    Q_INVOKABLE QVariantMap advice() const;
+    QString recognizer() const;
+    Q_INVOKABLE bool hasVoxtype() const;
+    // Looks again at what there is: the user may have installed something.
+    Q_INVOKABLE void lookAgain();
+    // Where that of Omarchy is, which program runs it when it isn't this one, and whether a
+    // command is there. Something else only in tests.
+    static Hearing::Files omarchys;
+    static QString omarchysProgram;
+    static std::function<bool(const QString &command)> hasCommand;
     // What is spoken, as a code such as "nl". Knowing it beats guessing it from
     // a few words; empty leaves it to the user's own Voxtype settings.
     void setLanguage(const QString &code);
@@ -102,9 +120,9 @@ public:
     static bool isShort(const QByteArray &sound);
     // To choose from: {id, name, note}, the note being what its speakers call it.
     Q_INVOKABLE static QVariantList languages();
-    // The AI takes the sound, so it also goes without Voxtype.
+    // The AI takes the sound, so it also goes without anything that writes it down.
     void setSoundWillDo(bool will);
-    // Voxtype is there, so that Said has a text.
+    // Voxtype is there or the other one, so that Said has a text.
     bool writes() const;
     Q_INVOKABLE bool canWrite() const { return writes(); }
     // How long a silence, in milliseconds, means that the user is done, going by
@@ -162,6 +180,7 @@ signals:
 
 private:
     struct Private;
+    QString howToGetIt() const;
     Private *d = nullptr;
     bool m_listening = false, m_speaking = false;
     qreal m_level = 0;

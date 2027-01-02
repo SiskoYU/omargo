@@ -99,6 +99,16 @@ public:
     QVariantMap current() const { return find(m_settings->provider()); }
     Q_INVOKABLE QVariantMap find(const QString &id) const;
 
+    // What else of an AI runs on this PC: where Ollama is, if anywhere, which model of the one
+    // in use takes room here, and in which program. Nothing when it runs elsewhere.
+    struct Here {
+        QString ollama, model;
+        int context = 0;
+        bool isInOllama = false;
+        double videoMemory = 0; // In GB; 0 when it isn't known.
+    };
+    Here here() const;
+
     // Looks again at what is installed, running and signed in.
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshOne(const QString &id);

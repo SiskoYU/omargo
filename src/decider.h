@@ -2,6 +2,7 @@
 
 #include <QElapsedTimer>
 #include <QObject>
+#include <QPointer>
 #include <QUrl>
 
 #include <functional>
@@ -9,24 +10,26 @@
 #include "instant.h"
 #include "jsonrequests.h"
 
+class LocalDecider;
 class Secrets;
 class Settings;
 
 // A small model that writes nothing and only picks from a list: Gemini Decision of
-// Google, or Jev of TypeSafe. It is asked whether something that Instant doesn't know is
+// Google, Jev of TypeSafe, or one on this PC, see LocalDecider. It is asked whether something that Instant doesn't know is
 // still one plain thing to do with an app, a window or a workspace: "I need something to
 // draw with". That takes a tenth of a second, where the AI takes seconds, and next to no
 // money. Whatever it picks was on the list, so there is nothing it can make up.
 //
 // What is said goes to that company, with the names of the apps on this PC and of those
-// that are open. No titles, no pictures. It is off until the user picks one.
+// that are open. No titles, no pictures. It is off until the user picks one. With the one on
+// this PC nothing goes anywhere.
 //
 // Gemini Decision can also look at a picture of the screen, and say whether what was asked
 // is done, which part of it isn't, or whether what is waited for has come up. That is off as
 // well until the user turns it on, for then what is on the screen goes to Google too.
 class Decider : public QObject {
     Q_OBJECT
-    // Whether the one in use has its key.
+    // Whether the one in use has its key, or works when it is the one on this PC.
     Q_PROPERTY(bool hasKey READ hasKey NOTIFY changed)
     // Whether pictures of the screen go to it. Nothing may say that they stay here then.
     Q_PROPERTY(bool mayLook READ mayLook NOTIFY changed)
@@ -35,6 +38,9 @@ class Decider : public QObject {
     // What came of the last test, or empty.
     Q_PROPERTY(QString outcome READ outcome NOTIFY changed)
     Q_PROPERTY(bool testing READ testing NOTIFY changed)
+    // How it is with the one on this PC, as a word and as a sentence for the user.
+    Q_PROPERTY(QString hereState READ hereState NOTIFY changed)
+    Q_PROPERTY(QString hereSays READ hereSays NOTIFY changed)
 
 public:
     struct Places {
@@ -85,6 +91,13 @@ public:
     // Whether it answers, and how fast, with a sentence and apps that are made up.
     Q_INVOKABLE void test();
 
+    // The one on this PC, which is an object of its own.
+    LocalDecider *here() const { return m_here; }
+    QString hereState() const;
+    QString hereSays() const;
+    Q_INVOKABLE void fetchHere();
+    Q_INVOKABLE void stopFetchingHere();
+
     // Somebody begins to talk, so it may be needed in a moment.
     void warmUp();
     // Whether it makes sense to ask it about this.
@@ -100,6 +113,8 @@ public:
     // Within: milliseconds.
     void look(const Look &at, int within, const std::function<void(const Seen &seen)> &done);
 
+    // Whether it may be asked about what is on the screen in words, and can.
+    bool picks() const;
     // Which of these controls the AI means by a name that none of them has exactly, by its
     // place in the list: -1 when it isn't sure.
     void pick(const QString &said, const QString &name, const QStringList &controls, const std::function<void(int which, const QString &why)> &done);
@@ -118,12 +133,12 @@ public:
     };
     // Task: what they asked for. Answers once, and by then the task may be over.
     void sort(const QString &task, const QString &said, const std::function<void(Meant meant, const QString &why)> &done);
-    static Meant meant(const QJsonObject &answers, QString *why = nullptr);
+    static Meant meant(const QJsonObject &answers, QString *why = nullptr, double enough = 0.7, double enoughToStop = 0.9);
 
     // What it has to pick from, by the names of the questions.
     static QJsonObject questions(Apps &apps, const QList<Window> &windows);
     // What comes of what it picked.
-    static Answer read(const QJsonObject &answers, Apps &apps, const QList<Window> &windows);
+    static Answer read(const QJsonObject &answers, Apps &apps, const QList<Window> &windows, double enough = 0.75, double enoughToClose = 0.9);
     static Seen saw(const QJsonObject &answers, const QStringList &parts = {}, bool closed = false);
     // "Put the days in column A, and then a temperature for each in column B" has two parts.
     static QStringList partsOf(const QString &said);
@@ -134,11 +149,16 @@ signals:
 private:
     // Which one the user picked, or empty.
     QString chosen() const;
+    bool isHere() const { return chosen() == "local"; }
     // What its key is called, in the settings and in the keyring.
     static QString account(const QString &chosen) { return chosen + "-decision"; }
     void withKey(const std::function<void(const QString &key)> &done);
     void pickFrom(const QStringList &list, const QString &text, const QString &question, const std::function<void(int which, const QString &why)> &done);
     void post(const QString &key, const QString &said, const QStringList &open, const QJsonObject &questions, int within, const JsonRequests::Done &done);
+    void send(const QString &key, const QString &state, const QJsonObject &questions, int within, const JsonRequests::Done &done);
+    // Who deletes what this gives back gets no answer.
+    QObject *askHere(const QString &state, const QJsonObject &questions, int within, const JsonRequests::Done &done);
+    void tryHere(const std::function<void(bool right, int took, const QString &problem)> &done);
     // Says so when it is about the key or how often it may be asked.
     void noteTrouble(const JsonAnswer &reply);
     QString company() const;
@@ -150,6 +170,8 @@ private:
     Secrets *m_secrets;
     Places m_places;
     JsonRequests m_requests;
+    LocalDecider *m_here;
+    QPointer<QObject> m_asking;
     QString m_key, m_keyOf, m_trouble, m_outcome;
     bool m_testing = false;
     int m_test = 0;
@@ -159,5 +181,5 @@ private:
     QList<Done> m_waiting;
     QElapsedTimer m_since, m_rests, m_blind, m_warm;
     bool m_busy = false;
-    int m_round = 0, m_restsFor = 0, m_blindFor = 0;
+    int m_round = 0, m_restsFor = 0, m_blindFor = 0, m_lateInARow = 0;
 };

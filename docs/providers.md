@@ -64,8 +64,8 @@ Before you activate any provider that sends data off your PC, Omargo displays a 
 - **Where your mouse was** when you asked, so you can point at something and say *"this"*. A model on your PC only gets that with a short request.
 - **Your custom instructions** and **desktop shortcut descriptions**.
 - **For subscriptions and API keys only:** your list of installed app names (excluding private apps) and off-screen controls on web pages so the AI doesn't need to scroll blindly.
-- **For the optional [quick help](#quick-help-with-simple-requests):** your request goes to Google or TypeSafe too, and with the quick look turned on, pictures of your screen go to Google.
-- **Voice audio (Codex only, optional):** When **Settings → Privacy → What understands your voice** is set to **The AI**, Codex receives raw voice audio for better recognition of names, accents, and mixed languages. With every other provider, speech is transcribed locally by Voxtype first.
+- **For the optional [quick help](#quick-help-with-simple-requests):** with Gemini or Jev your request goes to Google or TypeSafe too, and with the quick look turned on, pictures of your screen go to Google. With the model on this PC nothing leaves it.
+- **Voice audio (Codex only, optional):** When **Settings → Privacy → What understands your voice** is set to **The AI**, Codex receives raw voice audio for better recognition of names, accents, and mixed languages. With every other provider, speech is written down on your PC first, by [Voxtype or Omarchy](#what-writes-down-what-you-say).
 
 ### While you start typing or listening (pre-warming)
 
@@ -90,17 +90,18 @@ With a longer spoken request your AI can begin before you have said all of it. I
 
 Optional, and off until you turn it on in **Settings → AI**. It works beside any AI, for requests that Omargo doesn't recognize by itself and for what you say during a task.
 
-| | Gemini Decision | Jev |
-|---|---|---|
-| **Company** | Google | TypeSafe |
-| **Model** | `gemini-decision-2` | `jev-preview` |
-| **Key from** | [Google AI Studio](https://aistudio.google.com/apikey) | [TypeSafe console](https://console.typesafe.ai/keys) |
-| **Endpoint** | `generativelanguage.googleapis.com` | `api.typesafe.ai` |
+| | Gemini Decision | Jev | On this PC |
+|---|---|---|---|
+| **Company** | Google | TypeSafe | None: it runs in your own [Ollama](https://ollama.com) |
+| **Model** | `gemini-decision-2` | `jev-preview` | [`d3:4b`](https://ollama.com/library/d3) |
+| **What you need** | A key from [Google AI Studio](https://aistudio.google.com/apikey) | A key from the [TypeSafe console](https://console.typesafe.ai/keys) | [A large graphics card](#a-decision-model-on-this-pc) and a download of 5.8 GB |
+| **Where it goes** | `generativelanguage.googleapis.com` | `api.typesafe.ai` | Stays on your PC |
 
 - **What it gets:** What you said or typed (up to 120 characters), or the first part of a longer request while you still talk. Also the names of the apps in your launcher, and the names of the open apps with their workspaces. No window titles, no private apps, and no pictures unless you turn on the [quick look](#quick-look-at-the-screen). While Omargo listens it also gets what you say to somebody else, as your AI does.
 - **What it can do:** Pick from a list: open an app, go to a workspace or window, move a window to a workspace, or close one. Closing asks first if you have that turned on. Below 75% certainty (90% for closing), or without an answer within a second, your AI handles the request. It does too when Omargo overheard it and it isn't at least 90% certain that it was meant for Omargo.
 - **While you still talk:** It opens an app or goes somewhere, such as at *"get my notes up and write down that…"*. For anything else it tells whether your AI [can begin already](#while-you-still-talk).
-- **What you say during a task:** It gets the task and what you said, and tells whether that is a correction (*"the temperatures go in column C"*), more work, a stop, a question about how far it is, or something for somebody else. A correction holds the steps that were still lined up, also when it doesn't begin with *"no"*. *"How far are you?"* is answered by Omargo itself, while your AI works on. Below 70% certainty (90% for a stop, for how far it is, and for somebody else), or without an answer within 0.6 seconds, your AI gets it as before. *"Stop"* and *"wait"* never wait for this. In a test on 1 January 2027 with 41 made-up remarks in English and Dutch, Gemini Decision sorted 39 as meant and Jev 38. The rest was left to the AI, and none went wrong.
+- **What you say during a task:** It gets the task and what you said, and tells whether that is a correction (*"the temperatures go in column C"*), more work, a stop, a question about how far it is, or something for somebody else. A correction holds the steps that were still lined up, also when it doesn't begin with *"no"*. *"How far are you?"* is answered by Omargo itself, while your AI works on. Below 70% certainty (90% for a stop, for how far it is, and for somebody else; 65% and 75% with the model on this PC), or without an answer within 0.6 seconds, your AI gets it as before. *"Stop"* and *"wait"* never wait for this. In a test on 1 January 2027 with 41 made-up remarks in English and Dutch, Gemini Decision sorted 39 as meant, Jev 38, and the model on this PC 33. The rest was left to the AI, and none went wrong.
+- **When an app asks you something:** What the button is called, *"don't save"*, *"yes"* or *"cancel"* needs no AI at all. Other words, such as *"I don't need those changes"*, can be matched to one of the buttons, by the model on this PC or by Gemini with the quick look turned on. Below 90% certainty (60% with the one on this PC) your AI gets it. In a test on 1 January 2027 with 25 made-up answers Gemini picked the right one, or rightly none, 23 times in about 0.1 s, and the model on this PC 21 times. The rest went to the AI, and neither picked a wrong button.
 - **Testing the key:** **Test** asks for a made-up workspace, with nothing of yours in it, and shows how long the answer took. It also runs when you save a key.
 
 Measured on 31 December 2026 from a PC in Europe, one try each, with 94 made-up requests in English and Dutch, 60 apps and five open windows. 43 were one simple thing (Omargo knew two of those by itself), and 51 were for the AI, such as *"Open a new tab in Firefox"*:
@@ -112,6 +113,20 @@ Measured on 31 December 2026 from a PC in Europe, one try each, with 94 made-up 
 | Did something wrong | 0 | 0 | 0 |
 | Answer time (median / 95%) | 0.12 / 0.20 s | 0.14 / 0.24 s | 0.14 / 0.22 s |
 
+### A decision model on this PC
+
+For a PC with room on its graphics card for two models: your AI for the hard part, and a small one beside it that only picks from a list. With an AI on your PC that keeps everything on it.
+
+Choose **On this PC** under **Quick help with simple requests**. Omargo then tells you what is missing, downloads [d3](https://ollama.com/library/d3) through your Ollama when you press the button (5.8 GB, Apache 2.0 license), and tries it out.
+
+- **What it takes:** Ollama 0.40.9 or newer and about 7.3 GB of memory on the graphics card, on top of what your AI takes if that runs on the same card. With an AI of 9 billion parameters that means a card of 16 GB or more. With a plan or an API key d3 has the card to itself, and 8 GB can be enough.
+- **Omargo goes by what comes of it, not by a list of cards.** It loads your AI and d3 in both orders and looks whether both stay, and then whether d3 picks an app from a made-up list of 62 within a second. Only then it is used. Otherwise it says why, and your AI does everything as before. It is tried again when you choose another AI, when d3 has an update, or when you press **Try again**.
+- **Your AI goes first.** When there is no longer room for both, such as next to a game, d3 makes way until you start Omargo again.
+- **It is asked in steps:** What kind of thing it is, then which app or window, and then whether that is all you asked for. That last question keeps *"install Krita"* from only opening Krita. Each answer takes at least 70% certainty, and the last one 80%.
+- **What it doesn't do:** Look at your screen. That was too slow, and not certain enough, in our tests.
+
+With the same 94 made-up requests as [above](#quick-help-with-simple-requests), on 2 January 2027, it did 22 of the 41 simple things at once, left the others to the AI, and did nothing wrong. With 42 new ones, that we made after that and that are harder, it was 10 of 20, and again nothing wrong. That is less than the two on the internet do, so your AI gets more to do. It is better in English (28 of 43) than in Dutch (4 of 18). We could only try it on a card of 6 GB, where it doesn't fit, so we can't say yet how quick it is on a large one. Omargo tells you that when it tries it out.
+
 ### Quick look at the screen
 
 A second switch, for Gemini only, also off until you turn it on. It checks whether your task is done, or whether the page or window that Omargo waits for is there. It never decides what to do.
@@ -119,7 +134,6 @@ A second switch, for Gemini only, also off until you turn it on. It checks wheth
 - **What it gets:** A picture of your screen (or the active window only, as set in **Settings → Privacy**) with private apps blacked out, what you asked, what you asked in the five minutes before, and the steps Omargo took, such as *Click "Mail"*. Typed text isn't in those steps, but the picture shows whatever is on your screen. While waiting it gets at most a few new pictures per second, only when something changed. When an app asks something, such as whether to save, and you answer in words of your own, it gets that question and the names of the buttons. Nothing is sent while the screen is locked. [Google says](https://aistudio.google.com/docs/models/gemini-decision-2#pricing) it uses what it gets with a key without billing to improve its products, and not with a paid one.
 - **After a task:** It looks at the same moment as your AI. With at least 90% certainty (80% when the window that Omargo was in has closed, since there is nothing left to see), and nothing to tell you, you get your PC back while your AI finishes its answer. When your AI wants to do more, Omargo goes on, or asks first if you are busy.
 - **When a part isn't right:** It looks at each part of what you asked, such as *put a temperature for each in column B*. A cloud AI isn't held up by that, but looks its work over once more when a part seems wrong. An AI on your PC gets the picture together with what seems wrong, up to half a second later than before. If it still says that it is done, Omargo has it go on once. If that doesn't help either, or it makes the same mistake three times, you hear which part doesn't look right. And when you ask an AI on your PC *is that correct?*, Omargo asks Gemini as well, and says so when the two don't agree.
-- **When an app asks you something:** What the button is called, *"don't save"*, *"yes"* or *"cancel"* needs no AI at all. Other words, such as *"I don't need those changes"*, it may match to one of the buttons. Below 90% certainty your AI gets it. In a test on 1 January 2027 with 25 made-up answers it picked the right one, or rightly none, 23 times in about 0.1 s, left 2 to the AI, and never picked a wrong button.
 - **While waiting:** With at least 95% certainty the wait at the end of a series of steps stops.
 
 Measured on 31 December 2026 through Omargo's own code with pictures of made-up screens, twice, with the same outcome:
@@ -141,6 +155,30 @@ And on 1 January 2027, with the same pictures and 28 requests about made-up spre
 It doesn't add up numbers: a wrong total is what it missed.
 
 The certainty limits were chosen with these same drawn screens, so expect somewhat less on real ones.
+
+## What writes down what you say
+
+Unless Codex gets the sound itself, something on your PC turns what you say into text. Omargo uses what is there, and **Settings → General → Check what is here** tells you what that is, what is missing, and what to run for it.
+
+| | Comes with | Languages | Download |
+|---|---|---|---|
+| **Voxtype** | `omarchy install dictation voxtype` on Omarchy 4.6, or `voxtype-bin` from the AUR | As its model | By Voxtype |
+| **Whisper Small**, **Whisper Large v3 Turbo** | Voxtype, and then a button in Settings | About 100 | 488 MB, 1.6 GB |
+| **Parakeet v3** | Voxtype, and then a button in Settings. Needs no graphics card | 25, European | 740 MB |
+| **Omarchy** | Omarchy's own dictation: `omarchy pkg add omarchy-speech`. Needs no graphics card, and no Voxtype | 14 | With the package |
+
+Omarchy [leaves Voxtype out](https://github.com/omacom/omarchy/pull/26032) from its next version on, and has a speech recognition of its own instead. Omargo takes that one when Voxtype isn't there, or when you choose it under **How well it understands you**.
+
+Measured with the same 35 spoken requests (one speaker, English) on a Ryzen 5 3600 with a GTX 1660 Ti:
+
+| | Words wrong | A sentence takes | On |
+|---|---:|---:|---|
+| Omarchy | 3.9% | 0.3 s | processor |
+| Whisper Small | 4.9% | 0.4 s | graphics card |
+| Whisper Small | 4.9% | 4.4 s | processor |
+| Parakeet v3 | 5.2% | 0.6 s | processor |
+
+One voice says little about yours, and other languages than English weren't measured. Omarchy's was measured with its library and model as we built them ourselves, not with its finished package.
 
 ## CLI-backed subscriptions
 

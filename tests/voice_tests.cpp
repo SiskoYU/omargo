@@ -8,6 +8,7 @@
 #include <QtTest>
 
 #include "fakemicrophone.h"
+#include "hearing.h"
 #include "voice.h"
 
 namespace {
@@ -50,6 +51,9 @@ struct Studio {
         QDir(directory.path()).mkdir("runtime");
         qputenv("XDG_RUNTIME_DIR", path("runtime").toUtf8());
         Voice::cards = {path("card")};
+        // Only those that a test puts there.
+        Voice::omarchys = {path("none"), path("none"), path("none")};
+        Voice::hasCommand = [](const QString &) { return false; };
         hears(answer);
         script("echo $$ > transcriber.pid\necho \"$@\" > transcriber.arguments\necho >> times\n"
                "stat -Lc '%a %h' \"${@: -1}\" > given.stat\ncat \"${@: -1}\" > given.wav\ncat answer\n");
@@ -76,6 +80,18 @@ struct Studio {
         write(transcriber, all);
         QFile::setPermissions(transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     }
+    // Omarchy's own speech recognition, and what it hears or does wrong.
+    void hasOmarchys(const QByteArray &hears = "Open the door.") {
+        write(path("speech.gguf"), hears);
+        write(path("vad.gguf"), "detector");
+        Voice::omarchys = {QStringLiteral(FAKE_SPEECH), path("speech.gguf"), path("vad.gguf")};
+    }
+    // "samples loudest language" for each time it was asked.
+    QByteArrayList omarchysHeard() const {
+        const QByteArray all = read(path("speech.gguf.asked")).trimmed();
+        return all.isEmpty() ? QByteArrayList() : all.split('\n');
+    }
+    void hasNoVoxtype() { QFile::remove(transcriber); }
     int worked() const { return read(path("worked")).size(); }
     // The model is there, and nothing was said about anything yet.
     bool isLoaded() const { return QFile::exists(path("ready")); }
@@ -190,6 +206,143 @@ private slots:
         QCOMPARE(voice.modelState(), QString());
         saysSomething();
         QVERIFY(!read(studio.path("transcriber.arguments")).contains("--model"));
+    }
+
+    // Omarchy's own: when it is chosen, when there is nothing else, and for a Whisper that finds
+    // no room on the graphics card.
+    void goesByOmarchys_data() {
+        QTest::addColumn<QString>("model");
+        QTest::addColumn<QByteArray>("languages"); // That Voxtype is set to, or none without it.
+        QTest::addColumn<QString>("language"); // That they picked in Omargo.
+        QTest::addColumn<QByteArray>("card");
+        QTest::addColumn<QByteArray>("hears");
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QByteArray>("told");
+        const QByteArray ours = "Open the door.";
+        QTest::newRow("nothing else") << "" << QByteArray() << "" << QByteArray() << ours << "Open the door." << QByteArray("any");
+        QTest::newRow("nothing else, a language") << "" << QByteArray() << "nl" << QByteArray() << ours << "Open the door." << QByteArray("nl");
+        QTest::newRow("nothing else, another model") << "small" << QByteArray() << "en" << QByteArray() << ours << "Open the door." << QByteArray("en");
+        QTest::newRow("nothing else, and it breaks down") << "" << QByteArray() << "" << QByteArray() << QByteArray("crash") << "" << QByteArray("any");
+        QTest::newRow("nothing else, and it can't") << "" << QByteArray() << "" << QByteArray() << QByteArray("unable") << "" << QByteArray();
+        QTest::newRow("chosen") << "omarchy" << QByteArray("en, nl") << "" << QByteArray() << ours << "Open the door." << QByteArray("any");
+        QTest::newRow("chosen, one language") << "omarchy" << QByteArray("nl") << "" << QByteArray() << ours << "Open the door." << QByteArray("nl");
+        QTest::newRow("chosen, as Omarchy sets Voxtype up") << "omarchy" << QByteArray("en") << "" << QByteArray() << ours << "Open the door." << QByteArray("any");
+        QTest::newRow("chosen, a language it doesn't know") << "omarchy" << QByteArray("en") << "sv" << QByteArray() << ours << "Open the mail." << QByteArray();
+        QTest::newRow("chosen, and it breaks down") << "omarchy" << QByteArray("en, nl") << "" << QByteArray() << QByteArray("crash") << "Open the mail." << QByteArray("any");
+        QTest::newRow("chosen, and it hears nothing") << "omarchy" << QByteArray("en, nl") << "" << QByteArray() << QByteArray("nothing") << "Open the mail." << QByteArray("any");
+        QTest::newRow("chosen, and it can't") << "omarchy" << QByteArray("en, nl") << "" << QByteArray() << QByteArray("unable") << "Open the mail." << QByteArray();
+        QTest::newRow("Voxtype's own model") << "" << QByteArray("en, nl") << "" << QByteArray("processor") << ours << "Open the mail." << QByteArray();
+        QTest::newRow("the card does") << "small" << QByteArray("en, nl") << "" << QByteArray() << ours << "Open the mail." << QByteArray();
+        QTest::newRow("no card") << "small" << QByteArray("en, nl") << "" << QByteArray("processor") << ours << "Open the door." << QByteArray("any");
+        QTest::newRow("no card, any language") << "small" << QByteArray("auto") << "" << QByteArray("processor") << ours << "Open the mail." << QByteArray();
+        QTest::newRow("no card, a language it doesn't know") << "small" << QByteArray("en, sv") << "" << QByteArray("processor") << ours << "Open the mail." << QByteArray();
+        QTest::newRow("sounds that are no words") << "omarchy" << QByteArray("en, nl") << "" << QByteArray() << QByteArray("Uh, open the, um, door, uh.") << "Open the, door." << QByteArray("any");
+    }
+    void goesByOmarchys() {
+        QFETCH(QString, model);
+        QFETCH(QByteArray, languages);
+        QFETCH(QString, language);
+        QFETCH(QByteArray, card);
+        QFETCH(QByteArray, hears);
+        QFETCH(QString, text);
+        QFETCH(QByteArray, told);
+        Studio studio;
+        studio.hasOmarchys(hears);
+        studio.loadsFirst();
+        studio.hears("Open the mail.");
+        studio.understands(languages);
+        if (!card.isEmpty())
+            write(studio.path(card), {});
+        write(studio.path("models"), "{\"engines\":{\"whisper\":{\"models\":[{\"name\":\"small\",\"installed\":true}]}}}");
+        QByteArray all = read(studio.transcriber);
+        all.replace("if [ \"$1\" = config ]", "if [ \"$1\" = info ]; then cat models; exit; fi\nif [ \"$1\" = config ]");
+        write(studio.transcriber, all);
+        QFile::setPermissions(studio.transcriber, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        if (languages.isEmpty())
+            studio.hasNoVoxtype();
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QSignalSpy heard(&voice, &Voice::heard), failed(&voice, &Voice::failed);
+        QVERIFY(voice.canWrite());
+        voice.setModel(model);
+        voice.setLanguage(language);
+        if (!model.isEmpty() && !languages.isEmpty())
+            QTRY_COMPARE(voice.modelState(), QString("here"));
+        for (int i = 0; i < 2; ++i) {
+            // It stops listening when nothing comes of it, and can be started again.
+            if (!voice.listening())
+                voice.start(Voice::Always);
+            QTest::qWait(150);
+            studio.microphone.play(::voice(1) + hiss(0.4));
+            QTest::qWait(150);
+            studio.microphone.play(hiss(2));
+            QTRY_COMPARE(heard.size() + failed.size(), i + 1);
+        }
+        QCOMPARE(failed.size(), text.isEmpty() ? 2 : 0);
+        if (!text.isEmpty())
+            QCOMPARE(said(heard, 1).text, text);
+        const QByteArrayList asked = studio.omarchysHeard();
+        QCOMPARE(asked.isEmpty(), told.isEmpty());
+        for (const QByteArray &one : asked) {
+            const QByteArrayList parts = one.split(' ');
+            // All of it gets there, and as loud as it was.
+            QVERIFY2(parts[0].toInt() > rate && parts[1].toInt() > 1000 && parts[2] == told, one.constData());
+        }
+        if (text == "Open the door.")
+            QVERIFY(voice.way().contains("Omarchy") && voice.recognizer() == "omarchy");
+        // Once is enough to know that it doesn't work, when something else does.
+        if (text == "Open the mail." && !told.isEmpty())
+            QCOMPARE(asked.size(), 1);
+    }
+
+    // What there is to install for it changed with Omarchy, and not every language is known to all.
+    void saysHowToGetIt() {
+        Studio studio;
+        studio.hasNoVoxtype();
+        QStringList commands;
+        Voice::hasCommand = [&commands](const QString &command) { return commands.contains(command); };
+        Voice voice(&studio.microphone, studio.transcriber, FakeMicrophone::detect);
+        QVERIFY(!voice.available() && !voice.canWrite() && voice.recognizer().isEmpty());
+        QVERIFY2(voice.missing().contains("voxtype-bin") && voice.missing().contains("setup --download"), qPrintable(voice.missing()));
+        commands = QStringList{"omarchy-pkg-add"};
+        QVERIFY2(voice.missing().endsWith("omarchy pkg add omarchy-speech"), qPrintable(voice.missing()));
+        commands << "omarchy-install-dictation-voxtype";
+        QVERIFY2(voice.missing().endsWith("omarchy install dictation voxtype"), qPrintable(voice.missing()));
+        commands = QStringList{"omarchy-pkg-add"};
+        voice.setLanguage("sv");
+        QVERIFY2(voice.missing().contains("voxtype-bin"), qPrintable(voice.missing()));
+
+        // It is seen once it is there, without a restart.
+        QSignalSpy changed(&voice, &Voice::availableChanged), model(&voice, &Voice::modelChanged);
+        studio.hasOmarchys();
+        voice.lookAgain();
+        QVERIFY(!voice.available());
+        QVERIFY2(voice.missing().contains("doesn't know Swedish") && voice.missing().contains("voxtype-bin"), qPrintable(voice.missing()));
+        voice.setLanguage("nl");
+        QVERIFY(voice.available() && changed.size() == 1 && model.size() >= 2);
+        QCOMPARE(voice.recognizer(), QString("omarchy"));
+        voice.setLanguage("sv");
+        QVERIFY(!voice.available());
+        QCOMPARE(Voice::models().first().toMap().value("id").toString(), QString("omarchy"));
+    }
+
+    void leavesOutSoundsThatAreNoWords_data() {
+        QTest::addColumn<QString>("heard");
+        QTest::addColumn<QString>("text");
+        QTest::newRow("none") << "Open the browser." << "Open the browser.";
+        QTest::newRow("first") << "Uh, open the browser." << "Open the browser.";
+        QTest::newRow("within") << "Open the, uh, browser." << "Open the, browser.";
+        QTest::newRow("last") << "Open the browser, uh." << "Open the browser.";
+        QTest::newRow("two") << "Um, uh, open the browser." << "Open the browser.";
+        QTest::newRow("after a sentence") << "Open the browser. Uhm, and then the mail." << "Open the browser. And then the mail.";
+        QTest::newRow("nothing else") << "Uh." << "";
+        QTest::newRow("another language") << "Ähm, öffne um fünf Uhr den Browser." << "Öffne um fünf Uhr den Browser.";
+        QTest::newRow("a word that looks like one") << "Um cinco, por favor." << "Um cinco, por favor.";
+        QTest::newRow("a word that begins like one") << "Open the umbrella, hum along." << "Open the umbrella, hum along.";
+    }
+    void leavesOutSoundsThatAreNoWords() {
+        QFETCH(QString, heard);
+        QFETCH(QString, text);
+        QCOMPARE(Hearing::withoutFillers(heard), text);
     }
 
     // A model that is quick without a graphics card: as the one they chose, and instead of a
@@ -1695,5 +1848,13 @@ private:
     }
 };
 
-QTEST_GUILESS_MAIN(VoiceTests)
+// This program is also the one that Omargo starts to have something written down, as Omargo is
+// itself, see Hearing.
+int main(int argc, char *argv[]) {
+    QCoreApplication app(argc, argv);
+    if (app.arguments().value(1) == "hear")
+        return Hearing::run(app.arguments().mid(2));
+    VoiceTests tests;
+    return QTest::qExec(&tests, argc, argv);
+}
 #include "voice_tests.moc"

@@ -90,6 +90,16 @@ SettingsPage {
         return found ? found.id : "";
     }
 
+    // What there is to know about Ollama, also when it changes.
+    readonly property var ollama: {
+        void providers.list;
+        return providers.find("ollama");
+    }
+
+    function showQuick() {
+        quick.show();
+    }
+
     function look(ai: string) {
         last[kindOf(ai)] = ai;
         opened = ai;
@@ -280,7 +290,8 @@ SettingsPage {
         line: true
         sign: "play"
         title: qsTr("Quick help with simple requests")
-        about: settings.decides === "" ? qsTr("Omargo does “open the browser” at once, without an AI. A small, quick model can recognize more of those, however you say them, such as “I need something to draw with”. The rest goes to your AI, as always. It needs a key of your own and costs next to nothing.")
+        about: settings.decides === "" ? qsTr("Omargo does “open the browser” at once, without an AI. A small, quick model can recognize more of those, however you say them, such as “I need something to draw with”. The rest goes to your AI, as always. That model can be on this PC, if its graphics card has room for it, or with a key of your own at Google or TypeSafe, where it costs next to nothing.")
+                                       : settings.decides === "local" ? qsTr("Omargo first asks whether it is one simple thing to do with an app, a window or a workspace. If not, or if it isn't sure, your AI does it. All of this stays on this PC.")
                                        : qsTr("Omargo first asks whether it is one simple thing to do with an app, a window or a workspace. If not, or if it isn't sure, your AI does it. What you said, the names of your apps and which ones are open go to %1.").arg(who)
                                          + (settings.decides === "gemini" && settings.glances ? "" : " " + qsTr("The titles of your windows and your screen don't."))
         end: Choice {
@@ -288,10 +299,11 @@ SettingsPage {
             Layout.fillWidth: true
             look: "joined"
             label: qsTr("Quick help with simple requests")
-            options: [{ value: "", text: qsTr("Off") }, { value: "gemini", text: "Gemini Decision" }, { value: "jev", text: "Jev" }]
+            options: [{ value: "", text: qsTr("Off") }, { value: "gemini", text: "Gemini Decision" }, { value: "jev", text: "Jev" }, { value: "local", text: qsTr("On this PC") }]
             value: settings.decides
             onPicked: value => {
                 settings.decides = value;
+                justPicked.restart();
                 // The key goes under it, and that may be below the window. It has its place
                 // a moment later.
                 if (value !== "")
@@ -301,7 +313,7 @@ SettingsPage {
 
         RowLayout {
             Layout.fillWidth: true
-            visible: settings.decides !== ""
+            visible: settings.decides !== "" && settings.decides !== "local"
             spacing: 10
 
             TextBox {
@@ -349,16 +361,82 @@ SettingsPage {
         Words {
             objectName: "decidesStatus"
             Layout.fillWidth: true
-            visible: settings.decides !== ""
+            visible: settings.decides !== "" && settings.decides !== "local"
             text: decider.trouble !== "" ? decider.trouble : decider.testing ? qsTr("Asking %1 something made up…").arg(quick.who) : decider.outcome !== "" ? decider.outcome : decider.hasKey ? qsTr("Your key is in this PC's keyring.") : qsTr("It does nothing until you fill in a key. That is kept in this PC's keyring.")
             color: decider.trouble !== "" ? Look.stop : Look.quiet
             font.pixelSize: Room.helpSize
+        }
+
+        // The one on this PC takes no key, but a download and room on the graphics card.
+        Words {
+            objectName: "hereStatus"
+            Layout.fillWidth: true
+            visible: settings.decides === "local"
+            text: decider.hereSays
+            color: decider.hereState === "failed" ? Look.stop : Look.text
+            font.pixelSize: Room.controlSize
+        }
+        CommandBox {
+            id: hereCommand
+            objectName: "hereCommand"
+            Layout.fillWidth: true
+            Layout.maximumWidth: Room.line * 1.15
+            visible: settings.decides === "local" && decider.hereState === "no_ollama" && command !== ""
+            command: page.ollama.command || ""
+        }
+        RowLayout {
+            visible: settings.decides === "local" && !["unknown", "trying"].includes(decider.hereState)
+            spacing: 10
+
+            RoomButton {
+                objectName: "fetchHere"
+                visible: decider.hereState === "missing"
+                look: "main"
+                text: qsTr("Download")
+                onClicked: decider.fetchHere()
+            }
+            RoomButton {
+                objectName: "stopFetchingHere"
+                visible: decider.hereState === "fetching"
+                text: qsTr("Stop")
+                onClicked: decider.stopFetchingHere()
+            }
+            RoomButton {
+                objectName: "getOllama"
+                visible: decider.hereState === "no_ollama" && !hereCommand.visible
+                text: qsTr("How to get it")
+                onClicked: Qt.openUrlExternally(page.ollama.link)
+            }
+            RoomButton {
+                objectName: "testHere"
+                visible: !["missing", "fetching"].includes(decider.hereState)
+                sign: decider.hereState === "works" ? "play" : "refresh"
+                text: decider.hereState === "works" ? qsTr("Test") : decider.hereState === "no_ollama" ? qsTr("Look again") : qsTr("Try again")
+                onClicked: decider.test()
+            }
         }
 
         Timer {
             id: unfolded
             interval: 30
             onTriggered: page.reveal(quick)
+        }
+        // How it is with the one on this PC is known a moment after it is picked, and can take
+        // more room than there was.
+        Timer {
+            id: justPicked
+            interval: 3000
+        }
+        Connections {
+            target: decider
+            enabled: justPicked.running
+            function onChanged() {
+                unfolded.restart();
+            }
+        }
+
+        function show() {
+            unfolded.restart();
         }
 
         function saveKey() {

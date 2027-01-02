@@ -330,56 +330,13 @@ Item {
             }
         }
 
-        ColumnLayout {
+        CommandBox {
             objectName: "command"
             Layout.fillWidth: true
             Layout.maximumWidth: Room.line * 1.15
             Layout.bottomMargin: 14
-            visible: !card.mustAgree && !!card.info.command
-            spacing: 6
-            Words {
-                Layout.fillWidth: true
-                text: qsTr("Run this in a terminal:")
-                color: Look.quiet
-                font.pixelSize: Room.helpSize
-            }
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Rectangle {
-                    Layout.fillWidth: true
-                    implicitHeight: Math.max(Room.controlHeight, commandText.implicitHeight + 16)
-                    color: Look.raised
-                    radius: Look.smallRadius
-                    TextEdit {
-                        id: commandText
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        anchors.margins: 10
-                        text: card.info.command || ""
-                        readOnly: true
-                        selectByMouse: true
-                        wrapMode: TextEdit.WrapAnywhere
-                        color: Look.text
-                        selectionColor: Look.selected
-                        selectedTextColor: Look.readable(theme.foreground, Look.selected)
-                        font.family: "monospace"
-                        font.pixelSize: Room.helpSize
-                        Accessible.name: text
-                    }
-                }
-                RoomButton {
-                    objectName: "copyCommand"
-                    sign: "copy"
-                    text: qsTr("Copy")
-                    onClicked: {
-                        commandText.selectAll();
-                        commandText.copy();
-                        commandText.deselect();
-                    }
-                }
-            }
+            visible: !card.mustAgree && command !== ""
+            command: card.info.command || ""
         }
 
         RoomButton {

@@ -85,8 +85,8 @@ SettingsPage {
                ? qsTr("%1 gets the sound of what you say, and understands it better than this PC does.").arg(providers.current.name)
              : settings.hearing === "ai" && page.aiHears
                ? qsTr("The AI that is still working gets the sound of what you say. The one you chose to go on with doesn't get it.")
-             : !page.writes ? qsTr("This needs Voxtype, Omarchy's dictation, which isn't on this PC: omarchy install dictation voxtype")
-             : qsTr("Voxtype turns what you say into text on this PC, and the AI gets only the text.")
+             : !page.writes ? qsTr("This needs something on this PC that turns speech into text. In General, “Check my setup” says how to get it.")
+             : qsTr("This PC turns what you say into text, and the AI gets only the text.")
         visible: page.hasSound
         end: Choice {
             objectName: "hearing"

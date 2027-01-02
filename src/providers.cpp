@@ -357,6 +357,7 @@ struct Providers::Private {
     void knock(const QString &address, const std::function<void(bool)> &done);
 
     double videoMemory() const;
+    QString howToGetOllama() const;
     void saveKey(const QString &id, const QString &key, const std::function<void(bool ok, const QString &error)> &told);
     void forgetKey(const QString &id);
     void dropModels(Entry &entry);
@@ -1161,7 +1162,7 @@ Found Providers::Private::absent(const QString &id) const {
     const bool installed = !QStandardPaths::findExecutable(program).isEmpty()
         || (id == "lmstudio" && QFileInfo(QDir::homePath() + "/.lmstudio/bin/lms").isExecutable());
     if (!installed)
-        return {"missing", tr("%1 isn't running, or isn't on this PC yet.").arg(nameOf(id)), {}, {}, {}, false};
+        return {"missing", tr("%1 isn't running, or isn't on this PC yet.").arg(nameOf(id)), id == "ollama" ? howToGetOllama() : QString(), {}, {}, false};
     if (id == "llamacpp") {
         const double memory = videoMemory();
         const Suggestion good = suggestion(id, memory >= kLargeCard);
@@ -1171,7 +1172,27 @@ Found Providers::Private::absent(const QString &id) const {
         return {"missing", memory > 0 ? status : status + ' ' + orLarger(id), good.command, {}, {}, false};
     }
     return {"missing", tr("%1 isn't running. Start it first.").arg(nameOf(id)),
-            id == "ollama" ? "sudo systemctl start ollama" : "lms server start", {}, {}, false};
+            id == "ollama" ? "sudo systemctl enable --now ollama" : "lms server start", {}, {}, false};
+}
+
+// Arch has one for each make of graphics card. Without one of those there is no use in it, and
+// elsewhere its own page knows best.
+QString Providers::Private::howToGetOllama() const {
+    if (QStandardPaths::findExecutable("pacman").isEmpty())
+        return {};
+    const QDir cards(places.graphicsCards);
+    QString package;
+    for (const QString &card : cards.entryList({"card*"}, QDir::Dirs)) {
+        QFile file(cards.filePath(card + "/device/vendor"));
+        if (card.contains('-') || !file.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray maker = file.readAll().trimmed();
+        if (maker == "0x10de")
+            package = "ollama-cuda"; // Next to the graphics of an AMD processor it is the card.
+        else if (maker == "0x1002" && package.isEmpty() && videoMemory() >= 5e9)
+            package = "ollama-rocm";
+    }
+    return package.isEmpty() ? QString() : "sudo pacman -S " + package + " && sudo systemctl enable --now ollama";
 }
 
 void Providers::Private::askOllama(const QString &base, const QString &key, const Told &told) {
@@ -2117,6 +2138,23 @@ QVariantList Providers::list() const {
 QVariantMap Providers::find(const QString &id) const {
     const Entry *entry = d->entry(id);
     return entry ? d->map(*entry) : QVariantMap();
+}
+
+Providers::Here Providers::here() const {
+    Here here;
+    here.videoMemory = d->videoMemory() / 1e9;
+    const Entry *ollama = d->entry("ollama");
+    const QString theirs = ollama ? d->addressOf(*ollama) : QString();
+    here.ollama = ollama && reachOf(theirs) == Reach::ThisPc ? theirs : d->places.ollama;
+    const QString id = m_settings->provider();
+    const Entry *entry = d->entry(id);
+    const Kind *kind = entry ? kindOf(id) : nullptr;
+    if (!kind || qstrcmp(kind->kind, "local") != 0 || (id != "omarchy" && reachOf(d->addressOf(*entry)) != Reach::ThisPc))
+        return here;
+    here.model = d->chosen(*entry);
+    here.isInOllama = id == "ollama";
+    here.context = here.isInOllama ? d->inEffect(*entry).context : 0;
+    return here;
 }
 
 void Providers::refresh() {

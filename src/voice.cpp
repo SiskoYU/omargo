@@ -1,5 +1,8 @@
 #include "voice.h"
 
+#include "hearing.h"
+
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDeadlineTimer>
 #include <QDir>
@@ -56,6 +59,9 @@ constexpr int slowEnough = 2;
 // About as good as Whisper Small, and on the processor eight times as quick: 0.6 seconds for a
 // sentence. It knows these languages, hears by itself which, and can't be told anything beforehand.
 const QString parakeet = QStringLiteral("parakeet-tdt-0.6b-v3-Q8_0.gguf");
+// What Omarchy has of its own, see Hearing. On the processor as well, twice as quick as that one
+// and with fewer mistakes. It can only be told the language.
+const QString omarchysOwn = QStringLiteral("omarchy");
 const QStringList parakeetKnows{"bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"};
 // Samples. It loses words at the very beginning and end, and with some quiet around them it
 // doesn't: one in nine was wrong without, and one in fifteen with.
@@ -182,6 +188,7 @@ struct Voice::Private {
         bool closed = false, done = false, waits = false; // For another one to be done.
         bool withoutCard = false; // The graphics card had no room for it, or there is none.
         bool byParakeet = false;
+        bool byOmarchys = false;
         bool failedThere = false; // On the card, a moment ago.
         bool staysHere = false; // As in Said.
         int turn = 0;
@@ -204,6 +211,7 @@ struct Voice::Private {
         QProcess *process = nullptr;
         QStringList told; // The language and what to expect, which it has to know beforehand.
         bool ready = false;
+        bool isOmarchys = false; // Not Voxtype, but the other one that works like this.
     };
 
     Private(Voice *voice, Microphone *microphone) : q(voice), microphone(microphone) {}
@@ -225,11 +233,16 @@ struct Voice::Private {
     std::unique_ptr<Work> workOn(const QByteArray &sound, bool withoutCard = false);
     QProcess *childProcess(int descriptor = -1);
     QStringList toldAbout(bool few) const;
+    QStringList toldOmarchys(bool few) const;
     QStringList onThisPc() const;
     QStringList byOwnModel() const;
     void load();
+    void loadOmarchys(const QStringList &told);
+    static QString omarchysCommand() { return omarchysProgram.isEmpty() ? QCoreApplication::applicationFilePath() : omarchysProgram; }
+    void listenTo(QProcess *process); // For when it is ready, or is gone before it has anything.
     void unload();
     bool give(Clip *clip);
+    static void tell(QProcess *process, const qint16 *samples, qsizetype count);
     void lookAhead();
     void lookedAhead();
     void transcribe(Clip *clip);
@@ -244,16 +257,24 @@ struct Voice::Private {
     void askLanguages();
     void askModels();
     // Of Whisper. Empty when it is up to Voxtype.
-    QString ownModel() const { return modelIsHere && model != parakeet ? model : QString(); }
-    // Chosen, or as a stand-in for a Whisper that would have to do without the card.
-    bool goesByParakeet(bool withoutCard) const {
-        if (!parakeetIsHere || parakeetFails || model.isEmpty())
-            return false;
+    QString ownModel() const { return modelIsHere && model != parakeet && model != omarchysOwn ? model : QString(); }
+    enum By { Voxtype, Parakeet, Omarchys };
+    // What writes it down. One that needs no card is there because it was chosen, or as a
+    // stand-in for a Whisper that would have to do without the card. Omarchy's own also does it
+    // when there is no Voxtype. Neither knows every language, and for one that it doesn't know
+    // it writes something all the same, so as a stand-in it has to be known what is spoken.
+    By goesBy(bool withoutCard) const {
         const QStringList spoken = language.isEmpty() ? languages : QStringList(language);
-        const bool any = spoken.isEmpty() || spoken == QStringList("auto"), knows = std::all_of(spoken.begin(), spoken.end(), [](const QString &one) { return parakeetKnows.contains(one.section('-', 0, 0)); });
-        return model == parakeet ? any || knows : withoutCard && !any && knows;
+        const bool any = spoken.isEmpty() || spoken == QStringList("auto");
+        const auto all = [&](bool (*knows)(const QString &)) { return std::all_of(spoken.begin(), spoken.end(), knows); };
+        const auto may = [&](const QString &which, bool (*knows)(const QString &)) { return model == which ? any || all(knows) : withoutCard && !model.isEmpty() && !any && all(knows); };
+        if (omarchysIsHere && ((!omarchysFails && model != parakeet && may(omarchysOwn, &Hearing::knows)) || !hasVoxtype()))
+            return Omarchys;
+        return parakeetIsHere && !parakeetFails && may(parakeet, [](const QString &one) { return parakeetKnows.contains(one.section('-', 0, 0)); }) ? Parakeet : Voxtype;
     }
-    bool goesByParakeet() const { return goesByParakeet(!mayUseCard() || cardless); }
+    By goesBy() const { return goesBy(!mayUseCard() || cardless); }
+    bool goesByParakeet() const { return goesBy() == Parakeet; }
+    bool goesByOmarchys() const { return goesBy() == Omarchys; }
     // Whether to go by the language of the time before. Between a few languages
     // English is what it hears by itself, and told that it is English it makes that
     // of the others too.
@@ -267,7 +288,8 @@ struct Voice::Private {
     int from() const { return std::max(0, first - before); }
     int to() const { return std::min(frames, last + after); }
     bool isFew() const { return (last + after - from()) * small < fewWords; }
-    bool canWrite() const { return !QStandardPaths::findExecutable(transcriberProgram).isEmpty(); }
+    bool hasVoxtype() const { return !QStandardPaths::findExecutable(transcriberProgram).isEmpty(); }
+    bool canWrite() const { return hasVoxtype() || (omarchysIsHere && (language.isEmpty() || Hearing::knows(language))); }
 
     Voice *q;
     Microphone *microphone;
@@ -302,6 +324,7 @@ struct Voice::Private {
     bool modelIsHere = false, modelIsKnown = false;
     bool parakeetIsHere = false;
     bool parakeetFails = false; // This Voxtype can't run it, or it broke down.
+    bool omarchysIsHere = Voice::omarchys.areHere(), omarchysFails = false;
     bool cardless = false;
     QProcess *fetches = nullptr;
     Worker worker;
@@ -390,9 +413,48 @@ Voice::~Voice() {
 
 bool Voice::available() const { return d->soundWillDo || d->canWrite(); }
 
-static QString withoutVoxtype() { return Voice::tr("To talk to Omargo, first install Voxtype, Omarchy's dictation: %1").arg("omarchy install dictation voxtype"); }
+Hearing::Files Voice::omarchys;
+QString Voice::omarchysProgram;
+std::function<bool(const QString &)> Voice::hasCommand = [](const QString &command) { return !QStandardPaths::findExecutable(command).isEmpty(); };
 
-QString Voice::missing() const { return available() ? QString() : withoutVoxtype(); }
+// Omarchy left Voxtype for a speech recognition of its own after 4.6, and its commands for
+// Voxtype went with that.
+QVariantMap Voice::advice(const QString &language) {
+    const bool omarchysWill = language.isEmpty() || Hearing::knows(language);
+    if (hasCommand("omarchy-install-dictation-voxtype"))
+        return {{"name", "Voxtype"}, {"command", "omarchy install dictation voxtype"}, {"note", tr("It also becomes the dictation of your desktop.")}};
+    if (omarchysWill && hasCommand("omarchy-pkg-add"))
+        return {{"name", tr("Omarchy's speech recognition")}, {"command", "omarchy pkg add omarchy-speech"}, {"note", QString()}};
+    return {{"name", "Voxtype"}, {"command", QString(hasCommand("omarchy-pkg-aur-add") ? "omarchy pkg aur add voxtype-bin" : "yay -S voxtype-bin") + " && voxtype setup --download"}, {"note", tr("It comes from the AUR.")}};
+}
+
+QVariantMap Voice::advice() const { return advice(d->language); }
+
+QString Voice::howToGetIt() const {
+    const QVariantMap how = advice();
+    if (d->omarchysIsHere && !d->language.isEmpty() && !Hearing::knows(d->language))
+        return tr("Omarchy's speech recognition doesn't know %1. %2 does, and this installs it: %3").arg(QLocale::languageToString(QLocale::codeToLanguage(d->language)), how["name"].toString(), how["command"].toString());
+    return tr("To talk to Omargo, first install %1: %2").arg(how["name"].toString(), how["command"].toString());
+}
+
+QString Voice::missing() const { return available() ? QString() : howToGetIt(); }
+
+QString Voice::recognizer() const {
+    if (!d->canWrite())
+        return {};
+    const Private::By by = d->goesBy();
+    return by == Private::Omarchys ? QStringLiteral("omarchy") : by == Private::Parakeet ? QStringLiteral("parakeet") : QStringLiteral("voxtype");
+}
+
+bool Voice::hasVoxtype() const { return d->hasVoxtype(); }
+
+// It may have been installed, or taken away, since.
+void Voice::lookAgain() {
+    const bool was = std::exchange(d->omarchysIsHere, omarchys.areHere());
+    d->omarchysFails = d->omarchysFails && was;
+    setSoundWillDo(d->soundWillDo);
+    emit modelChanged();
+}
 
 void Voice::setSoundWillDo(bool will) {
     if (std::exchange(d->soundWillDo, will) != will) {
@@ -438,7 +500,13 @@ static QString codeOnly(const QString &code) {
     return aCode.match(code).hasMatch() ? code : QString();
 }
 
-void Voice::setLanguage(const QString &code) { d->language = codeOnly(code); }
+void Voice::setLanguage(const QString &code) {
+    if (std::exchange(d->language, codeOnly(code)) == codeOnly(code))
+        return;
+    // Without Voxtype not every language can be written down.
+    setSoundWillDo(d->soundWillDo);
+    emit modelChanged();
+}
 
 void Voice::expectLanguage(const QString &code) { d->expected = codeOnly(code); }
 
@@ -446,7 +514,11 @@ QString Voice::expectedLanguage() const { return d->expected; }
 
 QVariantList Voice::models() {
     const auto one = [](const char *id, const char *name, const char *size, const QString &note) { return QVariantMap{{"id", id}, {"name", name}, {"size", size}, {"note", note.arg(size)}}; };
-    return {one("small", "Whisper Small", "488 MB", tr("Fewer mistakes, %1")), one("large-v3-turbo", "Whisper Large v3 Turbo", "1.6 GB", tr("For a fast graphics card, %1")),
+    QVariantList all;
+    // There is no way to get this one apart from the Omarchy that has it.
+    if (omarchys.areHere())
+        all << QVariantMap{{"id", omarchysOwn}, {"name", "Omarchy"}, {"size", QString()}, {"note", tr("Quick without a graphics card, 14 languages")}};
+    return all + QVariantList{one("small", "Whisper Small", "488 MB", tr("Fewer mistakes, %1")), one("large-v3-turbo", "Whisper Large v3 Turbo", "1.6 GB", tr("For a fast graphics card, %1")),
             one(qUtf8Printable(parakeet), "Parakeet v3", "740 MB", tr("Quick without a graphics card, %1"))};
 }
 
@@ -458,6 +530,7 @@ void Voice::setModel(const QString &name) {
     d->model = known ? name : QString();
     // A smaller one may fit, and be quick enough.
     tryCardAgain();
+    d->omarchysIsHere = omarchys.areHere();
     d->modelIsHere = d->modelIsKnown = false;
     d->modelTrouble.clear();
     if (d->fetches)
@@ -473,7 +546,7 @@ QString Voice::modelState() const {
 QString Voice::modelTrouble() const { return d->modelTrouble; }
 
 void Voice::fetchModel() {
-    if (d->model.isEmpty() || d->fetches || !d->canWrite())
+    if (d->model.isEmpty() || d->model == omarchysOwn || d->fetches || !d->hasVoxtype())
         return;
     QProcess *process = d->fetches = d->childProcess();
     d->modelTrouble.clear();
@@ -501,7 +574,9 @@ void Voice::fetchModel() {
 
 // The user may have taken it away again, or Voxtype keeps it elsewhere by now.
 void Voice::Private::askModels() {
-    if (model.isEmpty() || !canWrite())
+    if (model == omarchysOwn)
+        modelIsKnown = modelIsHere = true;
+    if (model.isEmpty() || !hasVoxtype())
         return;
     QProcess *process = new QProcess(q);
     connect(process, &QProcess::finished, q, [this, process, which = model](int code) {
@@ -514,7 +589,7 @@ void Voice::Private::askModels() {
             return code == 0 && std::any_of(all.begin(), all.end(), [&](const QJsonValue &one) { return one["name"] == name && one["installed"].toBool(); });
         };
         parakeetIsHere = has("parakeet", parakeet);
-        const bool here = which == parakeet ? parakeetIsHere : has("whisper", which);
+        const bool here = which == omarchysOwn || (which == parakeet ? parakeetIsHere : has("whisper", which));
         if (std::exchange(modelIsKnown, true) && here == modelIsHere)
             return;
         modelIsHere = here;
@@ -548,6 +623,7 @@ void Voice::start(Mode mode, bool goesOn) {
         return;
     // Whoever starts talking again no longer cares about what came before.
     cancel();
+    d->omarchysIsHere = omarchys.areHere();
     setSoundWillDo(d->soundWillDo);
     if (!d->wasAvailable) {
         emit failed(missing());
@@ -572,6 +648,12 @@ void Voice::start(Mode mode, bool goesOn) {
 // Every language in the world is too many to guess from: "no, CNN" came out in
 // Portuguese after an answer that had looked like that.
 void Voice::Private::askLanguages() {
+    quick = true;
+    if (!hasVoxtype()) {
+        languages.clear();
+        loads = false;
+        return;
+    }
     QProcess *process = new QProcess(q);
     connect(process, &QProcess::finished, q, [this, process](int code) {
         static const QRegularExpression between("[\\s,]+");
@@ -584,7 +666,6 @@ void Voice::Private::askLanguages() {
     // The other engines it has can't be loaded beforehand.
     QProcess *engine = new QProcess(q);
     loads = false;
-    quick = true;
     connect(engine, &QProcess::finished, q, [this, engine](int code) {
         loads = !ownModel().isEmpty() || (code == 0 && engine->readAllStandardOutput().trimmed() == "whisper");
         engine->deleteLater();
@@ -754,7 +835,7 @@ void Voice::Private::frame(const qint16 *now) {
         }
         load();
         // On the processor each look keeps most of it busy for half a second.
-        if (voiced - looked >= qMax(goesByParakeet() ? 2 * lookEvery : lookEvery, voiced / lookAgain) && !(busy && busy())) {
+        if (voiced - looked >= qMax(goesByParakeet() ? 2 * lookEvery : lookEvery, voiced / ::lookAgain) && !(busy && busy())) {
             lookAhead();
             // That took the model along, and this may have been their last word.
             load();
@@ -882,11 +963,39 @@ QStringList Voice::Private::toldAbout(bool few) const {
     return arguments + byOwnModel();
 }
 
+// The language, when that is known. Short answers come out in English without it, as they do with
+// Voxtype. English as the only one that Voxtype is set to is how Omarchy always set it up, and
+// says nothing of who talks.
+QStringList Voice::Private::toldOmarchys(bool few) const {
+    const bool one = languages.size() == 1 && languages != QStringList("auto") && languages != QStringList("en");
+    const bool mayBe = languages.isEmpty() || languages == QStringList("auto") || languages.contains(expected);
+    const QString spoken = !language.isEmpty() ? language : one ? languages.first() : few && mayBe ? expected : QString();
+    return Hearing::knows(spoken) ? QStringList(spoken.section('-', 0, 0)) : QStringList();
+}
+
+// Loading it takes less than a tenth of a second, and nothing on a graphics card.
+void Voice::Private::loadOmarchys(const QStringList &told) {
+    QProcess *process = childProcess();
+    worker = {process, told, false, true};
+    listenTo(process);
+    process->start(omarchysCommand(), Hearing::arguments(Voice::omarchys, told.value(0)));
+}
+
 // Somebody talks: whatever they turn out to say, the model is needed for it. A sentence
 // that grows out of a few words is told of in another way.
 void Voice::Private::load() {
     if (worker.process && frames % 25 != 0)
         return;
+    if (goesByOmarchys()) {
+        const QStringList told = toldOmarchys(isFew());
+        if (worker.process ? worker.isOmarchys && worker.told == told : atWork() >= atOnce)
+            return;
+        unload();
+        loadOmarchys(told);
+        return;
+    }
+    if (worker.isOmarchys)
+        unload();
     if (!loads || suspect || goesByParakeet() || goesFromFile() || !mayUseCard() || slow >= slowEnough || (!worker.process && atWork() >= atOnce) || !canWrite())
         return;
     const QStringList told = toldAbout(isFew());
@@ -896,12 +1005,17 @@ void Voice::Private::load() {
         unload();
     }
     QProcess *process = childProcess();
-    worker = {process, told, false};
+    worker = {process, told, false, false};
+    listenTo(process);
+    process->start(transcriberProgram, QStringList{"--quiet", "transcribe-worker"} + told);
+}
+
+void Voice::Private::listenTo(QProcess *process) {
     connect(process, &QProcess::readyReadStandardOutput, q, [this, process] {
         if (worker.process != process || worker.ready || !process->peek(16).startsWith("READY\n"))
             return;
         worker.ready = true;
-        if (isBetterFromFile(*process))
+        if (!worker.isOmarchys && isBetterFromFile(*process))
             unload();
     });
     // It has nothing to end for yet, so it can't do this. The usual way still can. When it broke
@@ -909,7 +1023,11 @@ void Voice::Private::load() {
     const auto lost = [this, process] {
         if (worker.process != process)
             return;
-        worker = {};
+        if (std::exchange(worker, {}).isOmarchys) {
+            omarchysFails = true;
+            process->deleteLater();
+            return;
+        }
         loads = suspect = process->exitStatus() == QProcess::CrashExit && process->error() != QProcess::FailedToStart;
         process->deleteLater();
     };
@@ -918,7 +1036,6 @@ void Voice::Private::load() {
         if (error == QProcess::FailedToStart)
             lost();
     });
-    process->start(transcriberProgram, QStringList{"--quiet", "transcribe-worker"} + told);
 }
 
 void Voice::Private::unload() {
@@ -929,9 +1046,12 @@ void Voice::Private::unload() {
 // To the one that waits with the model loaded. It doesn't matter if that takes a moment
 // longer: the sound waits for it.
 bool Voice::Private::give(Clip *clip) {
-    if (!worker.process || clip->byItself || clip->withoutCard || goesByParakeet() || worker.told != toldAbout(clip->samples.size() < fewWords))
+    const bool few = clip->samples.size() < fewWords;
+    if (!worker.process || clip->byItself || (worker.isOmarchys ? goesBy(clip->withoutCard || !mayUseCard() || cardless) != Omarchys || worker.told != toldOmarchys(few)
+                                                                : clip->withoutCard || goesBy() != Voxtype || worker.told != toldAbout(few)))
         return false;
-    clip->onCard = worker.ready;
+    clip->byOmarchys = worker.isOmarchys;
+    clip->onCard = worker.ready || clip->byOmarchys;
     QProcess *process = clip->process = std::exchange(worker, {}).process;
     clip->loaded = true;
     process->disconnect();
@@ -950,15 +1070,24 @@ bool Voice::Private::give(Clip *clip) {
             transcribed(clip);
     });
     connect(process, &QProcess::finished, q, [this, clip] { transcribed(clip); });
+    connect(process, &QProcess::errorOccurred, q, [this, clip](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            transcribed(clip);
+    });
     QTimer::singleShot(60000, process, &QProcess::kill);
-    QByteArray sound(4 + clip->samples.size() * 4, Qt::Uninitialized);
-    qToLittleEndian(quint32(clip->samples.size()), sound.data());
-    for (qsizetype i = 0; i < clip->samples.size(); ++i)
-        qToLittleEndian(clip->samples[i] / 32768.f, sound.data() + 4 + i * 4);
     clip->sinceGiven.start();
+    tell(process, clip->samples.constData(), clip->samples.size());
+    return true;
+}
+
+// All that it has to write down, as a Worker takes it.
+void Voice::Private::tell(QProcess *process, const qint16 *samples, qsizetype count) {
+    QByteArray sound(4 + count * 4, Qt::Uninitialized);
+    qToLittleEndian(quint32(count), sound.data());
+    for (qsizetype i = 0; i < count; ++i)
+        qToLittleEndian(samples[i] / 32768.f, sound.data() + 4 + i * 4);
     process->write(sound);
     process->closeWriteChannel();
-    return true;
 }
 
 // While they go on talking.
@@ -984,13 +1113,19 @@ void Voice::Private::transcribe(Clip *clip) {
         return;
     if (!canWrite()) {
         // It was there when this began. Whoever waits for the text hears that it won't come.
-        clip->trouble = withoutVoxtype();
+        clip->trouble = q->howToGetIt();
         clip->done = true;
         deliver();
         return;
     }
     if (give(clip))
         return;
+    if (goesBy(clip->withoutCard || !mayUseCard() || cardless) == Omarchys) {
+        unload();
+        loadOmarchys(toldOmarchys(clip->samples.size() < fewWords));
+        if (give(clip))
+            return;
+    }
     if (write(clip))
         return;
     clip->trouble = tr("There was no room in memory for the recording. Close something and try again.");
@@ -999,7 +1134,7 @@ void Voice::Private::transcribe(Clip *clip) {
 }
 
 bool Voice::Private::write(Clip *clip) {
-    clip->byParakeet = goesByParakeet(clip->withoutCard || !mayUseCard() || cardless);
+    clip->byParakeet = goesBy(clip->withoutCard || !mayUseCard() || cardless) == Parakeet;
     // That one leaves the card to an AI on this PC.
     clip->withoutCard = clip->withoutCard || !mayUseCard() || clip->byParakeet;
     const QList<qint16> quiet(clip->byParakeet ? quietAround : 0, 0);
@@ -1065,7 +1200,7 @@ QProcess *Voice::Private::childProcess(int descriptor) {
 }
 
 QString Voice::way() const {
-    return d->goesByParakeet() ? QStringLiteral("by Parakeet, which needs no graphics card") : !d->mayUseCard() ? QStringLiteral("without the graphics card, which had no room or doesn't work with this") : d->goesFromFile() ? QStringLiteral("from a file, which is quicker here than to load the model beforehand") : QString();
+    return d->goesByOmarchys() ? QStringLiteral("by Omarchy's own speech recognition, which needs no graphics card") : d->goesByParakeet() ? QStringLiteral("by Parakeet, which needs no graphics card") : !d->mayUseCard() ? QStringLiteral("without the graphics card, which had no room or doesn't work with this") : d->goesFromFile() ? QStringLiteral("from a file, which is quicker here than to load the model beforehand") : QString();
 }
 
 bool Voice::isShort(const QByteArray &sound) { return sound.size() - wav({}).size() < fewWords * qsizetype(sizeof(qint16)); }
@@ -1081,8 +1216,33 @@ void Voice::hearAgain(const QByteArray &sound, const QString &language, const QS
         if (--both->left == 0 && asker)
             then(both->plain, both->guess);
     };
+    const bool byOmarchys = d->goesByOmarchys();
     for (const bool guesses : {false, true}) {
-        const std::unique_ptr<Private::Work> work = d->canWrite() ? d->workOn(sound, !d->mayUseCard()) : nullptr;
+        // That one has no words in mind that it can be told.
+        if (byOmarchys && !guesses) {
+            QProcess *process = d->childProcess();
+            const auto answered = [both, ended, process] {
+                process->disconnect();
+                const QByteArray written = process->readAllStandardOutput();
+                const QString text = Hearing::withoutFillers(spoken(QJsonDocument::fromJson(written.mid(qMax<qsizetype>(0, written.indexOf('{')))).object()["text"].toString().toUtf8()));
+                both->plain = isMadeUp(text) ? QString() : text;
+                process->deleteLater();
+                ended();
+            };
+            connect(process, &QProcess::finished, this, answered);
+            connect(process, &QProcess::errorOccurred, this, [answered](QProcess::ProcessError error) {
+                if (error == QProcess::FailedToStart)
+                    answered();
+            });
+            QTimer::singleShot(10000, process, &QProcess::kill);
+            process->start(d->omarchysCommand(), Hearing::arguments(omarchys, Hearing::knows(language) ? language : QString()));
+            const QByteArray samples = sound.mid(wav({}).size());
+            QList<qint16> all(samples.size() / 2);
+            qFromLittleEndian<qint16>(samples.constData(), all.size(), all.data());
+            Private::tell(process, all.constData(), all.size());
+            continue;
+        }
+        const std::unique_ptr<Private::Work> work = d->hasVoxtype() ? d->workOn(sound, !d->mayUseCard()) : nullptr;
         if (!work) {
             QTimer::singleShot(0, this, ended);
             continue;
@@ -1120,8 +1280,11 @@ void Voice::Private::transcribed(Clip *clip) {
         connect(process, &QProcess::finished, process, &QObject::deleteLater);
         if (process->state() == QProcess::NotRunning)
             process->deleteLater();
-        const bool ok = answer["ok"].toBool();
-        if (ok) {
+        const bool ok = answer["ok"].toBool(), byOmarchys = std::exchange(clip->byOmarchys, false);
+        const auto text = [&] { return byOmarchys ? Hearing::withoutFillers(spoken(answer["text"].toString().toUtf8())) : spoken(answer["text"].toString().toUtf8()); };
+        if (byOmarchys)
+            omarchysFails = !ok;
+        else if (ok) {
             restsFor = 0;
             if (clip != early)
                 timed(*clip, clip->sinceGiven.elapsed(), true);
@@ -1132,17 +1295,22 @@ void Voice::Private::transcribed(Clip *clip) {
         // The first one after an update builds the graphics card's programs again.
         quick = !ok || clip->sinceGiven.elapsed() < longEnough(*clip);
         if (clip == early) {
-            clip->text = ok ? spoken(answer["text"].toString().toUtf8()) : QString();
+            clip->text = ok ? text() : QString();
             lookedAhead();
             goOn();
             return;
         }
+        if (!ok && byOmarchys && !hasVoxtype()) {
+            clip->trouble = tr("Omarchy's speech recognition couldn't turn that into text.");
+            wroteDown(clip);
+            return;
+        }
         if (!ok) {
-            clip->byItself = true;
+            clip->byItself = !byOmarchys;
             transcribe(clip);
             return;
         }
-        clip->text = spoken(answer["text"].toString().toUtf8());
+        clip->text = text();
         wroteDown(clip);
         return;
     }
@@ -1189,7 +1357,7 @@ void Voice::Private::transcribed(Clip *clip) {
     if (!failed)
         timed(*clip, clip->sinceGiven.elapsed(), false);
     if (unknown)
-        clip->trouble = tr("Voxtype has no speech model yet. Choose one with: %1").arg("omarchy voxtype model");
+        clip->trouble = tr("Voxtype has no speech model yet. Choose one with: %1").arg(Voice::hasCommand("omarchy-voxtype-model") ? "omarchy voxtype model" : "voxtype setup --download");
     else if (process->error() != QProcess::UnknownError || process->exitCode() != 0)
         clip->trouble = tr("Voxtype couldn't turn that into text. See what is wrong with: %1").arg("voxtype doctor");
     // What it wrote before it broke off can be anything, and a "yes" among it answers nothing.
@@ -1212,7 +1380,7 @@ void Voice::Private::cardFailed() {
 void Voice::tryCardAgain() {
     d->cardRests = QDeadlineTimer();
     d->restsFor = d->slow = 0;
-    d->compared = d->suspect = d->cardless = d->parakeetFails = false;
+    d->compared = d->suspect = d->cardless = d->parakeetFails = d->omarchysFails = false;
     d->fromFile = QDeadlineTimer();
 }
 
@@ -1262,7 +1430,7 @@ void Voice::Private::wroteDown(Clip *clip) {
     clip->done = true;
     clip->written = clip->closed ? int(Voice::now() - clip->ended) : (frames - clip->last) * (1000 / perSecond);
     // A pause in the middle of it is as good a moment as any.
-    if (!clip->closed && clip == clips.last() && !clip->text.isEmpty() && meanwhile && goesOnLooking && quick && (loads || goesByParakeet())) {
+    if (!clip->closed && clip == clips.last() && !clip->text.isEmpty() && meanwhile && goesOnLooking && quick && (loads || goesBy() != Voxtype)) {
         Said soFar{clip->text, {}, clip->began, clip->alone, true, clip->turn};
         soFar.quiet = true;
         goesOnLooking = meanwhile(soFar);

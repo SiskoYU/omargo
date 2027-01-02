@@ -360,6 +360,7 @@ class FakeVoice : public QObject {
     Q_PROPERTY(QString obstacle MEMBER obstacle NOTIFY obstacleChanged)
     Q_PROPERTY(QString modelState MEMBER modelState NOTIFY modelChanged)
     Q_PROPERTY(QString modelTrouble MEMBER modelTrouble NOTIFY modelChanged)
+    Q_PROPERTY(QString recognizer READ recognizer NOTIFY modelChanged)
     Q_PROPERTY(qreal level MEMBER level NOTIFY levelChanged)
 
 public:
@@ -379,6 +380,17 @@ public:
         emit modelChanged();
     }
     Q_INVOKABLE bool canWrite() const { return writes; }
+    // Omarchy's own, for when Voxtype isn't there.
+    bool voxtype = true;
+    int looked = 0;
+    QString recognizer() const { return !writes ? QString() : voxtype ? QStringLiteral("voxtype") : QStringLiteral("omarchy"); }
+    Q_INVOKABLE bool hasVoxtype() const { return voxtype; }
+    Q_INVOKABLE QVariantMap advice() const { return {{"name", "Voxtype"}, {"command", "omarchy install dictation voxtype"}, {"note", "It also becomes the dictation of your desktop."}}; }
+    Q_INVOKABLE void lookAgain() {
+        ++looked;
+        emit availableChanged();
+        emit modelChanged();
+    }
     Q_INVOKABLE QVariantList languages() const {
         return {QVariantMap{{"id", "nl"}, {"name", "Dutch"}, {"note", "Nederlands"}},
                 QVariantMap{{"id", "en"}, {"name", "English"}, {"note", ""}}};
@@ -620,9 +632,23 @@ class FakeSmallModel : public QObject {
     Q_PROPERTY(QString trouble MEMBER trouble NOTIFY changed)
     Q_PROPERTY(QString outcome MEMBER outcome NOTIFY changed)
     Q_PROPERTY(bool testing MEMBER testing NOTIFY changed)
+    Q_PROPERTY(QString hereState MEMBER hereState NOTIFY changed)
+    Q_PROPERTY(QString hereSays MEMBER hereSays NOTIFY changed)
 
 public:
+    // The one on this PC, and how it is with that.
+    void isHere(const QString &state, const QString &says) {
+        hereState = state;
+        hereSays = says;
+        hasKey = state == "works";
+        emit changed();
+    }
+    Q_INVOKABLE void fetchHere() { isHere("fetching", "Downloading d3: 0% of 5.8 GB."); }
+    Q_INVOKABLE void stopFetchingHere() { isHere("missing", "It takes one download of 5.8 GB."); }
+    QString hereState = "unknown", hereSays;
+    int tests = 0;
     Q_INVOKABLE void test() {
+        ++tests;
         testing = true;
         emit changed();
     }

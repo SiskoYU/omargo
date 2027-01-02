@@ -29,9 +29,11 @@
 #include "eyes.h"
 #include "graphics.h"
 #include "hands.h"
+#include "hearing.h"
 #include "history.h"
 #include "hyprland.h"
 #include "learned.h"
+#include "localdecider.h"
 #include "panelwindow.h"
 #include "pipewiremicrophone.h"
 #include "providers.h"
@@ -100,6 +102,9 @@ int run(int argc, char *argv[]) {
     // And Omargo itself starts this when it quits, for what such a program keeps on this PC.
     if (arguments.value(1) == "clean-up")
         return ProgramRun::cleanUpAfter(arguments.value(2).toLatin1());
+    // And this to have something written down by the speech recognition of Omarchy.
+    if (arguments.value(1) == "hear")
+        return Hearing::run(arguments.mid(2));
     QTextStream out(stdout), err(stderr);
     // A screenshot is taken next to the Omargo that is running, and leaves its
     // shortcut alone.
@@ -167,6 +172,16 @@ int run(int argc, char *argv[]) {
     Decider decider(&settings, &secrets);
     parts.decider = &decider;
     Assistant assistant(parts);
+    // The one that decides on this PC shares the graphics card with the AI, when that is here too.
+    decider.here()->setBusy([&] { return assistant.busy() || providers.isTryingOut(); });
+    const auto shareCard = [&] {
+        const Providers::Here here = providers.here();
+        decider.here()->setPlace(here.ollama, {here.model, here.context, !here.isInOllama}, here.videoMemory);
+    };
+    QObject::connect(&providers, &Providers::changed, decider.here(), shareCard);
+    QObject::connect(&settings, &Settings::changed, decider.here(), shareCard);
+    if (shot.isEmpty())
+        shareCard();
 
     BarIcon barIcon;
     Browsers browsers;

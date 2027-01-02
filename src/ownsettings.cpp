@@ -289,7 +289,7 @@ OwnSettings::Change OwnSettings::change(const QString &setting, const QString &g
                 change.title = tr("Let %1 hear your voice?").arg(name);
                 change.detail = tr("The sound of what you say then goes to the AI as well, not only the text of it.");
             } else if (d.voice && !d.voice->writes()) {
-                change.why = tr("That needs Voxtype, which turns speech into text on this PC.");
+                change.why = tr("That needs something on this PC that turns speech into text. In Settings, General, “Check my setup” says how to get it.");
             }
         }
         return change;
@@ -402,10 +402,10 @@ OwnSettings::Change OwnSettings::voice(const QString &value) const {
 
 OwnSettings::Change OwnSettings::language(const QString &value) const {
     Change change{"language"};
-    // None in particular leaves it to Voxtype.
+    // None in particular leaves it to what Voxtype is set to, if that is here.
     if (value.isEmpty() || isSame(value, "any")) {
         change.already = d.settings->speechLanguage().isEmpty();
-        change.say = tr("I go by the language that Voxtype is set to");
+        change.say = d.voice && d.voice->hasVoxtype() ? tr("I go by the language that Voxtype is set to") : tr("I find out which language you talk in");
         return change;
     }
     for (const QVariant &one : Voice::languages()) {

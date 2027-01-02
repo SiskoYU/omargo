@@ -3081,7 +3081,7 @@ struct Assistant::Private : QObject {
                     return;
                 }
             }
-            if (!mayAnswer || !parts.decider || !parts.decider->looks() || !Question::isThere(seen) || Gate::isPrivate(seen.window, parts.settings->privateApps())) {
+            if (!mayAnswer || !parts.decider || !parts.decider->picks() || !Question::isThere(seen) || Gate::isPrivate(seen.window, parts.settings->privateApps())) {
                 askAi(before);
                 return;
             }
@@ -7889,7 +7889,7 @@ struct Assistant::Private : QObject {
                 names << element.role + ": " + element.name.simplified();
                 ids << element.id;
             }
-        if (!parts.decider || !parts.decider->looks() || names.isEmpty() || Gate::isPrivate(seen.window, parts.settings->privateApps())) {
+        if (!parts.decider || !parts.decider->picks() || names.isEmpty() || Gate::isPrivate(seen.window, parts.settings->privateApps())) {
             no();
             return;
         }

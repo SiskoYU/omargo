@@ -55,7 +55,7 @@ QtObject {
         target: main.settingsWindow
         ignoreUnknownSignals: true
         function onPreviewWanted() { main.openSidebar(true); }
-        function onWelcomeWanted() { main.openWelcome(); }
+        function onWelcomeWanted(checks) { main.openWelcome(checks); }
     }
 
     // And for the introduction.
@@ -67,10 +67,12 @@ QtObject {
     readonly property Connections welcomeSays: Connections {
         target: main.welcome
         function onClosing() { Qt.callLater(() => main.welcomeLoader.active = main.welcome?.visible ?? false); }
-        function onSettingsWanted() {
+        function onSettingsWanted(at) {
             main.openSettings();
             // Open already it may be at another page than the one with the AIs.
             main.settingsWindow.section = 0;
+            if (at === "quick")
+                main.settingsWindow.showQuick();
         }
     }
 
@@ -93,9 +95,9 @@ QtObject {
         settingsWindow.come();
     }
 
-    function openWelcome() {
+    function openWelcome(checks: bool) {
         welcomeLoader.active = true;
-        welcome.come();
+        welcome.come(checks);
     }
 
     // With made-up steps for a look at it, or with those of the task.

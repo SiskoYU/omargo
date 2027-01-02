@@ -2,10 +2,11 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Templates as T
 
-// What Omargo does and how it works, in five short pages. It comes by itself the
-// first time that Omargo is started, before there is an AI to choose, and after
-// that only when somebody asks for it in Settings. The only things in it that do
-// something are the switches with the shortcut: what looks like a window is a drawing.
+// What Omargo does and how it works, in five short pages, and a sixth with what this PC
+// has for it. It comes by itself the first time that Omargo is started, before there is an
+// AI to choose, and after that only when somebody asks for it in Settings. The only things
+// in it that do something are the switches with the shortcut and the last page: what looks
+// like a window is a drawing.
 Window {
     id: win
 
@@ -14,7 +15,7 @@ Window {
     readonly property bool lacksAi: !providers.current.id
     // Whether what is said is there as text as well: with only the sound of it, "stop" can't be known here.
     readonly property bool writes: {
-        voice.available, settings.hearing;
+        voice.available, voice.recognizer, settings.hearing;
         return voice.canWrite();
     }
     // What this desktop has: how many shortcuts say what they are for, and a few to show.
@@ -33,11 +34,13 @@ Window {
                                 : qsTr("Give a shortcut a description in the configuration of Hyprland, and you can say that to have it pressed. That takes no AI, so it is done at once.") },
         { title: qsTr("It remembers what you mean"), looks: names,
           text: qsTr("The first time you say “open my notes”, the AI works out which app that is. Once Omargo is sure, it does it by itself: sooner, and without the AI.") },
-        { title: qsTr("You stay in charge"), looks: safety, text: "" }
+        { title: qsTr("You stay in charge"), looks: safety, text: "" },
+        { title: qsTr("Is everything here?"), looks: setUp, text: qsTr("What Omargo uses on this PC, and what you can add.") }
     ]
 
-    // They have seen it, or had enough of it. Without an AI Omargo can do little, so that comes next.
-    signal settingsWanted()
+    // They have seen it, or had enough of it. Without an AI Omargo can do little, so that comes
+    // next. At: "ai", or "quick" for the quick help.
+    signal settingsWanted(string at)
 
     objectName: "welcome"
     title: qsTr("Welcome to Omargo")
@@ -47,8 +50,9 @@ Window {
     minimumHeight: 320
     color: Look.surface
 
-    function come() {
-        page = 0;
+    // Checks: right away at the last page.
+    function come(checks: bool) {
+        page = checks ? pages.length - 1 : 0;
         known = binds.introduction();
         barIcon.refresh();
         settings.introduced = true;
@@ -66,7 +70,7 @@ Window {
         const next = lacksAi;
         close();
         if (next)
-            settingsWanted();
+            settingsWanted("ai");
     }
 
     function roll(by: real) {
@@ -304,8 +308,8 @@ Window {
                 visible: !voice.available
                 sign: "microphone"
                 what: qsTr("Rather talk?")
-                about: (win.lacksAi ? qsTr("An AI that can hear, such as Codex, needs nothing more. For any other, install Voxtype, which turns what you say into text on this PC: %1")
-                                    : qsTr("Install Voxtype, which turns what you say into text on this PC: %1")).arg("omarchy install dictation voxtype")
+                about: win.lacksAi ? qsTr("An AI that can hear, such as Codex, needs nothing more. For any other, the last page says what to install.")
+                                   : qsTr("The last page says what to install for that.")
             }
             Fact {
                 sign: "stop"
@@ -424,6 +428,11 @@ Window {
         }
     }
 
+    Component {
+        id: setUp
+        SetUp { onSettingsWanted: at => win.settingsWanted(at) }
+    }
+
     Item {
         id: content
         anchors.fill: parent
@@ -445,7 +454,8 @@ Window {
                 id: column
                 width: Math.min(parent.width - 2 * win.margin, 560)
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: Math.max(win.margin, (scroller.height - Math.max(win.tallest, implicitHeight)) / 2)
+                // The title stays where it is from page to page, as long as all of the page fits under it.
+                y: Math.max(win.margin, Math.min((scroller.height - win.tallest) / 2, scroller.height - implicitHeight - win.margin))
                 spacing: 0
 
                 Mark {

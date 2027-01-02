@@ -160,6 +160,7 @@ struct Ui {
         emit assistant.settingsRequested();
         return settingsWindow() && QTest::qWaitForWindowExposed(settingsWindow()) && QTest::qWaitForWindowActive(settingsWindow());
     }
+    void openWelcome(bool checks = false) { QMetaObject::invokeMethod(engine.rootObjects().constFirst(), "openWelcome", Q_ARG(bool, checks)); }
     // On the page with the AIs: this one, in its group, and also what is folded away under it.
     void look(const QString &ai, bool unfolded = false) {
         QMetaObject::invokeMethod(inSettings("header-" + ai), "clicked");
@@ -1543,7 +1544,7 @@ private slots:
         // Settings may be open already, at another page.
         QVERIFY(ui.openSettings());
         ui.settingsWindow()->setProperty("section", 1);
-        QMetaObject::invokeMethod(ui.engine.rootObjects().constFirst(), "openWelcome");
+        ui.openWelcome();
         QPointer<QQuickWindow> window = Ui::windows("welcome").value(0);
         QVERIFY(window && QTest::qWaitForWindowActive(window));
         // It doesn't come by itself again, also when it is closed halfway.
@@ -1596,8 +1597,10 @@ private slots:
         QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(says("without the AI"));
         QTest::keyClick(window, Qt::Key_Return);
-        QTest::keyClick(window, Qt::Key_Right);
         QCOMPARE(heading(), QString("You stay in charge"));
+        QTest::keyClick(window, Qt::Key_Right);
+        QTest::keyClick(window, Qt::Key_Right);
+        QCOMPARE(heading(), QString("Is everything here?"));
         QCOMPARE(part("onward")->property("text").toString(), QString("Choose your AI"));
         QTest::keyPress(window, Qt::Key_Return);
         QTRY_VERIFY(!window);
@@ -1606,7 +1609,7 @@ private slots:
         ui.settingsWindow()->close();
         QTRY_VERIFY(!ui.settingsWindow());
         // Whoever has had enough of it needs an AI all the same.
-        QMetaObject::invokeMethod(ui.engine.rootObjects().constFirst(), "openWelcome");
+        ui.openWelcome();
         window = Ui::windows("welcome").value(0);
         QVERIFY(window && QTest::qWaitForWindowActive(window));
         QTest::keyPress(window, Qt::Key_Escape);
@@ -1616,7 +1619,7 @@ private slots:
     void theIntroductionSaysWhatIsSoHere() {
         Ui ui("");
         ui.fakes.voice.available = ui.fakes.voice.writes = false;
-        QMetaObject::invokeMethod(ui.engine.rootObjects().constFirst(), "openWelcome");
+        ui.openWelcome();
         QQuickWindow *window = Ui::windows("welcome").value(0);
         QVERIFY(window && QTest::qWaitForWindowActive(window));
         window->resize(340, 320);
@@ -1628,7 +1631,7 @@ private slots:
         };
         // Nothing to talk with yet, and an AI that hears may come next.
         QTRY_VERIFY(texts().contains("Tap it and type"));
-        QVERIFY(texts().contains("such as Codex") && texts().contains("omarchy install dictation voxtype") && texts().contains("Press Escape to stop"));
+        QVERIFY(texts().contains("such as Codex") && texts().contains("the last page says what to install") && texts().contains("Press Escape to stop"));
         QVERIFY(!texts().contains("“stop”") && !texts().contains("another one in Settings"));
         // Somebody else has the shortcut.
         ui.fakes.shortcut.taken = "SUPER + K";
@@ -1673,7 +1676,7 @@ private slots:
         QVERIFY(window && QTest::qWaitForWindowActive(window));
         ui.settingsWindow()->close();
         QTRY_VERIFY(!ui.settingsWindow());
-        for (int page = 0; page < 4; ++page)
+        for (int page = 0; page < 5; ++page)
             QTest::keyClick(window, Qt::Key_Right);
         // There is an AI already, so nothing comes after it.
         QCOMPARE(item(window->contentItem(), "onward")->property("text").toString(), QString("Done"));
@@ -1681,7 +1684,7 @@ private slots:
         QTRY_VERIFY(!window);
         QVERIFY(!ui.settingsWindow());
         // Away with Escape as well.
-        QMetaObject::invokeMethod(ui.engine.rootObjects().constFirst(), "openWelcome");
+        ui.openWelcome();
         window = Ui::windows("welcome").value(0);
         QVERIFY(window && QTest::qWaitForWindowActive(window));
         QTest::keyPress(window, Qt::Key_Escape);
@@ -1699,18 +1702,18 @@ private slots:
                 for (const char *talking : {"always", "held"}) {
                     Ui ui("");
                     ui.settings.setTalking(talking);
-                    QMetaObject::invokeMethod(ui.engine.rootObjects().constFirst(), "openWelcome");
+                    ui.openWelcome();
                     QQuickWindow *window = Ui::windows("welcome").value(0);
                     QVERIFY(window && QTest::qWaitForWindowActive(window));
                     for (const QSize size : {QSize(720, 620), QSize(340, 320), QSize(1280, 1360)}) {
                         window->resize(size);
                         QSet<qreal> heights;
-                        for (int page = 0; page < 5; ++page) {
+                        for (int page = 0; page < 6; ++page) {
                             window->setProperty("page", page);
                             QTRY_COMPARE(item(window->contentItem(), "looks")->opacity(), 1.0);
                             const QString where = QString("page %1 at %2 x %3%4").arg(page).arg(size.width()).arg(size.height()).arg(wordy ? ", long words" : "");
                             const QQuickItem *scroller = item(window->contentItem(), "scroller");
-                            if (size.width() > 340 && !wordy && scroller->property("contentHeight").toReal() > scroller->height())
+                            if (size.width() > 340 && !wordy && (page < 5 || size.height() > 1000) && scroller->property("contentHeight").toReal() > scroller->height())
                                 wrong << where + ": scrolls without a need";
                             heights << item(window->contentItem(), "heading")->mapToScene(QPointF()).y();
                             const auto across = [&](const QString &name) {
@@ -1841,6 +1844,105 @@ private slots:
         ui.providers.change("chatgpt", {{"canBeFast", false}});
         QTRY_VERIFY(!fast->isVisible());
         QVERIFY(!ui.inCard("ollama", "fast")->isVisible());
+    }
+
+    // What this PC has for it, and how to get the rest.
+    void checksWhatIsHere() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        ui.settingsWindow()->setProperty("section", 1);
+        QMetaObject::invokeMethod(ui.inSettings("checkSetUp"), "clicked");
+        QPointer<QQuickWindow> window = Ui::windows("welcome").value(0);
+        QVERIFY(window && QTest::qWaitForWindowActive(window));
+        const auto part = [&](const QString &name) { return item(window->contentItem(), name); };
+        QCOMPARE(part("heading")->property("text").toString(), QString("Is everything here?"));
+        QTRY_VERIFY(part("setUpAi"));
+        const auto says = [&](const char *name) { return part(QString(name) + "Says")->property("text").toString(); };
+        const auto now = [&](const char *name) { return part(name)->property("now").toString(); };
+        const auto shown = [&](const QString &name) { return part(name) && part(name)->isVisible(); };
+        QTRY_COMPARE(part("looks")->opacity(), 1.0);
+        window->resize(720, 1000);
+        const auto picture = [&](const char *name) {
+            QTest::qWait(50);
+            if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+                window->grabWindow().save(QString("%1/check-%2.png").arg(path, name));
+        };
+        // Each of them may have something to run.
+        const auto copies = [&] {
+            QQuickItem *found = nullptr;
+            walk(window->contentItem(), [&](QQuickItem *one) { found = one->objectName() == "copyCommand" && one->isVisible() ? one : found; });
+            return found;
+        };
+        QVERIFY(ui.fakes.voice.looked > 0);
+
+        // All on this PC, so nothing leaves it.
+        QCOMPARE(now("setUpAi"), QString("good"));
+        QCOMPARE(says("setUpAi"), QString("Ollama is ready."));
+        QCOMPARE(now("setUpVoice"), QString("good"));
+        QVERIFY(says("setUpVoice").startsWith("What you say is turned into text on this PC. With the model that your dictation uses."));
+        QVERIFY(shown("speechModel") && shown("setUpLanguage") && !copies());
+        QCOMPARE(now("setUpQuick"), QString("extra"));
+        QVERIFY(says("setUpQuick").contains("this can as well") && !says("setUpQuick").contains("key"));
+        QVERIFY2(says("setUpLeaves").startsWith("Nothing."), qPrintable(says("setUpLeaves")));
+        picture("here");
+        // The language is the one in Settings.
+        QMetaObject::invokeMethod(part("setUpLanguage"), "picked", Q_ARG(QString, "nl"));
+        QCOMPARE(ui.settings.speechLanguage(), QString("nl"));
+
+        // A better model comes with a button, as in Settings.
+        ui.settings.setSpeechModel("small");
+        ui.fakes.voice.becomes("missing");
+        QTRY_VERIFY(shown("fetchModel"));
+        QVERIFY(says("setUpVoice").contains("488 MB"));
+        QMetaObject::invokeMethod(part("fetchModel"), "clicked");
+        QCOMPARE(ui.fakes.voice.fetched, 1);
+        ui.fakes.voice.becomes("here");
+
+        // Without Voxtype it is what Omarchy has, and then there is nothing to choose.
+        ui.fakes.voice.voxtype = false;
+        ui.fakes.voice.becomes("");
+        QTRY_VERIFY(says("setUpVoice").contains("Omarchy's own speech recognition"));
+        QVERIFY(!shown("speechModel") && shown("setUpLanguage"));
+        picture("omarchys");
+
+        // Nothing at all: what to run for it.
+        ui.fakes.voice.available = ui.fakes.voice.writes = false;
+        ui.fakes.voice.lookAgain();
+        QTRY_COMPARE(now("setUpVoice"), QString("needs"));
+        QVERIFY(says("setUpVoice").contains("you can only type") && copies() && !shown("setUpLanguage"));
+        QGuiApplication::clipboard()->setText("other");
+        QMetaObject::invokeMethod(copies(), "clicked");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("omarchy install dictation voxtype"));
+        picture("nothing");
+        const int looked = ui.fakes.voice.looked;
+        QMetaObject::invokeMethod(part("setUpAgain"), "clicked");
+        QCOMPARE(ui.fakes.voice.looked, looked + 1);
+
+        // Somebody else's AI, that hears.
+        ui.fakes.voice.available = true;
+        ui.providers.change("codex", {{"state", "ready"}, {"hears", true}});
+        ui.settings.setProvider("codex");
+        ui.fakes.voice.lookAgain();
+        QTRY_COMPARE(now("setUpVoice"), QString("extra"));
+        QVERIFY(says("setUpVoice").startsWith("Codex hears what you say"));
+        QCOMPARE(says("setUpLeaves").section('\n', 0, 0), QString("To OpenAI: pictures of your screen, what you ask and the sound of it."));
+        ui.settings.setDecides("gemini");
+        QCOMPARE(now("setUpQuick"), QString("extra"));
+        ui.fakes.decider.hasKey = ui.fakes.decider.mayLook = true;
+        emit ui.fakes.decider.changed();
+        QTRY_COMPARE(now("setUpQuick"), QString("good"));
+        QCOMPARE(says("setUpLeaves").section('\n', 1, 1), QString("To Google: what you say, the names of your apps, and pictures of your screen."));
+
+        // What there is to do is done in Settings, at the right place, and this stays.
+        ui.settings.setDecides("");
+        ui.fakes.decider.hasKey = ui.fakes.decider.mayLook = false;
+        emit ui.fakes.decider.changed();
+        QMetaObject::invokeMethod(part("setUpQuickDoes"), "clicked");
+        QCOMPARE(ui.settingsWindow()->property("section").toInt(), 0);
+        QTRY_VERIFY(ui.inSettings("decides"));
+        const auto inView = [&](QQuickItem *one) { return QRectF({}, ui.settingsWindow()->size()).contains(one->mapRectToScene(one->boundingRect())); };
+        QTRY_VERIFY(inView(ui.inSettings("decides")));
+        QVERIFY(window && window->isVisible());
     }
 
     // Voxtype has one model for everything, and Omargo may have a better one of its own.
@@ -2517,7 +2619,7 @@ private slots:
         QVERIFY(about().startsWith("Codex gets the sound"));
         ui.settings.setHearing("here");
         QVERIFY(ui.inSettings("overhears")->isVisible());
-        QVERIFY(about().startsWith("This needs Voxtype") && overhears().endsWith("it stops listening by itself."));
+        QVERIFY(about().startsWith("This needs something on this PC") && overhears().endsWith("it stops listening by itself."));
         // With the words written down its name is enough to go by.
         ui.fakes.voice.writes = true;
         ui.settings.setHearing("ai");
@@ -6965,6 +7067,49 @@ private slots:
         QMetaObject::invokeMethod(ui.inSettings("removeDecidesKey"), "clicked");
         QVERIFY(!ui.fakes.decider.hasKey);
     }
+    // The one on this PC: no key, but a download and room for it.
+    void aSmallModelOnThisPc() {
+        Ui ui;
+        QVERIFY(ui.openSettings());
+        QQuickItem *status = ui.inSettings("hereStatus");
+        ui.fakes.decider.isHere("missing", "It takes one download of 5.8 GB.");
+        QVERIFY(!status->isVisible());
+        QMetaObject::invokeMethod(ui.inSettings("decides"), "picked", Q_ARG(QString, "local"));
+        QTRY_VERIFY(status->isVisible());
+        QCOMPARE(ui.settings.decides(), QString("local"));
+        QVERIFY(!ui.inSettings("decidesKey")->isVisible() && !ui.inSettings("decidesStatus")->isVisible() && !ui.inSettings("glances")->isVisible());
+        QQuickItem *get = ui.inSettings("fetchHere"), *stop = ui.inSettings("stopFetchingHere"), *test = ui.inSettings("testHere");
+        const auto inView = [&](QQuickItem *one) { return QRectF({}, ui.settingsWindow()->size()).contains(one->mapRectToScene(one->boundingRect())); };
+        QTRY_VERIFY(inView(get) && inView(status));
+        QVERIFY(!stop->isVisible() && !test->isVisible());
+        const auto picture = [&](const char *name) {
+            if (const QString path = qEnvironmentVariable("OMARGO_TEST_PICTURES"); !path.isEmpty())
+                ui.settingsWindow()->grabWindow().save(QString("%1/small-model-%2.png").arg(path, name));
+        };
+        picture("missing");
+        Ui::standsStill(get);
+        Ui::click(get);
+        QTRY_VERIFY(stop->isVisible() && !get->isVisible());
+        QVERIFY(status->property("text").toString().startsWith("Downloading d3"));
+        Ui::standsStill(stop);
+        Ui::click(stop);
+        QTRY_VERIFY(get->isVisible());
+        ui.fakes.decider.isHere("no_room", "The graphics card has no room for it beside your AI.");
+        QTRY_VERIFY(test->isVisible() && !get->isVisible());
+        QCOMPARE(test->property("text").toString(), QString("Try again"));
+        picture("no-room");
+        ui.fakes.decider.isHere("works", "It works. It answered in 0.31 seconds.");
+        QCOMPARE(test->property("text").toString(), QString("Test"));
+        QMetaObject::invokeMethod(test, "clicked");
+        QCOMPARE(ui.fakes.decider.tests, 1);
+        // Without Ollama there is a command, or else the page where it is.
+        ui.fakes.decider.isHere("no_ollama", "This needs Ollama.");
+        QTRY_VERIFY(ui.inSettings("getOllama")->isVisible());
+        ui.providers.change("ollama", {{"command", "sudo systemctl enable --now ollama"}});
+        QTRY_VERIFY(ui.inSettings("hereCommand")->isVisible() && !ui.inSettings("getOllama")->isVisible());
+        picture("no-ollama");
+    }
+
     // Off until somebody turns it on, and it says where the pictures go.
     void aSmallModelMayLook() {
         Ui ui;
